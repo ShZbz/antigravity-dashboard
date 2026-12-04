@@ -25,6 +25,7 @@ export class CardInteractionController {
   private hoverTimer: ReturnType<typeof setTimeout> | null = null;
   private openTimer: ReturnType<typeof setTimeout> | null = null;
   private warmUntil = 0;
+  private lastLangClick: { x: number; y: number; until: number } | null = null;
   private changingCards = false;
   private readonly deps: CardControllerDeps;
 
@@ -77,6 +78,7 @@ export class CardInteractionController {
     this.openTimer = null;
     if (this.hoverTimer) clearTimeout(this.hoverTimer);
     this.hoverTimer = null;
+    this.lastLangClick = null;
     if (!keepWarm) this.warmUntil = 0;
     this.changingCards = true;
     try {
@@ -170,7 +172,20 @@ export class CardInteractionController {
     this.openTimer = null;
   }
 
-  scheduleHide(): void {
+  scheduleHide(event?: PointerEvent): void {
+    // Switching languages (e.g. CJK PingFang SC <-> Latin on macOS) can shrink
+    // the popover's bottom edge upward out from under a stationary pointer,
+    // emitting a synthetic pointerleave at the click spot. Ignore that reflow
+    // leave so the user's card does not vanish mid-interaction.
+    if (
+      this.lastLangClick &&
+      Date.now() < this.lastLangClick.until &&
+      event &&
+      ((event.clientX === 0 && event.clientY === 0) ||
+        Math.hypot(event.clientX - this.lastLangClick.x, event.clientY - this.lastLangClick.y) < 12)
+    ) {
+      return;
+    }
     if (this.openTimer) clearTimeout(this.openTimer);
     this.openTimer = null;
     if (this.hoverTimer) clearTimeout(this.hoverTimer);
@@ -205,7 +220,7 @@ export class CardInteractionController {
       card.addEventListener('pointerenter', () => {
         if (this.hoverTimer) clearTimeout(this.hoverTimer);
       });
-      card.addEventListener('pointerleave', () => this.scheduleHide());
+      card.addEventListener('pointerleave', (event) => this.scheduleHide(event));
     }
     // A host composer may focus its editor on bubbled clicks. Keep plugin
     // controls' mouse actions inside the shadow root while retaining their
@@ -216,7 +231,7 @@ export class CardInteractionController {
     activeNode.addEventListener('pointerenter', () => {
       if (this.hoverTimer) clearTimeout(this.hoverTimer);
     });
-    activeNode.addEventListener('pointerleave', () => this.scheduleHide());
+    activeNode.addEventListener('pointerleave', (event) => this.scheduleHide(event));
     activeRoot.addEventListener('focusout', () =>
       setTimeout(() => {
         if (!this.cardEngaged()) this.hide();
@@ -239,7 +254,12 @@ export class CardInteractionController {
       button.addEventListener('click', () => void this.deps.onRefreshManually());
     }
     for (const button of activeRoot.querySelectorAll<HTMLElement>('[data-language-choice]')) {
-      button.addEventListener('click', () => {
+      button.addEventListener('click', (event) => {
+        if (this.hoverTimer) {
+          clearTimeout(this.hoverTimer);
+          this.hoverTimer = null;
+        }
+        this.lastLangClick = { x: event.clientX, y: event.clientY, until: Date.now() + 2000 };
         this.closeGroup();
         const choice = button.dataset.languageChoice;
         if (choice === 'en' || choice === 'zh-CN') {

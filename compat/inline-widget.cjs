@@ -387,6 +387,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
       hoverTimer = null;
       openTimer = null;
       warmUntil = 0;
+      lastLangClick = null;
       changingCards = false;
       deps;
       constructor(deps) {
@@ -425,6 +426,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         this.openTimer = null;
         if (this.hoverTimer) clearTimeout(this.hoverTimer);
         this.hoverTimer = null;
+        this.lastLangClick = null;
         if (!keepWarm) this.warmUntil = 0;
         this.changingCards = true;
         try {
@@ -496,7 +498,10 @@ module.exports = function installAgPulseInlineWidget(...args) {
         if (this.openTimer) clearTimeout(this.openTimer);
         this.openTimer = null;
       }
-      scheduleHide() {
+      scheduleHide(event) {
+        if (this.lastLangClick && Date.now() < this.lastLangClick.until && event && (event.clientX === 0 && event.clientY === 0 || Math.hypot(event.clientX - this.lastLangClick.x, event.clientY - this.lastLangClick.y) < 12)) {
+          return;
+        }
         if (this.openTimer) clearTimeout(this.openTimer);
         this.openTimer = null;
         if (this.hoverTimer) clearTimeout(this.hoverTimer);
@@ -528,7 +533,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
           card.addEventListener("pointerenter", () => {
             if (this.hoverTimer) clearTimeout(this.hoverTimer);
           });
-          card.addEventListener("pointerleave", () => this.scheduleHide());
+          card.addEventListener("pointerleave", (event) => this.scheduleHide(event));
         }
         for (const type of ["pointerdown", "mousedown", "click"]) {
           activeRoot.addEventListener(type, (event) => event.stopPropagation());
@@ -536,7 +541,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         activeNode.addEventListener("pointerenter", () => {
           if (this.hoverTimer) clearTimeout(this.hoverTimer);
         });
-        activeNode.addEventListener("pointerleave", () => this.scheduleHide());
+        activeNode.addEventListener("pointerleave", (event) => this.scheduleHide(event));
         activeRoot.addEventListener(
           "focusout",
           () => setTimeout(() => {
@@ -560,7 +565,12 @@ module.exports = function installAgPulseInlineWidget(...args) {
           button.addEventListener("click", () => void this.deps.onRefreshManually());
         }
         for (const button of activeRoot.querySelectorAll("[data-language-choice]")) {
-          button.addEventListener("click", () => {
+          button.addEventListener("click", (event) => {
+            if (this.hoverTimer) {
+              clearTimeout(this.hoverTimer);
+              this.hoverTimer = null;
+            }
+            this.lastLangClick = { x: event.clientX, y: event.clientY, until: Date.now() + 2e3 };
             this.closeGroup();
             const choice = button.dataset.languageChoice;
             if (choice === "en" || choice === "zh-CN") {

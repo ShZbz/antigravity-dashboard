@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_TOOLS = dirname(fileURLToPath(import.meta.url));
 const sharedBrowserStore = new AsyncLocalStorage();
+const DEFAULT_CONCURRENCY = process.platform === 'darwin' && process.env.CI ? 2 : 4;
 
 export function isDirectEntry(metaUrl) {
   return Boolean(process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(metaUrl)));
@@ -153,7 +154,7 @@ async function runPool(items, limit, worker) {
 
 export async function runUiSuite({
   suite = 'ui',
-  concurrency = Number(process.env.AG_UI_CONCURRENCY) || 4,
+  concurrency = Number(process.env.AG_UI_CONCURRENCY) || DEFAULT_CONCURRENCY,
   filter = '',
   browser: providedBrowser = null,
   launchBrowser = null,
@@ -243,7 +244,7 @@ export async function runUiSuite({
 
 function parseCliArgs(argv) {
   let suite = 'ui';
-  let concurrency = Number(process.env.AG_UI_CONCURRENCY) || 4;
+  let concurrency = Number(process.env.AG_UI_CONCURRENCY) || DEFAULT_CONCURRENCY;
   let filter = '';
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
