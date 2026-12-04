@@ -26,6 +26,7 @@ export class CardInteractionController {
   private openTimer: ReturnType<typeof setTimeout> | null = null;
   private warmUntil = 0;
   private lastLangClick: { x: number; y: number; until: number } | null = null;
+  private pointerMovedAwayAfterLangClick = false;
   private changingCards = false;
   private readonly deps: CardControllerDeps;
 
@@ -67,6 +68,9 @@ export class CardInteractionController {
           !this.deps.guide.guideDismissed &&
           this.cardName === 'context' &&
           root?.activeElement?.matches('[data-language-choice]')) ||
+        (!this.pointerMovedAwayAfterLangClick &&
+          this.cardName === 'context' &&
+          Boolean(this.lastLangClick && Date.now() < this.lastLangClick.until)) ||
         this.groupMenu ||
         node?.matches(':hover') ||
         root?.querySelector('.card:not([hidden]):hover'),
@@ -79,6 +83,7 @@ export class CardInteractionController {
     if (this.hoverTimer) clearTimeout(this.hoverTimer);
     this.hoverTimer = null;
     this.lastLangClick = null;
+    this.pointerMovedAwayAfterLangClick = false;
     if (!keepWarm) this.warmUntil = 0;
     this.changingCards = true;
     try {
@@ -186,6 +191,9 @@ export class CardInteractionController {
     ) {
       return;
     }
+    if (this.lastLangClick) {
+      this.pointerMovedAwayAfterLangClick = true;
+    }
     if (this.openTimer) clearTimeout(this.openTimer);
     this.openTimer = null;
     if (this.hoverTimer) clearTimeout(this.hoverTimer);
@@ -232,11 +240,13 @@ export class CardInteractionController {
       if (this.hoverTimer) clearTimeout(this.hoverTimer);
     });
     activeNode.addEventListener('pointerleave', (event) => this.scheduleHide(event));
-    activeRoot.addEventListener('focusout', () =>
+    activeRoot.addEventListener('focusout', (event) => {
+      const related = (event as FocusEvent).relatedTarget;
+      if (related instanceof Node && activeRoot.contains(related)) return;
       setTimeout(() => {
         if (!this.cardEngaged()) this.hide();
-      }, 0),
-    );
+      }, 0);
+    });
     for (const button of activeRoot.querySelectorAll<HTMLElement>('.group-trigger')) {
       button.addEventListener('click', () => {
         const menu = button.parentElement?.querySelector<HTMLElement>('.group-menu');
@@ -254,12 +264,17 @@ export class CardInteractionController {
       button.addEventListener('click', () => void this.deps.onRefreshManually());
     }
     for (const button of activeRoot.querySelectorAll<HTMLElement>('[data-language-choice]')) {
-      button.addEventListener('click', (event) => {
+      const markLanguageInteraction = (event: MouseEvent): void => {
         if (this.hoverTimer) {
           clearTimeout(this.hoverTimer);
           this.hoverTimer = null;
         }
+        this.pointerMovedAwayAfterLangClick = false;
         this.lastLangClick = { x: event.clientX, y: event.clientY, until: Date.now() + 2000 };
+      };
+      button.addEventListener('pointerdown', markLanguageInteraction);
+      button.addEventListener('click', (event) => {
+        markLanguageInteraction(event);
         this.closeGroup();
         const choice = button.dataset.languageChoice;
         if (choice === 'en' || choice === 'zh-CN') {
