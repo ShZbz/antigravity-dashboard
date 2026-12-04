@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { IntegrationHealth, IntegrationHealthState } from '../../contracts/index.ts';
+import type { IntegrationHealth, IntegrationHealthState, PreferencesSnapshot } from '../../contracts/index.ts';
 import { platformPaths } from '../../platform/paths.ts';
 import { CdpConnection } from './cdp-connection.ts';
 import { handleCdpEvent } from './event-handler.ts';
@@ -281,6 +281,25 @@ export class RuntimeUi {
       }
     }
     return false;
+  }
+
+  async pushPreferences(prefs: PreferencesSnapshot): Promise<void> {
+    if (this.stopping || !(await this.owns()) || !(await this.enabled())) return;
+    const expression = this.rendererGuard(
+      `window.__agPulseSyncPreferences?.(${JSON.stringify(prefs)})`,
+    );
+    const active = [...this.sessions.values()].filter(
+      (connection) => !connection.closed && connection.mounted,
+    );
+    if (active.length === 0) return;
+    await Promise.allSettled(
+      active.map((connection) =>
+        connection.command('Runtime.evaluate', {
+          returnByValue: false,
+          expression,
+        }),
+      ),
+    );
   }
 
   async detachAll(): Promise<void> {

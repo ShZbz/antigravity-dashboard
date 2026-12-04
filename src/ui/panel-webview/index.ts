@@ -1,11 +1,13 @@
-import type { PreferencesSnapshot, RuntimeBridgeApi } from '../../contracts/index.ts';
-import { resolveFontScale } from '../../contracts/preferences.ts';
+import type { InlineCardKey, PreferencesSnapshot, RuntimeBridgeApi } from '../../contracts/index.ts';
+import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
 import { setAttr, setHidden, setMarkup, setText } from '../../shared/dom.ts';
 import createDashboardI18n from '../i18n/index.ts';
 import { FONT_CONTROL_CSS } from '../shared/font-popover.ts';
+import { createQuotaRingsController } from '../shared/quota-rings.ts';
 import createAgPulseTheme from '../theme/index.ts';
 import type { UsageDashboardHandle, UsageDashboardOptions } from '../usage-modal/types.ts';
 import { createCardSwitcher, createDomLookup, setExpandedState, syncPinBottom } from './dom-motion.ts';
+import { bindContextCardEvents } from './context-card.ts';
 import { bindModelMixEvents, renderModelMix } from './model-mix.ts';
 import { createPanelController } from './polling.ts';
 import { renderQuotaAndSpeedSections, updateCountdowns } from './quota-section.ts';
@@ -81,6 +83,9 @@ function initPanel(): void {
     mixHoverId: null,
     lastMixSig: null,
     mixDisplayModels: [],
+    ctxSliceActiveId: null,
+    ctxSliceHoverId: null,
+    lastCtxBreakdownSig: null,
     timelineEnabled: false,
     timelineEpoch: 0,
     timelineBusy: false,
@@ -183,6 +188,13 @@ function initPanel(): void {
       state.mixScopeManual = false;
       state.mixActiveId = null;
       state.mixHoverId = null;
+      state.ctxSliceActiveId = null;
+      state.ctxSliceHoverId = null;
+      state.lastCtxBreakdownSig = null;
+      const overheadDetails = ctx.$<HTMLDetailsElement>('context-overhead-details');
+      if (overheadDetails) overheadDetails.open = false;
+      const convDetails = ctx.$<HTMLDetailsElement>('context-conv-details');
+      if (convDetails) convDetails.open = false;
       state.lastTaskId = activeConvId;
       state.lastSubagentsSig = null;
       state.lastMixSig = null;
@@ -268,92 +280,22 @@ function initPanel(): void {
   ctx.preferences = controller.connectPreferences();
 
   const showCard = createCardSwitcher(ctx);
+  bindContextCardEvents(ctx);
   bindSubagentEvents(ctx);
   bindModelMixEvents(ctx, render);
 
-  const quotaPill = ctx.$('quota-rings-pill');
+  const quotaPill = ctx.$<HTMLButtonElement>('quota-rings-pill');
   const quotaPopover = ctx.$('quota-popover');
-  let quotaCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  let quotaResizeRaf: number | null = null;
-  let quotaPinned = false;
-  const positionQuotaPopoverFallback = (): void => {
-    if (!quotaPill || !quotaPopover || CSS.supports('position-area', 'block-end')) return;
-    const r = quotaPill.getBoundingClientRect();
-    const pw = quotaPopover.offsetWidth || 256;
-    const vw = document.documentElement.clientWidth || window.innerWidth;
-    const left = Math.max(8, Math.min(vw - pw - 8, r.right - pw));
-    quotaPopover.style.left = `${Math.round(left)}px`;
-    quotaPopover.style.top = `${Math.round(r.bottom + 6)}px`;
-  };
-  const isQuotaOpen = (): boolean => Boolean(quotaPopover?.matches(':popover-open')) || quotaPill?.getAttribute('aria-expanded') === 'true';
-  const openQuotaPopover = (): void => {
-    if (!quotaPill || !quotaPopover) return;
-    if (quotaCloseTimer) { clearTimeout(quotaCloseTimer); quotaCloseTimer = null; }
-    handleUpdateCountdowns(true);
-    if (!quotaPopover.matches(':popover-open')) {
-      quotaPopover.style.display = '';
-      try { quotaPopover.showPopover(); } catch { quotaPopover.style.display = 'block'; }
-    }
-    positionQuotaPopoverFallback();
-    setAttr(quotaPill, 'aria-expanded', 'true');
-  };
-  const closeQuotaPopoverNow = (): void => {
-    quotaPinned = false;
-    if (quotaCloseTimer) { clearTimeout(quotaCloseTimer); quotaCloseTimer = null; }
-    if (quotaResizeRaf !== null) { cancelAnimationFrame(quotaResizeRaf); quotaResizeRaf = null; }
-    if (quotaPopover && typeof quotaPopover.hidePopover === 'function') {
-      if (quotaPopover.matches(':popover-open')) {
-        try { quotaPopover.hidePopover(); } catch { quotaPopover.style.display = 'none'; }
-      }
-    } else if (quotaPopover) {
-      quotaPopover.style.display = 'none';
-    }
-    setAttr(quotaPill, 'aria-expanded', 'false');
-  };
-  const scheduleCloseQuotaPopover = (): void => {
-    if (quotaPinned) return;
-    if (quotaCloseTimer) clearTimeout(quotaCloseTimer);
-    quotaCloseTimer = setTimeout(closeQuotaPopoverNow, 120);
-  };
-  quotaPill?.addEventListener('pointerenter', openQuotaPopover);
-  quotaPill?.addEventListener('pointerleave', scheduleCloseQuotaPopover);
-  quotaPill?.addEventListener('focus', openQuotaPopover);
-  quotaPill?.addEventListener('blur', scheduleCloseQuotaPopover);
-  quotaPill?.addEventListener('click', (event) => {
-    event.stopPropagation();
-    if (quotaPinned && isQuotaOpen()) {
-      closeQuotaPopoverNow();
-    } else {
-      quotaPinned = true;
-      openQuotaPopover();
-    }
-  });
-  quotaPopover?.addEventListener('pointerenter', () => {
-    if (quotaCloseTimer) { clearTimeout(quotaCloseTimer); quotaCloseTimer = null; }
-  });
-  quotaPopover?.addEventListener('pointerleave', scheduleCloseQuotaPopover);
-  const onDocQuotaPointerDown = (event: PointerEvent): void => {
-    if (!isQuotaOpen() || !quotaPill || !quotaPopover) return;
-    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
-    if (path.includes(quotaPopover) || path.includes(quotaPill)) return;
-    closeQuotaPopoverNow();
-  };
-  const onDocQuotaKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && isQuotaOpen()) {
-      closeQuotaPopoverNow();
-      quotaPill?.focus();
-    }
-  };
-  const onQuotaResize = (): void => {
-    if (!isQuotaOpen() || quotaResizeRaf !== null) return;
-    quotaResizeRaf = requestAnimationFrame(() => {
-      quotaResizeRaf = null;
-      if (isQuotaOpen()) positionQuotaPopoverFallback();
+  const initQuotaRings = (): void => {
+    if (!quotaPill || !quotaPopover || ctx.quotaRings) return;
+    ctx.quotaRings = createQuotaRingsController({
+      pill: quotaPill,
+      popover: quotaPopover,
+      language,
+      onBeforeOpen: () => handleUpdateCountdowns(true),
     });
   };
-  document.addEventListener('pointerdown', onDocQuotaPointerDown, true);
-  document.addEventListener('keydown', onDocQuotaKeyDown, true);
-  window.addEventListener('resize', onQuotaResize, { passive: true });
+  initQuotaRings();
 
   ctx.$('timeline-enable-btn')?.addEventListener('click', () => { void controller.setTimelineEnabled(true); });
   ctx.$('timeline-disable-btn')?.addEventListener('click', () => {
@@ -406,11 +348,46 @@ function initPanel(): void {
   ctx.$('refresh-button')?.addEventListener('click', controller.refreshManually);
   const settingsTrigger = ctx.$<HTMLButtonElement>('settings-button');
   if (settingsTrigger) {
+    let cachedInlineCards: Partial<Record<InlineCardKey, unknown>> | null = null;
+    try {
+      const rawCards = localGet('ag-pulse-inline-cards');
+      if (rawCards) cachedInlineCards = JSON.parse(rawCards) as Partial<Record<InlineCardKey, unknown>>;
+    } catch {
+      cachedInlineCards = null;
+    }
+    const rawHeaderQuota = localGet('ag-pulse-header-quota');
+    const cachedHeaderQuota = rawHeaderQuota === 'false' ? false : rawHeaderQuota === 'true' ? true : true;
     ctx.settingsPopover = createSettingsPopover({
       trigger: settingsTrigger,
       mountRoot: document.body,
       language,
-      initialPreferences: { sidebarFontScale: resolveFontScale(localGet('ag-pulse-sidebar-font-scale')) },
+      initialPreferences: {
+        sidebarFontScale: resolveFontScale(localGet('ag-pulse-sidebar-font-scale')),
+        ...resolveInlineCardVisibility(cachedInlineCards),
+        inlineShowHeaderQuota: cachedHeaderQuota,
+      },
+      onToggleInlineCard: async (key, nextEnabled) => {
+        const saved = await controller.savePreferences({ [key]: nextEnabled });
+        if (!saved || 'error' in saved) {
+          throw new Error(saved && 'error' in saved ? saved.error : t('inlineCardsSaveFailed'));
+        }
+        ctx.preferences.sync(saved);
+        ctx.settingsPopover?.syncPreferences(saved);
+        if (state.snapshot) state.snapshot.preferences = saved;
+        localSet('ag-pulse-inline-cards', JSON.stringify(resolveInlineCardVisibility(saved)));
+        return saved;
+      },
+      onToggleHeaderQuota: async (nextEnabled) => {
+        const saved = await controller.savePreferences({ inlineShowHeaderQuota: nextEnabled });
+        if (!saved || 'error' in saved) {
+          throw new Error(saved && 'error' in saved ? saved.error : t('headerQuotaSaveFailed'));
+        }
+        ctx.preferences.sync(saved);
+        ctx.settingsPopover?.syncPreferences(saved);
+        if (state.snapshot) state.snapshot.preferences = saved;
+        localSet('ag-pulse-header-quota', String(resolveHeaderQuotaVisible(saved.inlineShowHeaderQuota, true)));
+        return saved;
+      },
       onFontChange: async (update, next) => {
         applySidebarFontScale(next.sidebarFontScale);
         controller.syncFontScaleCache(next.sidebarFontScale);
@@ -689,12 +666,10 @@ function initPanel(): void {
   });
   window.addEventListener('pagehide', () => {
     pageDisposed = true;
-    closeQuotaPopoverNow();
+    ctx.quotaRings?.dispose();
+    ctx.quotaRings = null;
     stopCountdownTimer();
     controller.stopTimers();
-    document.removeEventListener('pointerdown', onDocQuotaPointerDown, true);
-    document.removeEventListener('keydown', onDocQuotaKeyDown, true);
-    window.removeEventListener('resize', onQuotaResize);
     ctx.settingsPopover?.dispose();
     localUsage?.dispose();
     localUsage = null;
@@ -708,9 +683,7 @@ function initPanel(): void {
     pageDisposed = false;
     ctx.setThemeController(theme.attach(document.documentElement));
     ctx.setPreferences(controller.connectPreferences());
-    document.addEventListener('pointerdown', onDocQuotaPointerDown, true);
-    document.addEventListener('keydown', onDocQuotaKeyDown, true);
-    window.addEventListener('resize', onQuotaResize, { passive: true });
+    initQuotaRings();
     startCountdownTimer();
     controller.resumeTimers();
     void controller.refresh();

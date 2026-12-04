@@ -82,7 +82,7 @@ export function buildWidgetShellMarkup(
       <div class="heading"><span>${svg('context')}<span data-i18n="context">Context window</span></span></div>
       <strong id="context-summary">—</strong><p id="context-tokens">—</p>
       <div class="track" role="progressbar" data-i18n-aria="context" id="context-track"><i id="context-fill"></i></div>
-      <dl><div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">—</dd></div><div id="context-orchestrator-row" hidden><dt id="context-orchestrator-label" data-i18n="contextPlanner">${t('contextPlanner')}</dt><dd id="context-planner">—</dd><dd class="orchestrator-note" id="context-orchestrator-note"></dd></div></dl>
+      <dl><div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">—</dd></div></dl>
       <div class="heading quota-heading"><span data-i18n="group">Quota group</span><div class="toolbar"><button class="group-trigger" data-i18n-aria="group" aria-haspopup="listbox" aria-expanded="false">Quota ▾</button><div class="group-menu" role="listbox" data-i18n-aria="selectGroup" hidden></div><button class="refresh" data-i18n-aria="refresh" aria-label="Refresh quota" title="Refresh quota"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 6a5.1 5.1 0 1 0 .1 4M12.8 2.5V6H9.2"/></svg></button></div></div>
       <div class="quota-details">${quotaSections}</div>
     </section>`;
@@ -109,7 +109,7 @@ export function cardVisibility(element: HTMLElement, visible: boolean): void {
 export function positionGuidePopover(root: ShadowRoot | null): void {
   const tip = root?.getElementById('language-guide') as HTMLElement | null;
   const button = root?.querySelector<HTMLElement>('[data-card="context"]');
-  if (!tip || tip.hidden || !button) return;
+  if (!tip || tip.hidden || !button || button.hidden) return;
   const rect = button.getBoundingClientRect();
   const width = Math.min(244, innerWidth - 24);
   setStyle(tip, 'width', `${width}px`);

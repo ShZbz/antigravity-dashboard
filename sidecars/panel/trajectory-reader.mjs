@@ -132,6 +132,20 @@ function readSqliteConversationMeta(dbPath, conversationId2) {
     return null;
   }
 }
+function readSqliteContextBreakdown(dbPath) {
+  if (!dbPath) return null;
+  const addon = getAddon();
+  const fn = addon?.readSqliteContextBreakdownJson;
+  if (typeof fn !== "function") return null;
+  try {
+    const json = fn(dbPath);
+    if (typeof json !== "string" || !json) return null;
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 // src/telemetry/client/server-discovery.ts
 import { open, readFile, stat } from "node:fs/promises";
@@ -1041,6 +1055,32 @@ var TrajectoryReader = class {
     }
     if (generators.some((g) => (g.stepIndices || []).some((i) => typeof i === "number" && Number.isInteger(i) && i >= steps.length))) {
       if (settled(resolvedSummary.status)) throw new Error("\u4F1A\u8BDD\u4ECD\u5728\u66F4\u65B0\uFF0C\u8BF7\u7B49\u5F85\u4E0B\u4E00\u6B21\u5237\u65B0");
+    }
+    if (dbPath && isNativeAccelAvailable() && generators.length > 0) {
+      let lastChat = null;
+      for (let i = generators.length - 1; i >= 0; i--) {
+        if (generators[i]?.chatModel) {
+          lastChat = generators[i].chatModel;
+          break;
+        }
+      }
+      const csm = lastChat?.chatStartMetadata;
+      const cw = csm && typeof csm === "object" ? csm.contextWindowMetadata : null;
+      if (cw && typeof cw === "object" && !Array.isArray(cw) && !cw.breakdown) {
+        const cwObj = cw;
+        const side = readSqliteContextBreakdown(dbPath);
+        if (side?.breakdown && typeof side.breakdown === "object") {
+          const rpcUsed = Number(cwObj.estimatedTokensUsed);
+          const sideUsed = Number(side.estimatedTokensUsed);
+          const rpcMax = Number(cwObj.maxContextTokens);
+          const sideMax = Number(side.maxContextTokens);
+          const maxOk = !Number.isFinite(rpcMax) || !Number.isFinite(sideMax) || rpcMax <= 0 || sideMax <= 0 || rpcMax === sideMax;
+          const usedClose = !Number.isFinite(rpcUsed) || !Number.isFinite(sideUsed) || rpcUsed <= 0 || Math.abs(rpcUsed - sideUsed) <= Math.max(2048, rpcUsed * 0.08);
+          if (maxOk && usedClose) {
+            cwObj.breakdown = side.breakdown;
+          }
+        }
+      }
     }
     const value = {
       trajectory: { cascadeId: id, ...planModel ? { planModel } : {}, steps, generatorMetadata: generators },

@@ -115,8 +115,13 @@ export function renderHourlySpline(
   if (content) content.hidden = !state.hourlyExpanded;
 
   let hours: number[] | null | undefined = null;
+  let hourRequests: number[] | null | undefined = null;
+  let hasHourRequests = false;
   if (state.hourlyMode === 'today') {
-    hours = state.value.todayHours || dayIndex.dayMap.get(state.value.today)?.hours;
+    const todayDay = dayIndex.dayMap.get(state.value.today);
+    hours = state.value.todayHours || todayDay?.hours;
+    hourRequests = state.value.todayHourRequests || todayDay?.hourRequests;
+    hasHourRequests = Array.isArray(hourRequests) && hourRequests.length >= 24;
     text('hourly-title', w('今日 24 小时用量趋势', "Today's 24-Hour Trend"));
   } else {
     const isSingleDay = state.selectedBar && state.selectedBar.from === state.selectedBar.to;
@@ -124,6 +129,8 @@ export function renderHourlySpline(
       const targetDate = state.selectedBar.from;
       const day = dayIndex.dayMap.get(targetDate);
       hours = day?.hours || (targetDate === state.value.today ? state.value.todayHours : null);
+      hourRequests = day?.hourRequests || (targetDate === state.value.today ? state.value.todayHourRequests : null);
+      hasHourRequests = Array.isArray(hourRequests) && hourRequests.length >= 24;
       text(
         'hourly-title',
         targetDate === state.value.today
@@ -133,7 +140,10 @@ export function renderHourlySpline(
     } else {
       const start = state.selectedBar ? state.selectedBar.from : state.currentBuckets[0]?.from || state.value.today;
       const end = state.selectedBar ? state.selectedBar.to : state.currentBuckets.at(-1)?.to || state.value.today;
-      hours = dayIndex.aggregateHourlyRange(start, end);
+      const stats = dayIndex.aggregateHourlyRangeStats(start, end);
+      hours = stats.hours;
+      hourRequests = stats.requests;
+      hasHourRequests = stats.hasRequests;
       text(
         'hourly-title',
         w('所选时段 24 小时聚合分布', 'Period 24-Hour Distribution') +
@@ -143,6 +153,11 @@ export function renderHourlySpline(
   }
 
   if (!hours || !Array.isArray(hours) || hours.length < 24) hours = Array<number>(24).fill(0);
+  if (!hourRequests || !Array.isArray(hourRequests) || hourRequests.length < 24) {
+    hourRequests = Array<number>(24).fill(0);
+    if (hours.some((v) => v > 0)) hasHourRequests = false;
+    else hasHourRequests = true;
+  }
   const totalHourly = hours.reduce((n, c) => n + c, 0);
   const isSingleDay = state.hourlyMode === 'today' || Boolean(state.selectedBar && state.selectedBar.from === state.selectedBar.to);
   text(
@@ -214,17 +229,19 @@ export function renderHourlySpline(
   }
 
   for (const p of pts) {
+    const reqCount = hasHourRequests ? hourRequests[p.hour] || 0 : 0;
     const bucket: UsageTotalsResult = {
       from: `${String(p.hour).padStart(2, '0')}:00`,
       to: `${String(p.hour).padStart(2, '0')}:59`,
       total: p.val,
-      requests: 0,
+      requests: reqCount,
+      requestsKnown: hasHourRequests,
       models: {},
       modelVariants: {},
       users: {},
       legacyTokens: 0,
     };
-    const bar = svgEl('rect', { x: (p.x - wPlot / 46).toFixed(1), y: padT, width: (wPlot / 23).toFixed(1), height: hPlot, fill: 'transparent', class: 'hourly-hover', 'data-h': p.hour, 'data-v': p.val });
+    const bar = svgEl('rect', { x: (p.x - wPlot / 46).toFixed(1), y: padT, width: (wPlot / 23).toFixed(1), height: hPlot, fill: 'transparent', class: 'hourly-hover', 'data-h': p.hour, 'data-v': p.val, 'data-req': reqCount });
     bar.style.cursor = 'pointer';
     const circle = circles[p.hour];
     bar.addEventListener('pointerenter', () => {

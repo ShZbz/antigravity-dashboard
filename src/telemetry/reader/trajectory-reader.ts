@@ -1,5 +1,6 @@
 import {
   isNativeAccelAvailable,
+  readSqliteContextBreakdown,
   readSqliteConversationMeta,
   readSqliteTrajectory,
 } from '../../platform/native-bridge.ts';
@@ -549,6 +550,44 @@ export class TrajectoryReader implements RemoteReaderHost {
     }
     if (generators.some((g) => (g.stepIndices || []).some((i) => typeof i === 'number' && Number.isInteger(i) && i >= steps.length))) {
       if (settled(resolvedSummary.status)) throw new Error('会话仍在更新，请等待下一次刷新');
+    }
+    if (dbPath && isNativeAccelAvailable() && generators.length > 0) {
+      let lastChat: RawGeneratorMetadataLike['chatModel'] | null = null;
+      for (let i = generators.length - 1; i >= 0; i--) {
+        if (generators[i]?.chatModel) {
+          lastChat = generators[i]!.chatModel;
+          break;
+        }
+      }
+      const csm = lastChat?.chatStartMetadata;
+      const cw =
+        csm && typeof csm === 'object'
+          ? (csm as Record<string, unknown>).contextWindowMetadata
+          : null;
+      if (cw && typeof cw === 'object' && !Array.isArray(cw) && !(cw as Record<string, unknown>).breakdown) {
+        const cwObj = cw as Record<string, unknown>;
+        const side = readSqliteContextBreakdown(dbPath);
+        if (side?.breakdown && typeof side.breakdown === 'object') {
+          const rpcUsed = Number(cwObj.estimatedTokensUsed);
+          const sideUsed = Number(side.estimatedTokensUsed);
+          const rpcMax = Number(cwObj.maxContextTokens);
+          const sideMax = Number(side.maxContextTokens);
+          const maxOk =
+            !Number.isFinite(rpcMax) ||
+            !Number.isFinite(sideMax) ||
+            rpcMax <= 0 ||
+            sideMax <= 0 ||
+            rpcMax === sideMax;
+          const usedClose =
+            !Number.isFinite(rpcUsed) ||
+            !Number.isFinite(sideUsed) ||
+            rpcUsed <= 0 ||
+            Math.abs(rpcUsed - sideUsed) <= Math.max(2048, rpcUsed * 0.08);
+          if (maxOk && usedClose) {
+            cwObj.breakdown = side.breakdown;
+          }
+        }
+      }
     }
     const value: TrajectoryResult = {
       trajectory: { cascadeId: id, ...(planModel ? { planModel } : {}), steps, generatorMetadata: generators },

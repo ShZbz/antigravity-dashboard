@@ -1,5 +1,5 @@
 import type { PreferencesSnapshot, PreferencesUpdateInput } from '../../contracts/index.ts';
-import { resolveFontScale } from '../../contracts/preferences.ts';
+import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
 import { setAttr, setText } from '../../shared/dom.ts';
 import { renderTimeline, renderTimelineStatus } from './swimlane-timeline.ts';
 import type { PanelDomContext, PanelMetricsSnapshot, PanelWindow } from './types.ts';
@@ -27,6 +27,8 @@ export function createPanelController(
   let queuedForceIncludesUsage = false;
   let refreshSeq = 0;
   let lastAppliedFontScale: number | null = resolveFontScale(ctx.localGet('ag-pulse-sidebar-font-scale'));
+  let lastCachedInlineCards: string | null = ctx.localGet('ag-pulse-inline-cards');
+  let lastCachedHeaderQuota: string | null = ctx.localGet('ag-pulse-header-quota');
   let hasConnectedPrefsOnce = false;
   let resolveInitialPrefs: ((prefs: PreferencesSnapshot) => void) | null = null;
   let fallbackInitialPrefsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -269,6 +271,25 @@ export function createPanelController(
             ctx.preferences.sync(value.preferences);
             if ('sidebarFontScale' in value.preferences) {
               applySidebarFontScaleIfChanged(value.preferences.sidebarFontScale);
+            }
+            if (
+              !('error' in value.preferences) &&
+              ('inlineShowSpeed' in value.preferences ||
+                'inlineShowCache' in value.preferences ||
+                'inlineShowContext' in value.preferences)
+            ) {
+              const nextCardsJson = JSON.stringify(resolveInlineCardVisibility(value.preferences));
+              if (nextCardsJson !== lastCachedInlineCards) {
+                lastCachedInlineCards = nextCardsJson;
+                ctx.localSet('ag-pulse-inline-cards', nextCardsJson);
+              }
+            }
+            if (!('error' in value.preferences) && 'inlineShowHeaderQuota' in value.preferences) {
+              const nextHeaderStr = String(resolveHeaderQuotaVisible(value.preferences.inlineShowHeaderQuota, true));
+              if (nextHeaderStr !== lastCachedHeaderQuota) {
+                lastCachedHeaderQuota = nextHeaderStr;
+                ctx.localSet('ag-pulse-header-quota', nextHeaderStr);
+              }
             }
             ctx.settingsPopover?.syncPreferences(value.preferences);
           } finally {

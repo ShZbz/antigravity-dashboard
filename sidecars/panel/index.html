@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Antigrative Dashboard</title>
   <link rel="stylesheet" href="/theme.css?v=sidebar-layout-3">
   <link rel="stylesheet" href="/styles.css?v=sidebar-layout-3">
@@ -64,6 +65,7 @@
           <span class="context-chip-cap" id="strip-context-size">—</span>
         </div>
         <div class="context-chip-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-i18n-aria="context" id="strip-context-track">
+          <i class="context-chip-overhead" id="strip-context-overhead"></i>
           <i class="context-chip-fill" id="strip-context-fill"></i>
         </div>
       </button>
@@ -114,11 +116,57 @@
         <p class="card-footnote" id="cache-note" hidden></p>
       </article>
       <article class="detail-card" id="context-card" role="tabpanel" tabindex="0" aria-labelledby="context-tab" hidden>
-        <div class="card-heading"><span><svg class="icon"><use href="#context"/></svg><span data-i18n="context">Context window</span></span></div>
-        <strong id="context-summary">—</strong><p id="context-tokens">—</p>
-        <div class="quota-track" role="progressbar" data-i18n-aria="context" id="context-track"><i id="context-fill"></i></div>
-        <dl><div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">—</dd></div><div id="context-orchestrator-row" hidden><dt data-i18n="contextPlanner">Planner entrypoint</dt><dd id="context-orchestrator">—</dd></div></dl>
-        <p class="card-footnote context-split-note" id="context-orchestrator-note" hidden></p>
+        <div class="card-heading">
+          <span><svg class="icon"><use href="#context"/></svg><span data-i18n="context">Context window</span></span>
+          <span class="card-tag context-compacted-tag" id="context-compacted-badge" hidden></span>
+        </div>
+        <div class="context-headline">
+          <strong id="context-summary">—</strong>
+          <p class="context-tokens-cap" id="context-tokens">—</p>
+        </div>
+        <div class="quota-track context-track" role="progressbar" data-i18n-aria="context" id="context-track">
+          <i class="context-bar-seg is-overhead" id="context-fill-overhead"></i>
+          <i class="context-bar-seg is-conversation" id="context-fill-conversation"></i>
+          <i class="context-bar-seg is-fallback" id="context-fill"></i>
+        </div>
+        <section class="context-visual-breakdown" id="context-visual-breakdown" hidden>
+          <div class="context-donut-wrap" id="context-donut-wrap">
+            <svg class="context-donut-svg" id="context-donut-svg" viewBox="0 0 38 38" role="img" data-i18n-aria="contextDonutAria" aria-label="Context window composition">
+              <circle class="context-donut-track" cx="19" cy="19" r="15.9154943" pathLength="100"></circle>
+              <g id="context-donut-segments"></g>
+            </svg>
+            <div class="context-donut-center" aria-live="polite">
+              <strong id="context-donut-value">—</strong>
+              <span id="context-donut-label">—</span>
+            </div>
+          </div>
+          <div class="context-legend-list" id="context-legend-list"></div>
+        </section>
+        <div class="context-disclosures" id="context-disclosures" hidden>
+          <details class="context-disclosure" id="context-overhead-details" hidden>
+            <summary class="context-disclosure-summary">
+              <span class="context-disclosure-title" data-i18n="contextOverheadDetail">Instructions &amp; tools detail</span>
+              <span class="context-disclosure-total" id="context-overhead-total">—</span>
+            </summary>
+            <div class="context-disclosure-body">
+              <ul class="context-breakdown-list" id="context-overhead-list"></ul>
+            </div>
+          </details>
+          <details class="context-disclosure" id="context-conv-details" hidden>
+            <summary class="context-disclosure-summary">
+              <span class="context-disclosure-title" data-i18n="contextConversationDetail">Conversation detail</span>
+              <span class="context-disclosure-total" id="context-conv-total">—</span>
+            </summary>
+            <div class="context-disclosure-body">
+              <ul class="context-breakdown-list" id="context-conv-list"></ul>
+            </div>
+          </details>
+        </div>
+        <dl class="context-meta">
+          <div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">—</dd></div>
+          <div id="context-active-items-row" hidden><dt data-i18n="contextActiveItems">Active window items</dt><dd id="context-active-items">—</dd></div>
+          <div id="context-sampled-at-row" hidden><dt data-i18n="contextSampledAt">Last sampled</dt><dd id="context-sampled-at">—</dd></div>
+        </dl>
       </article>
     </section>
     <section class="subagents-section" id="subagents-section" hidden>

@@ -14,13 +14,33 @@
     const clamped = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, value));
     return Math.round(clamped * 100) / 100;
   }
+  var INLINE_CARD_KEYS = [
+    "inlineShowSpeed",
+    "inlineShowCache",
+    "inlineShowContext"
+  ];
+  function resolveInlineCardVisible(value, fallback = true) {
+    return typeof value === "boolean" ? value : fallback;
+  }
+  function resolveInlineCardVisibility(prefs) {
+    return {
+      inlineShowSpeed: resolveInlineCardVisible(prefs?.inlineShowSpeed, true),
+      inlineShowCache: resolveInlineCardVisible(prefs?.inlineShowCache, true),
+      inlineShowContext: resolveInlineCardVisible(prefs?.inlineShowContext, true)
+    };
+  }
+  function resolveHeaderQuotaVisible(value, fallback = true) {
+    return typeof value === "boolean" ? value : fallback;
+  }
   var PREFERENCE_KEYS = [
     "language",
     "languageGuideDismissed",
     "usageGuideDismissed",
     "modelTimelineEnabled",
     "debugLaunchEnabled",
-    ...FONT_SCALE_KEYS
+    ...FONT_SCALE_KEYS,
+    ...INLINE_CARD_KEYS,
+    "inlineShowHeaderQuota"
   ];
 
   // src/shared/dom.ts
@@ -292,11 +312,39 @@
     context: "Context window",
     contextShort: "Ctx",
     contextUsed: "{used}% used ({remaining}% left)",
+    contextUsedShort: "{used}% used",
     contextTokens: "{used} / {max} tok",
+    contextTokensOf: "{used} of {max} tokens",
     contextUnknown: "Context capacity unavailable",
     contextUnavailable: "Context statistics are unavailable for this request.",
     contextBasis: "Host estimate at the latest request start; not cumulative tokens or a live streaming counter.",
     contextModel: "Sampled model",
+    contextInstructionsAndTools: "Instructions and tools",
+    contextConversation: "Conversation",
+    contextFree: "Free",
+    contextDonutAria: "Context window composition",
+    contextOverheadDetail: "Instructions & tools detail",
+    contextConversationDetail: "Conversation detail",
+    contextActiveItems: "Active window items",
+    contextItemsCount: "{count} items",
+    contextSampledAt: "Last sampled",
+    contextCompactedBadge: "Compacted",
+    contextCompactedCount: "Compacted \xD7{count}",
+    ctxSecSystemPrompt: "System prompt",
+    ctxSecTools: "Tools",
+    ctxSecRules: "Rules",
+    ctxSecMcpTools: "MCP tools",
+    ctxSecSkills: "Skills",
+    ctxSecSubagents: "Subagents",
+    ctxSecPlugins: "Plugins",
+    ctxSecOther: "Other overhead",
+    ctxConvTool: "Tool calls & results",
+    ctxConvAssistant: "Assistant & thinking",
+    ctxConvUser: "User messages",
+    ctxConvCheckpoint: "Compaction summary",
+    ctxConvSystem: "System messages",
+    ctxConvError: "Error records",
+    ctxConvSystemAndCheckpoint: "Summary & system",
     contextLimit: "Window capacity",
     contextUsage: "Used tokens (estimate)",
     contextSaved: "Showing saved context statistics ({time}).",
@@ -458,12 +506,25 @@
     debugLaunchTitle: "Auto-enable bottom bar debug",
     debugLaunchDesc: "Inject local debug flags into Antigravity shortcuts for the inline bottom bar on next launch (off by default).",
     debugLaunchStatusOff: "Off (shortcut injection disabled; manual launch flags still work)",
-    debugLaunchStatusExternal: "Active via external launch flags (shortcut toggle off)",
+    debugLaunchStatusExternal: "Debug port detected (built-in default or external launch flags)",
     debugLaunchStatusRestart: "Shortcut updated \u2014 restart Antigravity to show the bottom bar",
     debugLaunchStatusRestartMac: "Created Desktop launcher script \u2014 launch from it to show the bottom bar",
     debugLaunchStatusReady: "Active \u2014 bottom bar connected",
     debugLaunchSaving: "Saving\u2026",
     debugLaunchFailed: "Could not update debug launch setting",
+    inlineCardsTitle: "Bottom bar cards",
+    inlineCardsDesc: "Toggle each composer bottom-bar card independently; turning all off hides the bar.",
+    inlineCardSpeedLabel: "Speed",
+    inlineCardSpeedHint: "TPS \xB7 Session",
+    inlineCardCacheLabel: "Cache",
+    inlineCardCacheHint: "Hit rate \xB7 Usage",
+    inlineCardContextLabel: "Context",
+    inlineCardContextHint: "Window \xB7 Quota",
+    inlineCardsAllHiddenHint: "Bottom bar hidden (sidebar & usage stats remain active)",
+    inlineCardsSaveFailed: "Could not save bottom bar card visibility",
+    headerQuotaTitle: "Top-right quota rings",
+    headerQuotaDesc: "Show quota rings in the main window top-right; auto-hides while this sidebar is visible.",
+    headerQuotaSaveFailed: "Could not save top-right quota display setting",
     integrationRestartHint: "Debug launch enabled \u2014 restart Antigravity to show the inline bottom bar; statistics remain available in this panel.",
     openUsageStats: "Usage stats",
     recordingAccountTitle: "Recording account",
@@ -516,11 +577,39 @@
     context: "\u4E0A\u4E0B\u6587\u7A97\u53E3",
     contextShort: "\u4E0A\u4E0B\u6587",
     contextUsed: "{used}% \u5DF2\u7528\uFF08\u5269\u4F59 {remaining}%\uFF09",
+    contextUsedShort: "{used}% \u5DF2\u7528",
     contextTokens: "{used} / {max} tok",
+    contextTokensOf: "{used} / {max} tokens",
     contextUnknown: "\u4E0A\u4E0B\u6587\u5BB9\u91CF\u4E0D\u53EF\u7528",
     contextUnavailable: "\u6B64\u8BF7\u6C42\u6682\u65E0\u53EF\u7528\u4E0A\u4E0B\u6587\u7EDF\u8BA1\u3002",
     contextBasis: "\u5BBF\u4E3B\u5728\u6700\u8FD1\u8BF7\u6C42\u5F00\u59CB\u65F6\u7684\u4F30\u8BA1\u503C\uFF0C\u975E\u7D2F\u8BA1 Token\uFF0C\u4E5F\u975E\u6D41\u5F0F\u5B9E\u65F6\u8BA1\u6570\u3002",
     contextModel: "\u91C7\u6837\u6A21\u578B",
+    contextInstructionsAndTools: "\u6307\u4EE4\u4E0E\u5DE5\u5177",
+    contextConversation: "\u5BF9\u8BDD\u5185\u5BB9",
+    contextFree: "\u5269\u4F59\u7A7A\u95F4",
+    contextDonutAria: "\u4E0A\u4E0B\u6587\u7A97\u53E3\u6784\u6210\u5360\u6BD4",
+    contextOverheadDetail: "\u6307\u4EE4\u4E0E\u5DE5\u5177\u660E\u7EC6",
+    contextConversationDetail: "\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u660E\u7EC6",
+    contextActiveItems: "\u7A97\u53E3\u5185\u6761\u76EE",
+    contextItemsCount: "{count} \u6761",
+    contextSampledAt: "\u6700\u8FD1\u91C7\u6837",
+    contextCompactedBadge: "\u5DF2\u538B\u7F29",
+    contextCompactedCount: "\u5DF2\u538B\u7F29 \xD7{count}",
+    ctxSecSystemPrompt: "\u7CFB\u7EDF\u63D0\u793A\u8BCD",
+    ctxSecTools: "\u5185\u7F6E\u5DE5\u5177",
+    ctxSecRules: "\u89C4\u5219\u914D\u7F6E",
+    ctxSecMcpTools: "MCP \u5DE5\u5177",
+    ctxSecSkills: "\u6280\u80FD\u8BF4\u660E",
+    ctxSecSubagents: "\u5B50\u4EE3\u7406\u5B9A\u4E49",
+    ctxSecPlugins: "\u63D2\u4EF6\u4E0A\u4E0B\u6587",
+    ctxSecOther: "\u5176\u4ED6\u56FA\u5B9A\u5F00\u9500",
+    ctxConvTool: "\u5DE5\u5177\u8C03\u7528\u4E0E\u7ED3\u679C",
+    ctxConvAssistant: "\u52A9\u624B\u56DE\u590D\u4E0E\u601D\u8003",
+    ctxConvUser: "\u7528\u6237\u8F93\u5165",
+    ctxConvCheckpoint: "\u538B\u7F29\u6458\u8981",
+    ctxConvSystem: "\u7CFB\u7EDF\u6D88\u606F",
+    ctxConvError: "\u9519\u8BEF\u8BB0\u5F55",
+    ctxConvSystemAndCheckpoint: "\u6458\u8981\u4E0E\u7CFB\u7EDF",
     contextLimit: "\u7A97\u53E3\u5BB9\u91CF",
     contextUsage: "\u5DF2\u7528 Token\uFF08\u4F30\u8BA1\uFF09",
     contextSaved: "\u663E\u793A\u5DF2\u4FDD\u5B58\u7684\u4E0A\u4E0B\u6587\u7EDF\u8BA1\uFF08{time}\uFF09\u3002",
@@ -682,12 +771,25 @@
     debugLaunchTitle: "\u81EA\u52A8\u5F00\u542F\u5E95\u90E8\u8C03\u8BD5\u680F",
     debugLaunchDesc: "\u5F00\u542F\u540E\u5C06\u4E3A Antigravity \u5FEB\u6377\u65B9\u5F0F\u6CE8\u5165\u672C\u5730\u8C03\u8BD5\u53C2\u6570\uFF0C\u4EE5\u4FBF\u4E0B\u6B21\u542F\u52A8\u65F6\u663E\u793A\u8F93\u5165\u6846\u5E95\u680F\uFF08\u9ED8\u8BA4\u5173\u95ED\uFF09\u3002",
     debugLaunchStatusOff: "\u5DF2\u5173\u95ED\uFF08\u4EC5\u5173\u95ED\u5FEB\u6377\u65B9\u5F0F\u6CE8\u5165\uFF1B\u5DF2\u6709\u5916\u90E8\u8C03\u8BD5\u53C2\u6570\u4ECD\u53EF\u751F\u6548\uFF09",
-    debugLaunchStatusExternal: "\u5DF2\u901A\u8FC7\u5916\u90E8\u542F\u52A8\u53C2\u6570\u751F\u6548\uFF08\u672C\u5F00\u5173\u5F53\u524D\u5173\u95ED\uFF09",
+    debugLaunchStatusExternal: "\u5DF2\u68C0\u6D4B\u5230\u8C03\u8BD5\u7AEF\u53E3\uFF08Antigravity \u9ED8\u8BA4\u5F00\u542F\u6216\u5916\u90E8\u53C2\u6570\u751F\u6548\uFF09",
     debugLaunchStatusRestart: "\u5DF2\u66F4\u65B0\u5FEB\u6377\u65B9\u5F0F\uFF0C\u91CD\u542F Antigravity \u540E\u5373\u53EF\u663E\u793A\u8F93\u5165\u6846\u5E95\u680F",
     debugLaunchStatusRestartMac: "\u5DF2\u5728\u684C\u9762\u751F\u6210\u542F\u52A8\u811A\u672C\uFF0C\u901A\u8FC7\u8BE5\u811A\u672C\u542F\u52A8\u540E\u5373\u53EF\u663E\u793A\u8F93\u5165\u6846\u5E95\u680F",
     debugLaunchStatusReady: "\u5DF2\u542F\u7528\uFF0C\u5E95\u90E8\u8F93\u5165\u680F\u8C03\u8BD5\u8FDE\u63A5\u6B63\u5E38",
     debugLaunchSaving: "\u6B63\u5728\u4FDD\u5B58\u2026",
     debugLaunchFailed: "\u66F4\u65B0\u8C03\u8BD5\u542F\u52A8\u8BBE\u7F6E\u5931\u8D25",
+    inlineCardsTitle: "\u5E95\u90E8\u72B6\u6001\u680F\u5361\u7247",
+    inlineCardsDesc: "\u72EC\u7ACB\u63A7\u5236\u8F93\u5165\u6846\u5E95\u680F\u5404\u5361\u7247\u663E\u793A\uFF0C\u4FBF\u4E8E\u8FC7\u6E21\u5230\u5B98\u65B9\u529F\u80FD\uFF1B\u5168\u90E8\u5173\u95ED\u5C06\u9690\u85CF\u5E95\u680F\u3002",
+    inlineCardSpeedLabel: "\u901F\u5EA6",
+    inlineCardSpeedHint: "TPS \xB7 \u4F1A\u8BDD\u7EDF\u8BA1",
+    inlineCardCacheLabel: "\u7F13\u5B58",
+    inlineCardCacheHint: "\u547D\u4E2D\u7387 \xB7 Token \u7528\u91CF",
+    inlineCardContextLabel: "\u4E0A\u4E0B\u6587",
+    inlineCardContextHint: "\u7A97\u53E3\u5360\u7528 \xB7 \u989D\u5EA6\u8BE6\u60C5",
+    inlineCardsAllHiddenHint: "\u5E95\u90E8\u72B6\u6001\u680F\u5DF2\u9690\u85CF\uFF08\u4FA7\u8FB9\u680F\u4E0E\u7528\u91CF\u7EDF\u8BA1\u4ECD\u53EF\u6B63\u5E38\u4F7F\u7528\uFF09",
+    inlineCardsSaveFailed: "\u4FDD\u5B58\u5E95\u90E8\u680F\u663E\u793A\u8BBE\u7F6E\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5",
+    headerQuotaTitle: "\u4E3B\u754C\u9762\u53F3\u4E0A\u89D2\u989D\u5EA6",
+    headerQuotaDesc: "\u5728\u4E3B\u754C\u9762\u53F3\u4E0A\u89D2\u540C\u6B65\u663E\u793A\u989D\u5EA6\u5706\u73AF\uFF1B\u5C55\u5F00\u672C\u63D2\u4EF6\u4FA7\u8FB9\u680F\u65F6\u81EA\u52A8\u9690\u85CF\u3002",
+    headerQuotaSaveFailed: "\u4FDD\u5B58\u53F3\u4E0A\u89D2\u989D\u5EA6\u663E\u793A\u8BBE\u7F6E\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5",
     integrationRestartHint: "\u5DF2\u5F00\u542F\u8C03\u8BD5\u542F\u52A8\uFF0C\u91CD\u542F Antigravity \u540E\u5373\u53EF\u663E\u793A\u8F93\u5165\u6846\u5E95\u680F\uFF1B\u5F53\u524D\u9762\u677F\u7EDF\u8BA1\u4ECD\u53EF\u6B63\u5E38\u4F7F\u7528\u3002",
     openUsageStats: "\u7528\u91CF\u7EDF\u8BA1",
     recordingAccountTitle: "\u5F53\u524D\u8BB0\u8D26\u8D26\u53F7",
@@ -1096,6 +1198,741 @@ ${FONT_CONTROL_CSS}
     };
   }
 
+  // src/ui/shared/model-donut.ts
+  var SVG_NS2 = "http://www.w3.org/2000/svg";
+  var ROLE_COLORS = {
+    plan: "var(--pulse-accent)",
+    worker: "var(--pulse-success)",
+    subagent: "var(--pulse-warning)"
+  };
+  var PANEL_MIX_PALETTE = [
+    "var(--pulse-accent)",
+    "var(--pulse-success)",
+    "var(--pulse-warning)",
+    "#c084fc",
+    "#38bdf8",
+    "#fb7185"
+  ];
+  function metricValueOf(model, metric = "total") {
+    if (!model) return 0;
+    if (metric === "calls") return Number(model.requests) || 0;
+    if (metric === "output") return Number(model.outputTokens) || 0;
+    return Number(model.totalTokens) || 0;
+  }
+  function assignModelColors(models, palette = PANEL_MIX_PALETTE) {
+    const used = /* @__PURE__ */ new Set();
+    const map = /* @__PURE__ */ new Map();
+    models.forEach((entry, idx) => {
+      const key = typeof entry === "string" ? entry : entry.name || entry.id;
+      if (!key || map.has(key)) return;
+      const role = typeof entry === "string" ? null : entry.role ?? null;
+      const preferred = role ? ROLE_COLORS[role] : void 0;
+      let chosen;
+      if (preferred && !used.has(preferred)) {
+        chosen = preferred;
+      } else {
+        chosen = palette.find((c) => !used.has(c)) ?? palette[idx % palette.length];
+      }
+      used.add(chosen);
+      map.set(key, chosen);
+    });
+    return map;
+  }
+  function partitionModelSlices(models, options) {
+    const metric = options.metric ?? "total";
+    const sorted = [...models].sort(
+      (a, b) => metricValueOf(b, metric) - metricValueOf(a, metric) || (Number(b?.totalTokens) || 0) - (Number(a?.totalTokens) || 0) || (Number(b?.requests) || 0) - (Number(a?.requests) || 0)
+    );
+    const capped = sorted.length > options.maxVisible ? [
+      ...sorted.slice(0, options.headCount),
+      sorted.slice(options.headCount).reduce(
+        (acc, m) => ({
+          id: "__other__",
+          name: options.otherLabel,
+          role: "model",
+          requests: acc.requests + (Number(m?.requests) || 0),
+          outputTokens: acc.outputTokens + (Number(m?.outputTokens) || 0),
+          totalTokens: acc.totalTokens + (Number(m?.totalTokens) || 0)
+        }),
+        { id: "__other__", name: options.otherLabel, role: "model", requests: 0, outputTokens: 0, totalTokens: 0 }
+      )
+    ] : sorted;
+    const palette = options.palette ?? PANEL_MIX_PALETTE;
+    const colorMap = assignModelColors(capped, palette);
+    const totalMetric = capped.reduce((sum, m) => sum + Math.max(0, metricValueOf(m, metric)), 0);
+    return capped.map((m, idx) => {
+      const id = String(m?.id || m?.name || idx);
+      const name = String(m?.name || m?.id || "\u2014");
+      const val = Math.max(0, metricValueOf(m, metric));
+      const resolvedColor = id === "__other__" && options.otherColor ? options.otherColor : colorMap.get(m?.name || m?.id || name) || palette[idx % palette.length];
+      return {
+        id,
+        name,
+        role: String(m?.role || "model"),
+        requests: Number(m?.requests) || 0,
+        outputTokens: Number(m?.outputTokens) || 0,
+        totalTokens: Number(m?.totalTokens) || 0,
+        value: val,
+        share: totalMetric > 0 ? val / totalMetric : 0,
+        color: resolvedColor
+      };
+    });
+  }
+  function createDonutSegment(opts, doc = document) {
+    const circle = doc.createElementNS(SVG_NS2, "circle");
+    circle.setAttribute("class", opts.className);
+    circle.setAttribute("cx", String(opts.cx));
+    circle.setAttribute("cy", String(opts.cy));
+    circle.setAttribute("r", String(opts.r));
+    if (opts.pathLength != null) circle.setAttribute("pathLength", String(opts.pathLength));
+    circle.setAttribute("stroke-dasharray", opts.dasharray);
+    circle.setAttribute("stroke-dashoffset", opts.dashoffset);
+    circle.dataset.modelId = opts.modelId;
+    circle.style.setProperty("stroke", opts.color);
+    if (opts.tabIndex != null) circle.setAttribute("tabindex", String(opts.tabIndex));
+    if (opts.role) circle.setAttribute("role", opts.role);
+    if (opts.ariaLabel) circle.setAttribute("aria-label", opts.ariaLabel);
+    return circle;
+  }
+  function formatQuotaGroupLabel(group, fallback = "") {
+    const name = group?.name || "";
+    if (/gemini/i.test(name)) return "Gemini";
+    if (/claude|gpt/i.test(name)) return "Claude / GPT";
+    return name || fallback;
+  }
+  function selectPreferredQuotaGroup(groups, chosenId, modelName) {
+    const model = String(modelName || "").toLowerCase();
+    return groups.find((g) => g.id === chosenId) ?? groups.find(
+      (g) => /gemini/.test(model) ? /gemini/i.test(g.id) : /claude|gpt/.test(model) ? /3p|claude|gpt/i.test(g.id) : false
+    ) ?? groups[0];
+  }
+
+  // src/ui/shared/quota-rings.ts
+  var GEMINI_STAR_PATH = "M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z";
+  var CLAUDE_STARBURST_PATH = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
+  var svgUidSeq = 0;
+  function nextSvgUid() {
+    svgUidSeq += 1;
+    return svgUidSeq;
+  }
+  function clampRatio(value) {
+    return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+  }
+  function quotaToneColor(remaining) {
+    return typeof remaining === "number" && remaining < 0.05 ? "var(--pulse-quota-red)" : typeof remaining === "number" && remaining < 0.25 ? "var(--pulse-quota-yellow)" : typeof remaining === "number" ? "var(--pulse-quota-green)" : "var(--pulse-muted)";
+  }
+  function applyQuotaBarFill(fill, remaining) {
+    setStyle(fill, "--fill-scale", String(clampRatio(remaining)));
+    setStyle(fill, "background", quotaToneColor(remaining));
+  }
+  function readAvailableQuotaWindow(bucket) {
+    if (!bucket?.available) return null;
+    const avail = bucket;
+    if (avail.disabled || typeof avail.remaining !== "number" || !Number.isFinite(avail.remaining)) {
+      return null;
+    }
+    return avail;
+  }
+  function resolveQuotaFamily(group) {
+    const hint = `${group.name || ""} ${group.id || ""}`;
+    if (/claude|gpt|3p/i.test(hint)) {
+      return {
+        kind: "claude",
+        letter: "C",
+        color: "var(--pulse-claude, #d97757)",
+        bgTint: "color-mix(in srgb, #d97757 12%, transparent)"
+      };
+    }
+    if (/gemini/i.test(hint)) {
+      return {
+        kind: "gemini",
+        letter: "G",
+        color: "var(--pulse-gemini, #4285f4)",
+        bgTint: "color-mix(in srgb, var(--pulse-foreground) 7%, transparent)"
+      };
+    }
+    const ch = (group.name || group.id || "?").trim().charAt(0).toUpperCase();
+    return {
+      kind: "fallback",
+      letter: ch || "?",
+      color: "var(--pulse-accent)",
+      bgTint: "color-mix(in srgb, var(--pulse-accent) 10%, transparent)"
+    };
+  }
+  function createSvgNode(doc, tag, attrs) {
+    const node = doc.createElementNS(SVG_NS2, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      node.setAttribute(k, String(v));
+    }
+    return node;
+  }
+  function createBrandIconSvg(kind, doc = document, className = "quota-ring-icon-svg") {
+    const svg = createSvgNode(doc, "svg", {
+      class: className,
+      viewBox: "0 0 24 24",
+      "aria-hidden": "true",
+      "data-family": kind
+    });
+    if (kind === "claude") {
+      svg.append(createSvgNode(doc, "path", { d: CLAUDE_STARBURST_PATH, fill: "#D97757" }));
+      return svg;
+    }
+    const uid = nextSvgUid();
+    const clipId = `ag-gem-clip-${uid}`;
+    const defs = createSvgNode(doc, "defs", {});
+    const clip = createSvgNode(doc, "clipPath", { id: clipId });
+    clip.append(createSvgNode(doc, "path", { d: GEMINI_STAR_PATH }));
+    defs.append(clip);
+    const glows = [
+      [`ag-gem-r-${uid}`, "#EA4335", 12, 2.8, 12.2, "42%"],
+      [`ag-gem-y-${uid}`, "#FBBC04", 2.8, 12, 12.2, "42%"],
+      [`ag-gem-g-${uid}`, "#34A853", 12, 21.2, 12.2, "44%"],
+      [`ag-gem-b-${uid}`, "#4285F4", 21.2, 12, 11.4, "48%"]
+    ];
+    const group = createSvgNode(doc, "g", { "clip-path": `url(#${clipId})` });
+    group.append(createSvgNode(doc, "rect", { x: 0, y: 0, width: 24, height: 24, fill: "#4285F4" }));
+    for (const [gradId, color, cx, cy, r, midStop] of glows) {
+      const grad = createSvgNode(doc, "radialGradient", {
+        id: gradId,
+        cx,
+        cy,
+        r,
+        gradientUnits: "userSpaceOnUse"
+      });
+      grad.append(
+        createSvgNode(doc, "stop", { offset: "0%", "stop-color": color, "stop-opacity": "1" }),
+        createSvgNode(doc, "stop", { offset: midStop, "stop-color": color, "stop-opacity": "0.95" }),
+        createSvgNode(doc, "stop", { offset: "100%", "stop-color": color, "stop-opacity": "0" })
+      );
+      defs.append(grad);
+      group.append(createSvgNode(doc, "rect", { x: 0, y: 0, width: 24, height: 24, fill: `url(#${gradId})` }));
+    }
+    svg.append(defs, group);
+    return svg;
+  }
+  function createRingNode(doc, groupId) {
+    const wrap = createEl("span", { class: "quota-ring-item", "data-group-id": groupId }, doc);
+    const svg = createSvgNode(doc, "svg", {
+      class: "quota-ring-svg",
+      viewBox: "0 0 28 28",
+      "aria-hidden": "true"
+    });
+    const innerBg = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 6.9 });
+    const innerTrack = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 8.75, fill: "none" });
+    const innerHole = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 8.75, fill: "none", stroke: "var(--pill-bg)" });
+    const innerArc = createSvgNode(doc, "circle", {
+      class: "quota-ring-arc",
+      cx: 14,
+      cy: 14,
+      r: 8.75,
+      fill: "none",
+      pathLength: 100,
+      transform: "rotate(-90 14 14)"
+    });
+    const outerArc = createSvgNode(doc, "circle", {
+      class: "quota-ring-arc",
+      cx: 14,
+      cy: 14,
+      r: 12.3,
+      fill: "none",
+      "stroke-width": 1.35,
+      pathLength: 100,
+      transform: "rotate(-90 14 14)"
+    });
+    svg.append(innerBg, innerTrack, innerHole, innerArc, outerArc);
+    const centerEl = createEl("span", { class: "quota-ring-icon", hidden: "" }, doc);
+    wrap.append(svg, centerEl);
+    return {
+      wrap,
+      svg,
+      innerBg,
+      innerTrack,
+      innerHole,
+      innerArc,
+      outerArc,
+      brandSvg: null,
+      centerEl,
+      renderedKind: null,
+      renderedLetter: null,
+      renderedHas5h: null
+    };
+  }
+  function ringBrandIconBox(kind, has5h) {
+    const size = kind === "gemini" ? has5h ? 12.6 : 14.4 : has5h ? 11.8 : 13.4;
+    const xy = (28 - size) / 2;
+    return { xy: xy.toFixed(2), size: size.toFixed(2) };
+  }
+  function syncRingNode(doc, ref, family, weekAvail, fiveAvail) {
+    const has5h = Boolean(fiveAvail);
+    const innerR = has5h ? 8.75 : 10.3;
+    const innerOuterW = has5h ? 2.25 : 2.4;
+    const innerHoleW = has5h ? 1.05 : 1.15;
+    const wPct = weekAvail ? Math.max(0, Math.min(100, (weekAvail.remaining ?? 0) * 100)) : 0;
+    const weeklyColor = weekAvail ? quotaToneColor(weekAvail.remaining) : "var(--pulse-ring-track)";
+    setAttr(ref.wrap, "data-family", family.kind);
+    ref.wrap.classList.toggle("is-weekly-only", !has5h);
+    setAttr(ref.innerBg, "r", (innerR - innerOuterW / 2 - 0.72).toFixed(2));
+    setAttr(ref.innerBg, "fill", family.bgTint);
+    setAttr(ref.innerTrack, "r", innerR);
+    setAttr(ref.innerTrack, "stroke", weeklyColor);
+    setAttr(ref.innerTrack, "stroke-opacity", weekAvail ? "0.75" : "0.45");
+    setAttr(ref.innerTrack, "stroke-width", innerOuterW);
+    setAttr(ref.innerHole, "r", innerR);
+    setAttr(ref.innerHole, "stroke-width", innerHoleW);
+    if (wPct > 0) {
+      setAttr(ref.innerArc, "display", null);
+      setAttr(ref.innerArc, "r", innerR);
+      setAttr(ref.innerArc, "stroke", weeklyColor);
+      setAttr(ref.innerArc, "stroke-width", innerOuterW);
+      setAttr(ref.innerArc, "stroke-linecap", wPct < 99 ? "round" : null);
+      setAttr(ref.innerArc, "stroke-dasharray", wPct < 99 ? `${wPct} ${100 - wPct}` : "100 0");
+    } else {
+      setAttr(ref.innerArc, "display", "none");
+      setAttr(ref.innerArc, "stroke-dasharray", "0 100");
+    }
+    if (fiveAvail) {
+      const remaining5h = fiveAvail.remaining ?? 0;
+      if (remaining5h > 0) {
+        const fPct = Math.max(0, Math.min(100, remaining5h * 100));
+        setAttr(ref.outerArc, "display", null);
+        setAttr(ref.outerArc, "data-depleted", null);
+        setAttr(ref.outerArc, "stroke-opacity", null);
+        setAttr(ref.outerArc, "stroke", quotaToneColor(remaining5h));
+        setAttr(ref.outerArc, "stroke-linecap", fPct < 99 ? "round" : null);
+        setAttr(ref.outerArc, "stroke-dasharray", fPct < 99 ? `${fPct} ${100 - fPct}` : "100 0");
+      } else {
+        setAttr(ref.outerArc, "display", null);
+        setAttr(ref.outerArc, "data-depleted", "true");
+        setAttr(ref.outerArc, "stroke", "var(--pulse-quota-red)");
+        setAttr(ref.outerArc, "stroke-linecap", null);
+        setAttr(ref.outerArc, "stroke-dasharray", "4.5 3.83");
+        setAttr(ref.outerArc, "stroke-opacity", "0.92");
+      }
+    } else {
+      setAttr(ref.outerArc, "display", "none");
+      setAttr(ref.outerArc, "data-depleted", null);
+      setAttr(ref.outerArc, "stroke-opacity", null);
+      setAttr(ref.outerArc, "stroke-dasharray", "0 100");
+    }
+    if (family.kind === "gemini" || family.kind === "claude") {
+      if (ref.renderedKind !== family.kind || !ref.brandSvg) {
+        ref.brandSvg?.remove();
+        ref.brandSvg = createBrandIconSvg(family.kind, doc);
+        ref.svg.append(ref.brandSvg);
+        ref.centerEl.className = "quota-ring-icon";
+        setAttr(ref.centerEl, "data-family", family.kind);
+        setStyle(ref.centerEl, "color", "");
+        ref.centerEl.replaceChildren();
+        setHidden(ref.centerEl, true);
+        ref.renderedKind = family.kind;
+        ref.renderedLetter = null;
+        ref.renderedHas5h = null;
+      }
+      if (ref.renderedHas5h !== has5h && ref.brandSvg) {
+        const box = ringBrandIconBox(family.kind, has5h);
+        setAttr(ref.brandSvg, "x", box.xy);
+        setAttr(ref.brandSvg, "y", box.xy);
+        setAttr(ref.brandSvg, "width", box.size);
+        setAttr(ref.brandSvg, "height", box.size);
+        ref.renderedHas5h = has5h;
+      }
+    } else {
+      if (ref.brandSvg) {
+        ref.brandSvg.remove();
+        ref.brandSvg = null;
+      }
+      if (ref.renderedKind !== "fallback" || ref.renderedLetter !== family.letter) {
+        ref.centerEl.className = "quota-ring-icon quota-ring-letter";
+        setAttr(ref.centerEl, "data-family", "fallback");
+        ref.centerEl.replaceChildren();
+        ref.centerEl.textContent = family.letter;
+        setHidden(ref.centerEl, false);
+        ref.renderedKind = "fallback";
+        ref.renderedLetter = family.letter;
+        ref.renderedHas5h = null;
+      }
+      setStyle(ref.centerEl, "color", family.color);
+    }
+  }
+  function createPopoverRow(doc) {
+    const row = createEl("div", { class: "quota-pop-row" }, doc);
+    const meta = createEl("div", { class: "quota-pop-meta" }, doc);
+    const labelEl = createEl("span", {}, doc);
+    const numsEl = createEl("span", { class: "quota-pop-nums" }, doc);
+    meta.append(labelEl, numsEl);
+    const track = createEl("div", { class: "quota-pop-track" }, doc);
+    const fillEl = createEl("i", { class: "quota-pop-fill" }, doc);
+    track.appendChild(fillEl);
+    row.append(meta, track);
+    return { row, labelEl, numsEl, fillEl };
+  }
+  function createPopoverGroup(doc, groupId) {
+    const block = createEl("div", { class: "quota-pop-group", "data-group-id": groupId }, doc);
+    const title = createEl("div", { class: "quota-pop-title" }, doc);
+    const titleMain = createEl("span", { class: "quota-pop-title-main" }, doc);
+    const iconSlotEl = createEl("span", { class: "quota-pop-brand-icon", "aria-hidden": "true" }, doc);
+    const titleTextEl = createEl("span", {}, doc);
+    titleMain.append(iconSlotEl, titleTextEl);
+    const badgeEl = createEl("span", { class: "quota-pop-badge" }, doc);
+    title.append(titleMain, badgeEl);
+    const weekRow = createPopoverRow(doc);
+    const fiveRow = createPopoverRow(doc);
+    block.append(title, weekRow.row, fiveRow.row);
+    return { block, iconSlotEl, iconKind: null, titleTextEl, badgeEl, weekRow, fiveRow };
+  }
+  function syncPopoverRow(rowRef, label, bucket, language, now) {
+    if (!bucket) {
+      setHidden(rowRef.row, true);
+      delete rowRef.numsEl.dataset.resetAt;
+      return;
+    }
+    setHidden(rowRef.row, false);
+    setText(rowRef.labelEl, label);
+    const pctText = percent(bucket.remaining);
+    const resetText = bucket.resetAt ? language.countdown(bucket.resetAt, now, true) : "";
+    setText(rowRef.numsEl, resetText ? `${pctText} \xB7 ${resetText}` : pctText);
+    if (rowRef.numsEl.dataset.pct !== pctText) rowRef.numsEl.dataset.pct = pctText;
+    if (bucket.resetAt) {
+      if (rowRef.numsEl.dataset.resetAt !== bucket.resetAt) rowRef.numsEl.dataset.resetAt = bucket.resetAt;
+    } else {
+      delete rowRef.numsEl.dataset.resetAt;
+    }
+    applyQuotaBarFill(rowRef.fillEl, bucket.remaining);
+  }
+  function createQuotaRingsController(options) {
+    const { pill, popover, language, onBeforeOpen } = options;
+    const doc = options.doc ?? pill.ownerDocument;
+    const win = options.win ?? doc.defaultView ?? window;
+    const rings = /* @__PURE__ */ new Map();
+    const popGroups = /* @__PURE__ */ new Map();
+    let emptyPill = null;
+    let emptyPop = null;
+    let lastSig = null;
+    let nextResetAtMs = Infinity;
+    let resetTimesComputed = false;
+    let lastExpiredRefresh = 0;
+    let closeTimer = null;
+    let resizeRaf = null;
+    let pinned = false;
+    let suppressFocusOpen = false;
+    let disposed = false;
+    const supportsAnchor = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area", "block-end");
+    const positionFallback = () => {
+      if (supportsAnchor()) return;
+      const r = pill.getBoundingClientRect();
+      const pw = popover.offsetWidth || 256;
+      const vw = doc.documentElement.clientWidth || win.innerWidth;
+      const left = Math.max(8, Math.min(vw - pw - 8, r.right - pw));
+      popover.style.left = `${Math.round(left)}px`;
+      popover.style.top = `${Math.round(r.bottom + 6)}px`;
+    };
+    const isOpen = () => Boolean(popover.matches?.(":popover-open")) || pill.getAttribute("aria-expanded") === "true";
+    const open = () => {
+      if (disposed) return;
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+      onBeforeOpen?.();
+      if (!popover.matches?.(":popover-open")) {
+        popover.style.display = "";
+        try {
+          popover.showPopover();
+        } catch {
+          popover.style.display = "block";
+        }
+      }
+      positionFallback();
+      setAttr(pill, "aria-expanded", "true");
+    };
+    const close = () => {
+      pinned = false;
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+      if (resizeRaf !== null) {
+        cancelAnimationFrame(resizeRaf);
+        resizeRaf = null;
+      }
+      if (typeof popover.hidePopover === "function") {
+        if (popover.matches?.(":popover-open")) {
+          try {
+            popover.hidePopover();
+          } catch {
+            popover.style.display = "none";
+          }
+        }
+      } else {
+        popover.style.display = "none";
+      }
+      setAttr(pill, "aria-expanded", "false");
+    };
+    const scheduleClose = () => {
+      if (pinned || disposed) return;
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(close, 120);
+    };
+    const onPillFocus = () => {
+      if (suppressFocusOpen) return;
+      open();
+    };
+    const onPillClick = (event) => {
+      event.stopPropagation();
+      if (pinned && isOpen()) {
+        close();
+      } else {
+        pinned = true;
+        open();
+      }
+    };
+    const onPopoverEnter = () => {
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    };
+    const onDocPointerDown = (event) => {
+      if (!isOpen()) return;
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+      if (path.includes(popover) || path.includes(pill)) return;
+      close();
+    };
+    const onDocKeyDown = (event) => {
+      if (event.key === "Escape" && isOpen()) {
+        const restoreFocus = popover.matches?.(":focus-within") === true;
+        close();
+        if (restoreFocus) {
+          suppressFocusOpen = true;
+          try {
+            pill.focus();
+          } finally {
+            suppressFocusOpen = false;
+          }
+        }
+      }
+    };
+    const onResize = () => {
+      if (!isOpen() || resizeRaf !== null) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = null;
+        if (isOpen()) positionFallback();
+      });
+    };
+    pill.addEventListener("pointerenter", open);
+    pill.addEventListener("pointerleave", scheduleClose);
+    pill.addEventListener("focus", onPillFocus);
+    pill.addEventListener("blur", scheduleClose);
+    pill.addEventListener("click", onPillClick);
+    popover.addEventListener("pointerenter", onPopoverEnter);
+    popover.addEventListener("pointerleave", scheduleClose);
+    doc.addEventListener("pointerdown", onDocPointerDown, true);
+    doc.addEventListener("keydown", onDocKeyDown, true);
+    win.addEventListener("resize", onResize, { passive: true });
+    const render = (groups, serverOffset = 0) => {
+      if (disposed) return;
+      const t = language.t;
+      const label = t("quotaRingsLabel");
+      setAttr(pill, "aria-label", label);
+      setAttr(pill, "title", label);
+      setAttr(popover, "aria-label", label);
+      const usable = groups.filter(
+        (g) => readAvailableQuotaWindow(g.windows?.weekly) || readAvailableQuotaWindow(g.windows?.["5h"])
+      );
+      const sig = `${language.language}|${usable.map((g) => {
+        const w = readAvailableQuotaWindow(g.windows?.weekly);
+        const f = readAvailableQuotaWindow(g.windows?.["5h"]);
+        const fTag = f ? (f.remaining ?? 0) <= 0 ? "0:depleted" : String(f.remaining) : "";
+        return `${g.id}:${g.name}:${w?.remaining ?? ""}:${w?.resetAt ?? ""}:${fTag}:${f?.resetAt ?? ""}`;
+      }).join("|")}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      let minReset = Infinity;
+      for (const g of groups) {
+        for (const windowName of ["5h", "weekly"]) {
+          const avail = readAvailableQuotaWindow(g.windows?.[windowName]);
+          if (avail?.resetAt) {
+            const parsed = Date.parse(avail.resetAt);
+            if (Number.isFinite(parsed) && parsed < minReset) minReset = parsed;
+          }
+        }
+      }
+      nextResetAtMs = minReset;
+      resetTimesComputed = true;
+      if (usable.length === 0) {
+        for (const ref of rings.values()) ref.wrap.remove();
+        rings.clear();
+        for (const ref of popGroups.values()) ref.block.remove();
+        popGroups.clear();
+        if (!emptyPill) {
+          emptyPill = createEl("span", { class: "quota-unavailable-text" }, doc);
+        }
+        setText(emptyPill, t("unavailableQuota"));
+        for (const child of [...pill.children]) {
+          if (child !== emptyPill) child.remove();
+        }
+        if (emptyPill.parentNode !== pill) pill.appendChild(emptyPill);
+        if (!emptyPop) {
+          emptyPop = createEl("div", { class: "quota-pop-empty" }, doc);
+        }
+        setText(emptyPop, t("unavailableQuota"));
+        for (const child of [...popover.children]) {
+          if (child !== emptyPop) child.remove();
+        }
+        if (emptyPop.parentNode !== popover) popover.appendChild(emptyPop);
+        return;
+      }
+      emptyPill?.remove();
+      emptyPop?.remove();
+      const desiredIds = new Set(usable.map((g) => g.id));
+      for (const [id, ref] of rings) {
+        if (!desiredIds.has(id)) {
+          ref.wrap.remove();
+          rings.delete(id);
+        }
+      }
+      for (const [id, ref] of popGroups) {
+        if (!desiredIds.has(id)) {
+          ref.block.remove();
+          popGroups.delete(id);
+        }
+      }
+      for (const child of [...pill.children]) {
+        const gid = child.dataset?.groupId;
+        if (!gid || !rings.has(gid)) child.remove();
+      }
+      for (const child of [...popover.children]) {
+        const gid = child.dataset?.groupId;
+        if (!gid || !popGroups.has(gid)) child.remove();
+      }
+      const now = Date.now() + serverOffset;
+      let pillCursor = pill.firstElementChild;
+      let popCursor = popover.firstElementChild;
+      for (const g of usable) {
+        const weekAvail = readAvailableQuotaWindow(g.windows?.weekly);
+        const fiveAvail = readAvailableQuotaWindow(g.windows?.["5h"]);
+        const has5h = Boolean(fiveAvail);
+        const family = resolveQuotaFamily(g);
+        let ringRef = rings.get(g.id);
+        if (!ringRef) {
+          ringRef = createRingNode(doc, g.id);
+          rings.set(g.id, ringRef);
+        }
+        syncRingNode(doc, ringRef, family, weekAvail, fiveAvail);
+        if (ringRef.wrap !== pillCursor) {
+          pill.insertBefore(ringRef.wrap, pillCursor);
+        } else {
+          pillCursor = pillCursor.nextElementSibling;
+        }
+        let popRef = popGroups.get(g.id);
+        if (!popRef) {
+          popRef = createPopoverGroup(doc, g.id);
+          popGroups.set(g.id, popRef);
+        }
+        if (popRef.iconKind !== family.kind) {
+          if (family.kind === "gemini" || family.kind === "claude") {
+            popRef.iconSlotEl.replaceChildren(createBrandIconSvg(family.kind, doc, "quota-pop-brand-svg"));
+            setHidden(popRef.iconSlotEl, false);
+          } else {
+            popRef.iconSlotEl.replaceChildren();
+            setHidden(popRef.iconSlotEl, true);
+          }
+          popRef.iconKind = family.kind;
+        }
+        setText(popRef.titleTextEl, g.name || formatQuotaGroupLabel(g, g.name));
+        setHidden(popRef.badgeEl, has5h);
+        if (!has5h) setText(popRef.badgeEl, t("quotaNo5hTag"));
+        syncPopoverRow(popRef.weekRow, t("week"), weekAvail, language, now);
+        syncPopoverRow(popRef.fiveRow, t("five"), fiveAvail, language, now);
+        if (popRef.block !== popCursor) {
+          popover.insertBefore(popRef.block, popCursor);
+        } else {
+          popCursor = popCursor.nextElementSibling;
+        }
+      }
+    };
+    const updateCountdowns2 = ({
+      groups,
+      serverOffset = 0,
+      isLive,
+      onExpiredRefresh,
+      forceDom = false
+    }) => {
+      if (disposed) return;
+      const now = Date.now() + serverOffset;
+      if (forceDom || !doc.hidden && isOpen()) {
+        if (popGroups.size > 0) {
+          for (const groupRef of popGroups.values()) {
+            for (const rowRef of [groupRef.weekRow, groupRef.fiveRow]) {
+              if (rowRef.row.hidden) continue;
+              const resetAt = rowRef.numsEl.dataset.resetAt;
+              const pctText = rowRef.numsEl.dataset.pct || "\u2014";
+              if (resetAt) {
+                setText(rowRef.numsEl, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
+              }
+            }
+          }
+        } else {
+          for (const el of popover.querySelectorAll(".quota-pop-nums[data-reset-at]")) {
+            const resetAt = el.dataset.resetAt;
+            const pctText = el.dataset.pct || "\u2014";
+            if (resetAt) {
+              setText(el, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
+            }
+          }
+        }
+      }
+      if (!isLive || now - lastExpiredRefresh <= 3e4) return;
+      if (resetTimesComputed) {
+        if (nextResetAtMs <= now) {
+          lastExpiredRefresh = now;
+          onExpiredRefresh();
+        }
+        return;
+      }
+      for (const group of groups) {
+        for (const windowName of ["5h", "weekly"]) {
+          const avail = readAvailableQuotaWindow(group.windows?.[windowName]);
+          if (avail?.resetAt && Date.parse(avail.resetAt) <= now) {
+            lastExpiredRefresh = now;
+            onExpiredRefresh();
+            return;
+          }
+        }
+      }
+    };
+    return {
+      render,
+      updateCountdowns: updateCountdowns2,
+      isOpen,
+      open,
+      close,
+      invalidate() {
+        lastSig = null;
+      },
+      dispose() {
+        if (disposed) return;
+        close();
+        disposed = true;
+        pill.removeEventListener("pointerenter", open);
+        pill.removeEventListener("pointerleave", scheduleClose);
+        pill.removeEventListener("focus", onPillFocus);
+        pill.removeEventListener("blur", scheduleClose);
+        pill.removeEventListener("click", onPillClick);
+        popover.removeEventListener("pointerenter", onPopoverEnter);
+        popover.removeEventListener("pointerleave", scheduleClose);
+        doc.removeEventListener("pointerdown", onDocPointerDown, true);
+        doc.removeEventListener("keydown", onDocKeyDown, true);
+        win.removeEventListener("resize", onResize);
+        rings.clear();
+        popGroups.clear();
+        emptyPill = null;
+        emptyPop = null;
+        lastSig = null;
+      }
+    };
+  }
+
   // src/shared/color.ts
   var LUMINANCE_WEIGHTS = [0.2126, 0.7152, 0.0722];
   var HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -1172,62 +2009,62 @@ ${FONT_CONTROL_CSS}
     dark: {
       scheme: "dark",
       page: "#121315",
-      background: "#1c1d1f",
-      card: "#2a2c2f",
-      "card-end": "#303235",
-      foreground: "#e1e3e7",
-      chip: "#aaaeb6",
-      muted: "#adb2ba",
-      subtle: "#a3aab5",
-      label: "#b8bdc5",
-      hover: "#292b2e",
-      "hover-text": "#d9dce2",
+      background: "#18191b",
+      card: "#1f2023",
+      "card-end": "#1f2023",
+      foreground: "#eceef1",
+      chip: "#b0b5be",
+      muted: "#9ca2ad",
+      subtle: "#9399a5",
+      label: "#b4b9c2",
+      hover: "#2b2d32",
+      "hover-text": "#f0f2f5",
       accent: "#85a8ff",
       emphasis: "#dbe5ff",
-      border: "#41454d",
-      separator: "#ffffff15",
-      track: "#ffffff15",
-      control: "#383b3f",
-      "control-text": "#c2c7d1",
-      menu: "#303338",
-      selected: "#444950",
+      border: "#32353b",
+      separator: "#ffffff12",
+      track: "#ffffff16",
+      control: "#26282c",
+      "control-text": "#c5cad3",
+      menu: "#1f2023",
+      selected: "#31343a",
       ring: "#9fadc7",
-      "ring-track": "#565c67",
-      dot: "#777c84",
-      success: "#8bb19b",
-      warning: "#d7b079",
-      danger: "#e99b9b",
-      shadow: "#0005"
+      "ring-track": "#494e58",
+      dot: "#767b84",
+      success: "#85b89a",
+      warning: "#d9b173",
+      danger: "#e89393",
+      shadow: "#0007"
     },
     light: {
       scheme: "light",
-      page: "#f5f6f8",
-      background: "#ffffff",
+      page: "#f4f5f7",
+      background: "#f8f9fa",
       card: "#ffffff",
-      "card-end": "#f5f7fa",
-      foreground: "#202631",
-      chip: "#485261",
-      muted: "#596575",
-      subtle: "#626d7c",
-      label: "#515c6b",
-      hover: "#e9edf3",
-      "hover-text": "#172333",
+      "card-end": "#ffffff",
+      foreground: "#1c2028",
+      chip: "#49515f",
+      muted: "#58606f",
+      subtle: "#5e6776",
+      label: "#4d5563",
+      hover: "#e6e9ef",
+      "hover-text": "#141820",
       accent: "#315fc4",
       emphasis: "#284e9b",
-      border: "#ccd3df",
-      separator: "#18253b20",
-      track: "#dce2ec",
-      control: "#e8edf4",
-      "control-text": "#354255",
+      border: "#d6dbe3",
+      separator: "#141c2b16",
+      track: "#e2e6ed",
+      control: "#eef0f4",
+      "control-text": "#343c4a",
       menu: "#ffffff",
-      selected: "#e4ebf6",
+      selected: "#dfe4ec",
       ring: "#4667a0",
       "ring-track": "#c5cedd",
-      dot: "#707b8a",
+      dot: "#6e7787",
       success: "#347451",
       warning: "#8b601b",
       danger: "#b13c3c",
-      shadow: "#14234026"
+      shadow: "#14234020"
     }
   };
   function declarations(theme) {
@@ -1275,10 +2112,20 @@ ${FONT_CONTROL_CSS}
     "--color-foreground",
     "--primary",
     "--color-primary",
+    "--font-sans",
+    "--vscode-font-family",
     "background",
     "background-color",
     "color-scheme"
   ];
+  function sanitizeFontFamily(raw) {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 260) return null;
+    if (/[;{}<>]|url\s*\(|expression\s*\(/i.test(trimmed)) return null;
+    if (/^(?:"?times new roman"?|serif|inherit|initial|unset)$/i.test(trimmed)) return null;
+    return trimmed;
+  }
   function parseAlphaByte(token) {
     if (token === void 0) return 255;
     const isPct = token.endsWith("%");
@@ -1444,17 +2291,17 @@ ${FONT_CONTROL_CSS}
         if (!bg) return {};
         const dark = luminance(bg) < 0.35;
         const end = dark ? [255, 255, 255] : [0, 0, 0];
-        let card = cardSeed || mixRgb(bg, end, dark ? 0.05 : 0.015);
+        let card = cardSeed || mixRgb(bg, end, dark ? 0.035 : 0.015);
         const commonContrast = (candidate) => Math.max(
           ...[
             [255, 255, 255],
             [0, 0, 0]
           ].map((fg) => Math.min(contrastRatio(fg, bg), contrastRatio(fg, candidate)))
         );
-        if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.05 : 0.015);
-        const hover = mixRgb(card, end, 0.06);
-        const control = mixRgb(card, end, 0.08);
-        const selected = mixRgb(card, end, 0.12);
+        if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.035 : 0.015);
+        const hover = mixRgb(card, end, 0.055);
+        const control = mixRgb(card, end, 0.065);
+        const selected = mixRgb(card, end, 0.11);
         const surfaces = [bg, card, hover, control, selected];
         const foreground = foregroundSeed || rgb(PALETTES[dark ? "dark" : "light"].foreground);
         const text = foreground ? rgb(readableColor(foreground, surfaces)) : null;
@@ -1469,17 +2316,17 @@ ${FONT_CONTROL_CSS}
           control,
           selected,
           foreground: resolvedText,
-          chip: mixRgb(card, resolvedText, 0.8),
-          muted: mixRgb(card, resolvedText, 0.75),
-          subtle: mixRgb(card, resolvedText, 0.7),
+          chip: mixRgb(card, resolvedText, 0.78),
+          muted: mixRgb(card, resolvedText, 0.72),
+          subtle: mixRgb(card, resolvedText, 0.68),
           label: mixRgb(card, resolvedText, 0.8),
           "hover-text": resolvedText,
           "control-text": mixRgb(card, resolvedText, 0.85),
-          border: mixRgb(card, resolvedText, 0.24),
-          separator: mixRgb(card, resolvedText, 0.14),
-          track: mixRgb(card, resolvedText, 0.14),
-          "ring-track": mixRgb(card, resolvedText, 0.24),
-          dot: mixRgb(card, resolvedText, 0.6)
+          border: mixRgb(card, resolvedText, dark ? 0.16 : 0.18),
+          separator: mixRgb(card, resolvedText, dark ? 0.09 : 0.11),
+          track: mixRgb(card, resolvedText, 0.13),
+          "ring-track": mixRgb(card, resolvedText, 0.22),
+          dot: mixRgb(card, resolvedText, 0.58)
         };
         for (const key of ["chip", "muted", "subtle", "label", "control-text"]) {
           const readable = rgb(readableColor(values[key], surfaces));
@@ -1512,6 +2359,21 @@ ${FONT_CONTROL_CSS}
           });
         }
       }
+      function hostFont(styles) {
+        const ordered = embedded ? [styles.parent, styles.body, styles.root] : [styles.root, styles.body];
+        for (const style of ordered) {
+          if (!style) continue;
+          for (const token of ["--font-sans", "--vscode-font-family", "--font-family-sans"]) {
+            const candidate = sanitizeFontFamily(style.getPropertyValue(token));
+            if (candidate) return candidate;
+          }
+        }
+        if (embedded) {
+          const bodyFont = sanitizeFontFamily(styles.parent?.fontFamily || styles.body?.fontFamily);
+          if (bodyFont) return bodyFont;
+        }
+        return null;
+      }
       function update() {
         if (stopped) return void 0;
         cancelScheduled();
@@ -1527,7 +2389,8 @@ ${FONT_CONTROL_CSS}
         const cardSeed = bg ? hostColor(["--popover", "--card", "--color-card"], styles) : null;
         const fgSeed = bg ? hostColor(["--foreground", "--color-foreground"], styles) || rgb(hostTheme[theme]?.foregroundOverride) : null;
         const primary = hostColor(["--primary", "--color-primary"], styles) || rgb(hostTheme[theme]?.primary);
-        const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}`;
+        const fontFamily = hostFont(styles);
+        const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}|${fontFamily ?? ""}`;
         if (signature === lastSignature && target.dataset.pulseTheme === theme) {
           return theme;
         }
@@ -1566,6 +2429,15 @@ ${FONT_CONTROL_CSS}
             target.style.removeProperty(property);
             wroteStyle = true;
           }
+        }
+        if (fontFamily) {
+          if (target.style.getPropertyValue("--pulse-font") !== fontFamily) {
+            target.style.setProperty("--pulse-font", fontFamily);
+            wroteStyle = true;
+          }
+        } else if (target.style.getPropertyValue("--pulse-font")) {
+          target.style.removeProperty("--pulse-font");
+          wroteStyle = true;
         }
         if (wroteStyle) {
           lastTargetWatchedStyle = readWatchedInlineStyle(target);
@@ -1876,115 +2748,6 @@ ${FONT_CONTROL_CSS}
       });
     }
     return showCard;
-  }
-
-  // src/ui/shared/model-donut.ts
-  var SVG_NS2 = "http://www.w3.org/2000/svg";
-  var ROLE_COLORS = {
-    plan: "var(--pulse-accent)",
-    worker: "var(--pulse-success)",
-    subagent: "var(--pulse-warning)"
-  };
-  var PANEL_MIX_PALETTE = [
-    "var(--pulse-accent)",
-    "var(--pulse-success)",
-    "var(--pulse-warning)",
-    "#c084fc",
-    "#38bdf8",
-    "#fb7185"
-  ];
-  function metricValueOf(model, metric = "total") {
-    if (!model) return 0;
-    if (metric === "calls") return Number(model.requests) || 0;
-    if (metric === "output") return Number(model.outputTokens) || 0;
-    return Number(model.totalTokens) || 0;
-  }
-  function assignModelColors(models, palette = PANEL_MIX_PALETTE) {
-    const used = /* @__PURE__ */ new Set();
-    const map = /* @__PURE__ */ new Map();
-    models.forEach((entry, idx) => {
-      const key = typeof entry === "string" ? entry : entry.name || entry.id;
-      if (!key || map.has(key)) return;
-      const role = typeof entry === "string" ? null : entry.role ?? null;
-      const preferred = role ? ROLE_COLORS[role] : void 0;
-      let chosen;
-      if (preferred && !used.has(preferred)) {
-        chosen = preferred;
-      } else {
-        chosen = palette.find((c) => !used.has(c)) ?? palette[idx % palette.length];
-      }
-      used.add(chosen);
-      map.set(key, chosen);
-    });
-    return map;
-  }
-  function partitionModelSlices(models, options) {
-    const metric = options.metric ?? "total";
-    const sorted = [...models].sort(
-      (a, b) => metricValueOf(b, metric) - metricValueOf(a, metric) || (Number(b?.totalTokens) || 0) - (Number(a?.totalTokens) || 0) || (Number(b?.requests) || 0) - (Number(a?.requests) || 0)
-    );
-    const capped = sorted.length > options.maxVisible ? [
-      ...sorted.slice(0, options.headCount),
-      sorted.slice(options.headCount).reduce(
-        (acc, m) => ({
-          id: "__other__",
-          name: options.otherLabel,
-          role: "model",
-          requests: acc.requests + (Number(m?.requests) || 0),
-          outputTokens: acc.outputTokens + (Number(m?.outputTokens) || 0),
-          totalTokens: acc.totalTokens + (Number(m?.totalTokens) || 0)
-        }),
-        { id: "__other__", name: options.otherLabel, role: "model", requests: 0, outputTokens: 0, totalTokens: 0 }
-      )
-    ] : sorted;
-    const palette = options.palette ?? PANEL_MIX_PALETTE;
-    const colorMap = assignModelColors(capped, palette);
-    const totalMetric = capped.reduce((sum, m) => sum + Math.max(0, metricValueOf(m, metric)), 0);
-    return capped.map((m, idx) => {
-      const id = String(m?.id || m?.name || idx);
-      const name = String(m?.name || m?.id || "\u2014");
-      const val = Math.max(0, metricValueOf(m, metric));
-      const resolvedColor = id === "__other__" && options.otherColor ? options.otherColor : colorMap.get(m?.name || m?.id || name) || palette[idx % palette.length];
-      return {
-        id,
-        name,
-        role: String(m?.role || "model"),
-        requests: Number(m?.requests) || 0,
-        outputTokens: Number(m?.outputTokens) || 0,
-        totalTokens: Number(m?.totalTokens) || 0,
-        value: val,
-        share: totalMetric > 0 ? val / totalMetric : 0,
-        color: resolvedColor
-      };
-    });
-  }
-  function createDonutSegment(opts, doc = document) {
-    const circle = doc.createElementNS(SVG_NS2, "circle");
-    circle.setAttribute("class", opts.className);
-    circle.setAttribute("cx", String(opts.cx));
-    circle.setAttribute("cy", String(opts.cy));
-    circle.setAttribute("r", String(opts.r));
-    if (opts.pathLength != null) circle.setAttribute("pathLength", String(opts.pathLength));
-    circle.setAttribute("stroke-dasharray", opts.dasharray);
-    circle.setAttribute("stroke-dashoffset", opts.dashoffset);
-    circle.dataset.modelId = opts.modelId;
-    circle.style.setProperty("stroke", opts.color);
-    if (opts.tabIndex != null) circle.setAttribute("tabindex", String(opts.tabIndex));
-    if (opts.role) circle.setAttribute("role", opts.role);
-    if (opts.ariaLabel) circle.setAttribute("aria-label", opts.ariaLabel);
-    return circle;
-  }
-  function formatQuotaGroupLabel(group, fallback = "") {
-    const name = group?.name || "";
-    if (/gemini/i.test(name)) return "Gemini";
-    if (/claude|gpt/i.test(name)) return "Claude / GPT";
-    return name || fallback;
-  }
-  function selectPreferredQuotaGroup(groups, chosenId, modelName) {
-    const model = String(modelName || "").toLowerCase();
-    return groups.find((g) => g.id === chosenId) ?? groups.find(
-      (g) => /gemini/.test(model) ? /gemini/i.test(g.id) : /claude|gpt/.test(model) ? /3p|claude|gpt/i.test(g.id) : false
-    ) ?? groups[0];
   }
 
   // src/ui/panel-webview/model-mix.ts
@@ -2457,6 +3220,513 @@ ${FONT_CONTROL_CSS}
     use.setAttribute("href", "#chevron");
     svg.appendChild(use);
     return svg;
+  }
+
+  // src/ui/panel-webview/context-card.ts
+  var contextCardCaches = /* @__PURE__ */ new WeakMap();
+  function getContextCache(state) {
+    let cache = contextCardCaches.get(state);
+    if (!cache) {
+      cache = {
+        slices: [],
+        defaultCenterValue: "\u2014",
+        defaultCenterLabel: "\u2014",
+        segments: /* @__PURE__ */ new Map(),
+        rows: /* @__PURE__ */ new Map(),
+        activeSeg: null,
+        activeRow: null,
+        pressedRow: null,
+        lastCenterSig: null
+      };
+      contextCardCaches.set(state, cache);
+    }
+    return cache;
+  }
+  function clampRatio2(value) {
+    return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+  }
+  var SECTION_LABEL_KEYS = {
+    system_prompt: "ctxSecSystemPrompt",
+    tools: "ctxSecTools",
+    rules: "ctxSecRules",
+    mcp_tools: "ctxSecMcpTools",
+    skills: "ctxSecSkills",
+    subagents: "ctxSecSubagents",
+    plugins: "ctxSecPlugins",
+    other: "ctxSecOther"
+  };
+  function formatSharePct(share, tokens) {
+    const pct = share * 100;
+    if (tokens > 0 && pct > 0 && pct < 1) return "<1%";
+    return `${Math.round(pct)}%`;
+  }
+  function buildContextSlices(ctx, context, breakdown) {
+    const t = ctx.language.t;
+    const hasCapacity = typeof context.maxTokens === "number" && context.maxTokens > 0;
+    const denom = hasCapacity ? Math.max(context.maxTokens, context.usedTokens, breakdown.totalTokens, 1) : Math.max(context.usedTokens, breakdown.totalTokens, 1);
+    const slices = [];
+    if (breakdown.instructionsAndToolsTokens > 0) {
+      slices.push({
+        id: "overhead",
+        label: t("contextInstructionsAndTools"),
+        tokens: breakdown.instructionsAndToolsTokens,
+        share: clampRatio2(breakdown.instructionsAndToolsTokens / denom),
+        color: "var(--ctx-slice-overhead)",
+        isFree: false
+      });
+    }
+    const conv = breakdown.conversation;
+    const convTokens = breakdown.conversationTokens;
+    if (convTokens > 0) {
+      const bucketSum = conv ? conv.toolTokens + conv.assistantTokens + conv.userTokens + conv.checkpointTokens + conv.systemTokens + conv.errorTokens : 0;
+      if (conv && bucketSum > 0) {
+        const scale = convTokens / bucketSum;
+        const sysCpRaw = conv.checkpointTokens + conv.systemTokens + conv.errorTokens;
+        const sysCpLabel = conv.checkpointTokens > 0 && conv.systemTokens === 0 && conv.errorTokens === 0 ? t("ctxConvCheckpoint") : t("ctxConvSystemAndCheckpoint");
+        const parts = [
+          { id: "conv_tool", label: t("ctxConvTool"), raw: conv.toolTokens, color: "var(--ctx-slice-tool)" },
+          { id: "conv_assistant", label: t("ctxConvAssistant"), raw: conv.assistantTokens, color: "var(--ctx-slice-assistant)" },
+          { id: "conv_user", label: t("ctxConvUser"), raw: conv.userTokens, color: "var(--ctx-slice-user)" },
+          { id: "conv_sys", label: sysCpLabel, raw: sysCpRaw, color: "var(--ctx-slice-system)" }
+        ];
+        for (const p of parts) {
+          if (p.raw <= 0) continue;
+          const scaled = Math.round(p.raw * scale);
+          slices.push({
+            id: p.id,
+            label: p.label,
+            tokens: scaled,
+            share: clampRatio2(scaled / denom),
+            color: p.color,
+            isFree: false
+          });
+        }
+      } else {
+        slices.push({
+          id: "conversation",
+          label: t("contextConversation"),
+          tokens: convTokens,
+          share: clampRatio2(convTokens / denom),
+          color: "var(--ctx-slice-conv)",
+          isFree: false
+        });
+      }
+    }
+    const usedShareSum = slices.reduce((acc, s) => acc + s.share, 0);
+    if (usedShareSum > 1) {
+      for (const s of slices) s.share = s.share / usedShareSum;
+    }
+    if (hasCapacity) {
+      const freeTokens = context.remainingTokens !== null ? context.remainingTokens : Math.max(0, context.maxTokens - context.usedTokens);
+      slices.push({
+        id: "free",
+        label: t("contextFree"),
+        tokens: freeTokens,
+        share: clampRatio2(freeTokens / denom),
+        color: "var(--ctx-slice-free)",
+        isFree: true
+      });
+    }
+    return { slices, denom };
+  }
+  function updateContextDonutFocus(ctx) {
+    const { $, state } = ctx;
+    const svg = $("context-donut-svg");
+    const wrap = $("context-donut-wrap");
+    if (!svg) return;
+    const cache = getContextCache(state);
+    const focusId = state.ctxSliceHoverId || state.ctxSliceActiveId;
+    const focused = focusId ? cache.slices.find((s) => s.id === focusId) ?? null : null;
+    svg.classList.toggle("has-focus", Boolean(focused && !focused.isFree));
+    const nextSeg = focused && !focused.isFree ? cache.segments.get(focused.id) ?? null : null;
+    if (cache.activeSeg !== nextSeg) {
+      cache.activeSeg?.classList.remove("is-active");
+      nextSeg?.classList.add("is-active");
+      cache.activeSeg = nextSeg;
+    }
+    const nextRow = focused ? cache.rows.get(focused.id) ?? null : null;
+    if (cache.activeRow !== nextRow) {
+      cache.activeRow?.classList.remove("is-active");
+      nextRow?.classList.add("is-active");
+      cache.activeRow = nextRow;
+    }
+    const nextPressed = state.ctxSliceActiveId ? cache.rows.get(state.ctxSliceActiveId) ?? null : null;
+    if (cache.pressedRow !== nextPressed) {
+      if (cache.pressedRow) setAttr(cache.pressedRow, "aria-pressed", "false");
+      if (nextPressed) setAttr(nextPressed, "aria-pressed", "true");
+      cache.pressedRow = nextPressed;
+    }
+    if (focused) {
+      const pctText = formatSharePct(focused.share, focused.tokens);
+      const labelText = `${compact(focused.tokens)} \xB7 ${focused.label}`;
+      const titleText = `${focused.label}: ${count(focused.tokens)} tok (${pctText})`;
+      const sig = `F|${pctText}|${labelText}|${titleText}`;
+      if (sig !== cache.lastCenterSig) {
+        cache.lastCenterSig = sig;
+        setText($("context-donut-value"), pctText);
+        setText($("context-donut-label"), labelText);
+        setAttr(wrap, "title", titleText);
+      }
+    } else {
+      const sig = `D|${cache.defaultCenterValue}|${cache.defaultCenterLabel}`;
+      if (sig !== cache.lastCenterSig) {
+        cache.lastCenterSig = sig;
+        setText($("context-donut-value"), cache.defaultCenterValue);
+        setText($("context-donut-label"), cache.defaultCenterLabel);
+        setAttr(wrap, "title", "");
+      }
+    }
+  }
+  function renderBreakdownRows(host, items) {
+    if (!host) return;
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const li = createEl("li", { class: "context-bd-item" });
+      const rowTop = createEl("div", { class: "context-bd-row" });
+      const left = createEl("span", { class: "context-bd-label-wrap" });
+      if (item.dotColor) {
+        const dot = createEl("span", { class: "context-bd-dot" });
+        dot.style.background = item.dotColor;
+        left.append(dot);
+      }
+      const lbl = createEl("span", { class: "context-bd-label" });
+      lbl.textContent = item.label;
+      left.append(lbl);
+      if (item.meta) {
+        const metaEl = createEl("span", { class: "context-bd-count" });
+        metaEl.textContent = item.meta;
+        left.append(metaEl);
+      }
+      const val = createEl("span", { class: "context-bd-val" });
+      val.textContent = compact(item.tokens);
+      val.title = `${count(item.tokens)} tokens`;
+      rowTop.append(left, val);
+      const barTrack = createEl("div", { class: "context-bd-bar" });
+      const barFill = createEl("i", { class: "context-bd-bar-fill" });
+      barFill.style.width = `${Math.max(2, Math.min(100, item.ratio * 100)).toFixed(1)}%`;
+      if (item.barColor) barFill.style.background = item.barColor;
+      barTrack.append(barFill);
+      li.append(rowTop, barTrack);
+      frag.append(li);
+    }
+    host.replaceChildren(frag);
+  }
+  function renderContextCard(ctx, speed) {
+    const { $, state, language } = ctx;
+    const t = language.t;
+    const context = speed?.context ?? null;
+    const breakdown = context?.breakdown ?? null;
+    const hasCapacity = typeof context?.usedFraction === "number";
+    const activeModel = speed?.activeModel || null;
+    setText(
+      $("strip-context-size"),
+      context ? `${compact(context.usedTokens)} / ${context.maxTokens === null ? "\u2014" : compact(context.maxTokens)}` : "\u2014"
+    );
+    setAttr(
+      $("context-tab"),
+      "title",
+      context ? t("contextTokens", {
+        used: count(context.usedTokens),
+        max: context.maxTokens === null ? "\u2014" : count(context.maxTokens)
+      }) : t("contextUnknown")
+    );
+    const checkpoints = breakdown?.conversation?.checkpointCount ?? 0;
+    const compactedBadge = $("context-compacted-badge");
+    setHidden(compactedBadge, checkpoints <= 0);
+    if (checkpoints > 0) {
+      setText(
+        compactedBadge,
+        checkpoints === 1 ? t("contextCompactedBadge") : t("contextCompactedCount", { count: checkpoints })
+      );
+    }
+    const usedPct = hasCapacity && context?.usedFraction != null ? Math.round(context.usedFraction * 100) : null;
+    setText(
+      $("context-summary"),
+      usedPct !== null ? t("contextUsedShort", { used: usedPct }) : t("contextUnknown")
+    );
+    setText(
+      $("context-tokens"),
+      context ? t("contextTokensOf", {
+        used: compact(context.usedTokens),
+        max: context.maxTokens === null ? "\u2014" : compact(context.maxTokens)
+      }) : "\u2014"
+    );
+    const ratio = hasCapacity && context?.usedFraction != null ? clampRatio2(context.usedFraction) : 0;
+    const fillScale = String(ratio);
+    const toneColor = hasCapacity && (context?.usedFraction ?? 0) >= 0.9 ? "var(--pulse-danger)" : hasCapacity && (context?.usedFraction ?? 0) >= 0.8 ? "var(--pulse-warning)" : "";
+    const hasSegmented = Boolean(
+      hasCapacity && context?.maxTokens && breakdown && (breakdown.instructionsAndToolsTokens > 0 || breakdown.conversationTokens > 0)
+    );
+    let overheadPct = 0;
+    let convPct = 0;
+    if (hasSegmented && context?.maxTokens && breakdown) {
+      let oShare = clampRatio2(breakdown.instructionsAndToolsTokens / context.maxTokens);
+      let cShare = clampRatio2(breakdown.conversationTokens / context.maxTokens);
+      const totalShare = oShare + cShare;
+      if (totalShare > 1) {
+        oShare /= totalShare;
+        cShare /= totalShare;
+      }
+      overheadPct = oShare * 100;
+      convPct = cShare * 100;
+    }
+    const stripTrack = $("strip-context-track");
+    const stripOverhead = $("strip-context-overhead");
+    const stripFill = $("strip-context-fill");
+    stripTrack?.classList.toggle("has-breakdown", hasSegmented);
+    if (hasSegmented) {
+      setStyle(stripOverhead, "width", `${overheadPct.toFixed(2)}%`);
+      setStyle(stripFill, "width", `${convPct.toFixed(2)}%`);
+      setStyle(stripFill, "--fill-scale", "1");
+      setStyle(stripFill, "background", toneColor);
+    } else {
+      setStyle(stripOverhead, "width", "0%");
+      setStyle(stripFill, "width", "");
+      setStyle(stripFill, "--fill-scale", fillScale);
+      setStyle(stripFill, "background", toneColor);
+    }
+    setAttr(
+      stripTrack,
+      "aria-valuenow",
+      hasCapacity && context?.usedFraction != null ? String(Math.min(100, context.usedFraction * 100)) : null
+    );
+    const ctxTrack = $("context-track");
+    const ctxOverheadFill = $("context-fill-overhead");
+    const ctxConvFill = $("context-fill-conversation");
+    const ctxFill = $("context-fill");
+    ctxTrack?.classList.toggle("has-breakdown", hasSegmented);
+    setStyle(ctxOverheadFill, "width", hasSegmented ? `${overheadPct.toFixed(2)}%` : "0%");
+    setStyle(ctxConvFill, "width", hasSegmented ? `${convPct.toFixed(2)}%` : "0%");
+    setStyle(ctxConvFill, "background", toneColor);
+    setStyle(ctxFill, "--fill-scale", fillScale);
+    setStyle(ctxFill, "background", toneColor);
+    if (hasCapacity && context?.usedFraction != null) {
+      setAttr(ctxTrack, "aria-valuenow", String(Math.min(100, context.usedFraction * 100)));
+      setAttr(ctxTrack, "aria-valuemin", "0");
+      setAttr(ctxTrack, "aria-valuemax", "100");
+    } else {
+      setAttr(ctxTrack, "aria-valuenow", null);
+    }
+    setText($("context-model"), context?.model || activeModel || "\u2014");
+    const msgCount = breakdown?.conversation?.messageCount ?? 0;
+    const activeItemsRow = $("context-active-items-row");
+    setHidden(activeItemsRow, msgCount <= 0);
+    if (msgCount > 0) {
+      const itemsText = checkpoints > 0 ? `${t("contextItemsCount", { count: msgCount })} \xB7 ${t("contextCompactedCount", { count: checkpoints })}` : t("contextItemsCount", { count: msgCount });
+      setText($("context-active-items"), itemsText);
+    }
+    const sampledClock = context?.sampledAt ? formatClock(ctx, context.sampledAt) : null;
+    setHidden($("context-sampled-at-row"), !sampledClock);
+    if (sampledClock) setText($("context-sampled-at"), sampledClock);
+    const visualWrap = $("context-visual-breakdown");
+    const disclosuresWrap = $("context-disclosures");
+    const cache = getContextCache(state);
+    if (!context || !breakdown) {
+      setHidden(visualWrap, true);
+      setHidden(disclosuresWrap, true);
+      state.lastCtxBreakdownSig = null;
+      cache.slices = [];
+      return;
+    }
+    setHidden(visualWrap, false);
+    const { slices, denom } = buildContextSlices(ctx, context, breakdown);
+    cache.slices = slices;
+    cache.defaultCenterValue = usedPct !== null ? `${usedPct}%` : compact(context.usedTokens);
+    cache.defaultCenterLabel = t("panelUsed");
+    if (state.ctxSliceActiveId && !slices.some((s) => s.id === state.ctxSliceActiveId)) {
+      state.ctxSliceActiveId = null;
+    }
+    if (state.ctxSliceHoverId && !slices.some((s) => s.id === state.ctxSliceHoverId)) {
+      state.ctxSliceHoverId = null;
+    }
+    const sig = `${language.language}|${context.usedTokens}|${context.maxTokens ?? "n"}|${JSON.stringify(breakdown)}`;
+    if (sig === state.lastCtxBreakdownSig) {
+      updateContextDonutFocus(ctx);
+      return;
+    }
+    state.lastCtxBreakdownSig = sig;
+    cache.lastCenterSig = null;
+    const segHost = $("context-donut-segments");
+    if (segHost) {
+      cache.segments.clear();
+      cache.activeSeg = null;
+      const frag = document.createDocumentFragment();
+      let offset = 0;
+      for (const s of slices) {
+        if (s.isFree || s.share <= 0) continue;
+        const pct = s.share * 100;
+        const dasharray = `${pct.toFixed(3)} ${Math.max(0, 100 - pct).toFixed(3)}`;
+        const dashoffset = String(100 - offset);
+        const circle = createDonutSegment({
+          cx: 19,
+          cy: 19,
+          r: 15.9154943,
+          pathLength: 100,
+          className: "context-donut-seg",
+          color: s.color,
+          dasharray,
+          dashoffset,
+          modelId: s.id,
+          tabIndex: 0,
+          role: "button",
+          ariaLabel: `${s.label}: ${compact(s.tokens)} (${formatSharePct(s.share, s.tokens)})`
+        });
+        circle.dataset.ctxSlice = s.id;
+        cache.segments.set(s.id, circle);
+        frag.append(circle);
+        offset += pct;
+      }
+      segHost.replaceChildren(frag);
+    }
+    const legendHost = $("context-legend-list");
+    if (legendHost) {
+      cache.rows.clear();
+      cache.activeRow = null;
+      cache.pressedRow = null;
+      const frag = document.createDocumentFragment();
+      for (const s of slices) {
+        const btn = createEl("button", {
+          type: "button",
+          class: `context-legend-row${s.isFree ? " is-free" : ""}`,
+          "data-ctx-slice": s.id,
+          "aria-pressed": String(state.ctxSliceActiveId === s.id),
+          title: `${s.label}: ${count(s.tokens)} tokens (${formatSharePct(s.share, s.tokens)})`
+        });
+        const dot = createEl("span", { class: "context-legend-dot" });
+        dot.style.background = s.color;
+        const name = createEl("span", { class: "context-legend-name" });
+        name.textContent = s.label;
+        const value = createEl("span", { class: "context-legend-val" });
+        value.textContent = compact(s.tokens);
+        const share = createEl("span", { class: "context-legend-pct" });
+        share.textContent = formatSharePct(s.share, s.tokens);
+        btn.append(dot, name, value, share);
+        cache.rows.set(s.id, btn);
+        frag.append(btn);
+      }
+      legendHost.replaceChildren(frag);
+    }
+    const overheadDetails = $("context-overhead-details");
+    const convDetails = $("context-conv-details");
+    const overheadSecs = breakdown.overheadSections ?? [];
+    const showOverheadDetail = overheadSecs.length > 0;
+    setHidden(overheadDetails, !showOverheadDetail);
+    if (showOverheadDetail) {
+      const oDenom = Math.max(1, breakdown.instructionsAndToolsTokens);
+      setText(
+        $("context-overhead-total"),
+        `${compact(breakdown.instructionsAndToolsTokens)} \xB7 ${formatSharePct(breakdown.instructionsAndToolsTokens / denom, breakdown.instructionsAndToolsTokens)}`
+      );
+      renderBreakdownRows(
+        $("context-overhead-list"),
+        overheadSecs.map((sec) => ({
+          label: t(SECTION_LABEL_KEYS[sec.key] ?? "ctxSecOther"),
+          meta: sec.itemCount && sec.itemCount > 0 ? `(${sec.itemCount})` : void 0,
+          tokens: sec.tokens,
+          ratio: sec.tokens / oDenom,
+          barColor: "var(--ctx-slice-overhead)"
+        }))
+      );
+    }
+    const conv = breakdown.conversation;
+    const convItems = [];
+    if (conv) {
+      const rawBuckets = [
+        { label: t("ctxConvTool"), tokens: conv.toolTokens, color: "var(--ctx-slice-tool)" },
+        { label: t("ctxConvAssistant"), tokens: conv.assistantTokens, color: "var(--ctx-slice-assistant)" },
+        { label: t("ctxConvUser"), tokens: conv.userTokens, color: "var(--ctx-slice-user)" },
+        {
+          label: t("ctxConvCheckpoint"),
+          meta: conv.checkpointCount > 0 ? `\xD7${conv.checkpointCount}` : void 0,
+          tokens: conv.checkpointTokens,
+          color: "var(--ctx-slice-system)"
+        },
+        { label: t("ctxConvSystem"), tokens: conv.systemTokens, color: "var(--ctx-slice-system)" },
+        { label: t("ctxConvError"), tokens: conv.errorTokens, color: "var(--pulse-danger)" }
+      ];
+      for (const item of rawBuckets) {
+        if (item.tokens > 0) convItems.push(item);
+      }
+      convItems.sort((a, b) => b.tokens - a.tokens);
+    }
+    const showConvDetail = convItems.length > 0;
+    setHidden(convDetails, !showConvDetail);
+    if (showConvDetail) {
+      const cDenom = Math.max(
+        1,
+        convItems.reduce((acc, item) => acc + item.tokens, 0)
+      );
+      setText(
+        $("context-conv-total"),
+        `${compact(breakdown.conversationTokens)} \xB7 ${formatSharePct(breakdown.conversationTokens / denom, breakdown.conversationTokens)}`
+      );
+      renderBreakdownRows(
+        $("context-conv-list"),
+        convItems.map((item) => ({
+          label: item.label,
+          meta: item.meta,
+          tokens: item.tokens,
+          ratio: item.tokens / cDenom,
+          dotColor: item.color,
+          barColor: item.color
+        }))
+      );
+    }
+    setHidden(disclosuresWrap, !showOverheadDetail && !showConvDetail);
+    updateContextDonutFocus(ctx);
+  }
+  function bindContextCardEvents(ctx) {
+    const { $, state } = ctx;
+    const visual = $("context-visual-breakdown");
+    if (!visual) return;
+    visual.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const el = target?.closest("[data-ctx-slice]");
+      const id = el?.dataset.ctxSlice;
+      if (!id) return;
+      state.ctxSliceActiveId = state.ctxSliceActiveId === id ? null : id;
+      updateContextDonutFocus(ctx);
+    });
+    visual.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const target = event.target instanceof Element ? event.target : null;
+      const seg = target?.closest(".context-donut-seg[data-ctx-slice]");
+      const id = seg?.dataset.ctxSlice;
+      if (!id) return;
+      event.preventDefault();
+      state.ctxSliceActiveId = state.ctxSliceActiveId === id ? null : id;
+      updateContextDonutFocus(ctx);
+    });
+    for (const host of [$("context-donut-segments"), $("context-legend-list")]) {
+      host?.addEventListener("pointerover", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const item = target?.closest("[data-ctx-slice]");
+        const id = item?.dataset.ctxSlice;
+        if (!id || state.ctxSliceHoverId === id) return;
+        state.ctxSliceHoverId = id;
+        updateContextDonutFocus(ctx);
+      });
+      host?.addEventListener("pointerleave", () => {
+        if (!state.ctxSliceHoverId) return;
+        state.ctxSliceHoverId = null;
+        updateContextDonutFocus(ctx);
+      });
+      host?.addEventListener("focusin", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const item = target?.closest("[data-ctx-slice]");
+        const id = item?.dataset.ctxSlice;
+        if (!id) return;
+        state.ctxSliceHoverId = id;
+        updateContextDonutFocus(ctx);
+      });
+      host?.addEventListener("focusout", (event) => {
+        if (host.contains(event.relatedTarget)) return;
+        if (state.ctxSliceHoverId) {
+          state.ctxSliceHoverId = null;
+          updateContextDonutFocus(ctx);
+        }
+      });
+    }
   }
 
   // src/ui/panel-webview/swimlane-timeline.ts
@@ -2952,6 +4222,8 @@ ${FONT_CONTROL_CSS}
     let queuedForceIncludesUsage = false;
     let refreshSeq = 0;
     let lastAppliedFontScale = resolveFontScale(ctx.localGet("ag-pulse-sidebar-font-scale"));
+    let lastCachedInlineCards = ctx.localGet("ag-pulse-inline-cards");
+    let lastCachedHeaderQuota = ctx.localGet("ag-pulse-header-quota");
     let hasConnectedPrefsOnce = false;
     let resolveInitialPrefs = null;
     let fallbackInitialPrefsTimer = null;
@@ -3170,6 +4442,20 @@ ${FONT_CONTROL_CSS}
               if ("sidebarFontScale" in value.preferences) {
                 applySidebarFontScaleIfChanged(value.preferences.sidebarFontScale);
               }
+              if (!("error" in value.preferences) && ("inlineShowSpeed" in value.preferences || "inlineShowCache" in value.preferences || "inlineShowContext" in value.preferences)) {
+                const nextCardsJson = JSON.stringify(resolveInlineCardVisibility(value.preferences));
+                if (nextCardsJson !== lastCachedInlineCards) {
+                  lastCachedInlineCards = nextCardsJson;
+                  ctx.localSet("ag-pulse-inline-cards", nextCardsJson);
+                }
+              }
+              if (!("error" in value.preferences) && "inlineShowHeaderQuota" in value.preferences) {
+                const nextHeaderStr = String(resolveHeaderQuotaVisible(value.preferences.inlineShowHeaderQuota, true));
+                if (nextHeaderStr !== lastCachedHeaderQuota) {
+                  lastCachedHeaderQuota = nextHeaderStr;
+                  ctx.localSet("ag-pulse-header-quota", nextHeaderStr);
+                }
+              }
               ctx.settingsPopover?.syncPreferences(value.preferences);
             } finally {
               state.syncingFromRefresh = false;
@@ -3355,25 +4641,6 @@ ${FONT_CONTROL_CSS}
   }
 
   // src/ui/panel-webview/quota-section.ts
-  var quotaCaches = /* @__PURE__ */ new WeakMap();
-  function getQuotaCache(state) {
-    let cache = quotaCaches.get(state);
-    if (!cache) {
-      cache = {
-        rings: /* @__PURE__ */ new Map(),
-        popGroups: /* @__PURE__ */ new Map(),
-        emptyPill: null,
-        emptyPop: null,
-        nextResetAtMs: Infinity,
-        resetTimesComputed: false
-      };
-      quotaCaches.set(state, cache);
-    }
-    return cache;
-  }
-  function clampRatio(value) {
-    return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
-  }
   function chooseGroup(ctx, groups, speed) {
     return selectPreferredQuotaGroup(
       groups,
@@ -3381,283 +4648,23 @@ ${FONT_CONTROL_CSS}
       speed?.activeModel || speed?.model
     ) ?? null;
   }
-  function groupLabel(value) {
-    return formatQuotaGroupLabel(value, value.name);
-  }
-  var quotaToneColor = (remaining) => typeof remaining === "number" && remaining < 0.05 ? "var(--pulse-quota-red)" : typeof remaining === "number" && remaining < 0.2 ? "var(--pulse-quota-yellow)" : typeof remaining === "number" ? "var(--pulse-quota-green)" : "var(--pulse-muted)";
-  function applyQuotaFill(fill, remaining) {
-    setStyle(fill, "--fill-scale", String(clampRatio(remaining)));
-    setStyle(fill, "background", quotaToneColor(remaining));
-  }
-  function readAvailableWindow(bucket) {
-    if (!bucket?.available) return null;
-    const avail = bucket;
-    if (avail.disabled || typeof avail.remaining !== "number" || !Number.isFinite(avail.remaining)) {
-      return null;
-    }
-    return avail;
-  }
-  function resolveQuotaFamily(group) {
-    const hint = `${group.name || ""} ${group.id || ""}`;
-    if (/claude|gpt|3p/i.test(hint)) {
-      return { letter: "C", color: "var(--pulse-claude)" };
-    }
-    if (/gemini/i.test(hint)) {
-      return { letter: "G", color: "var(--pulse-gemini)" };
-    }
-    const ch = (group.name || group.id || "?").trim().charAt(0).toUpperCase();
-    return { letter: ch || "?", color: "var(--pulse-accent)" };
-  }
-  function createSvgCircle(attrs) {
-    const circle = document.createElementNS(SVG_NS2, "circle");
-    for (const [k, v] of Object.entries(attrs)) {
-      circle.setAttribute(k, String(v));
-    }
-    return circle;
-  }
-  function createRingNode(groupId) {
-    const wrap = createEl("span", { class: "quota-ring-item", "data-group-id": groupId });
-    const svg = document.createElementNS(SVG_NS2, "svg");
-    svg.setAttribute("class", "quota-ring-svg");
-    svg.setAttribute("viewBox", "0 0 28 28");
-    svg.setAttribute("aria-hidden", "true");
-    const innerBg = createSvgCircle({ cx: 14, cy: 14, r: 6.35 });
-    const innerTrack = createSvgCircle({ cx: 14, cy: 14, r: 8.3, fill: "none" });
-    const innerHole = createSvgCircle({ cx: 14, cy: 14, r: 8.3, fill: "none", stroke: "var(--pill-bg)" });
-    const innerArc = createSvgCircle({
-      class: "quota-ring-arc",
-      cx: 14,
-      cy: 14,
-      r: 8.3,
-      fill: "none",
-      pathLength: 100,
-      transform: "rotate(-90 14 14)"
+  function ensureQuotaRings(ctx) {
+    if (ctx.quotaRings) return ctx.quotaRings;
+    const pill = ctx.$("quota-rings-pill");
+    const popover = ctx.$("quota-popover");
+    if (!pill || !popover) return null;
+    const ctrl = createQuotaRingsController({
+      pill,
+      popover,
+      language: ctx.language
     });
-    const outerArc = createSvgCircle({
-      class: "quota-ring-arc",
-      cx: 14,
-      cy: 14,
-      r: 12.1,
-      fill: "none",
-      "stroke-width": 1.35,
-      pathLength: 100,
-      transform: "rotate(-90 14 14)"
-    });
-    svg.append(innerBg, innerTrack, innerHole, innerArc, outerArc);
-    const letterEl = createEl("span", { class: "quota-ring-letter" });
-    wrap.append(svg, letterEl);
-    return { wrap, innerBg, innerTrack, innerHole, innerArc, outerArc, letterEl };
-  }
-  function createPopoverRow() {
-    const row = createEl("div", { class: "quota-pop-row" });
-    const meta = createEl("div", { class: "quota-pop-meta" });
-    const labelEl = createEl("span");
-    const numsEl = createEl("span", { class: "quota-pop-nums" });
-    meta.append(labelEl, numsEl);
-    const track = createEl("div", { class: "quota-pop-track" });
-    const fillEl = createEl("i", { class: "quota-pop-fill" });
-    track.appendChild(fillEl);
-    row.append(meta, track);
-    return { row, labelEl, numsEl, fillEl };
-  }
-  function createPopoverGroup(groupId) {
-    const block = createEl("div", { class: "quota-pop-group", "data-group-id": groupId });
-    const title = createEl("div", { class: "quota-pop-title" });
-    const titleTextEl = createEl("span");
-    const badgeEl = createEl("span", { class: "quota-pop-badge" });
-    title.append(titleTextEl, badgeEl);
-    const weekRow = createPopoverRow();
-    const fiveRow = createPopoverRow();
-    block.append(title, weekRow.row, fiveRow.row);
-    return { block, titleTextEl, badgeEl, weekRow, fiveRow };
-  }
-  function syncPopoverRow(rowRef, label, bucket, language, now) {
-    if (!bucket) {
-      setHidden(rowRef.row, true);
-      delete rowRef.numsEl.dataset.resetAt;
-      return;
-    }
-    setHidden(rowRef.row, false);
-    setText(rowRef.labelEl, label);
-    const pctText = percent(bucket.remaining);
-    const resetText = bucket.resetAt ? language.countdown(bucket.resetAt, now, true) : "";
-    setText(rowRef.numsEl, resetText ? `${pctText} \xB7 ${resetText}` : pctText);
-    if (rowRef.numsEl.dataset.pct !== pctText) rowRef.numsEl.dataset.pct = pctText;
-    if (bucket.resetAt) {
-      if (rowRef.numsEl.dataset.resetAt !== bucket.resetAt) rowRef.numsEl.dataset.resetAt = bucket.resetAt;
-    } else {
-      delete rowRef.numsEl.dataset.resetAt;
-    }
-    applyQuotaFill(rowRef.fillEl, bucket.remaining);
-  }
-  function syncRingNode(ref, family, weekAvail, fiveAvail) {
-    const has5h = Boolean(fiveAvail);
-    const innerR = has5h ? 8.3 : 10;
-    const innerOuterW = has5h ? 2.5 : 2.6;
-    const innerHoleW = has5h ? 1.2 : 1.25;
-    const wPct = weekAvail ? Math.max(0, Math.min(100, (weekAvail.remaining ?? 0) * 100)) : 0;
-    const weeklyColor = weekAvail ? quotaToneColor(weekAvail.remaining) : "var(--pulse-ring-track)";
-    setAttr(ref.innerBg, "r", (innerR - innerOuterW / 2 - 0.7).toFixed(2));
-    setAttr(ref.innerBg, "fill", `color-mix(in srgb, ${family.color} 10%, transparent)`);
-    setAttr(ref.innerTrack, "r", innerR);
-    setAttr(ref.innerTrack, "stroke", weeklyColor);
-    setAttr(ref.innerTrack, "stroke-opacity", weekAvail ? "0.75" : "0.45");
-    setAttr(ref.innerTrack, "stroke-width", innerOuterW);
-    setAttr(ref.innerHole, "r", innerR);
-    setAttr(ref.innerHole, "stroke-width", innerHoleW);
-    if (wPct > 0) {
-      setAttr(ref.innerArc, "display", null);
-      setAttr(ref.innerArc, "r", innerR);
-      setAttr(ref.innerArc, "stroke", weeklyColor);
-      setAttr(ref.innerArc, "stroke-width", innerOuterW);
-      setAttr(ref.innerArc, "stroke-linecap", wPct < 99 ? "round" : null);
-      setAttr(ref.innerArc, "stroke-dasharray", wPct < 99 ? `${wPct} ${100 - wPct}` : "100 0");
-    } else {
-      setAttr(ref.innerArc, "display", "none");
-      setAttr(ref.innerArc, "stroke-dasharray", "0 100");
-    }
-    if (fiveAvail) {
-      const remaining5h = fiveAvail.remaining ?? 0;
-      if (remaining5h > 0) {
-        const fPct = Math.max(0, Math.min(100, remaining5h * 100));
-        setAttr(ref.outerArc, "display", null);
-        setAttr(ref.outerArc, "data-depleted", null);
-        setAttr(ref.outerArc, "stroke-opacity", null);
-        setAttr(ref.outerArc, "stroke", quotaToneColor(remaining5h));
-        setAttr(ref.outerArc, "stroke-linecap", fPct < 99 ? "round" : null);
-        setAttr(ref.outerArc, "stroke-dasharray", fPct < 99 ? `${fPct} ${100 - fPct}` : "100 0");
-      } else {
-        setAttr(ref.outerArc, "display", null);
-        setAttr(ref.outerArc, "data-depleted", "true");
-        setAttr(ref.outerArc, "stroke", "var(--pulse-quota-red)");
-        setAttr(ref.outerArc, "stroke-linecap", null);
-        setAttr(ref.outerArc, "stroke-dasharray", "4.5 3.83");
-        setAttr(ref.outerArc, "stroke-opacity", "0.92");
-      }
-    } else {
-      setAttr(ref.outerArc, "display", "none");
-      setAttr(ref.outerArc, "data-depleted", null);
-      setAttr(ref.outerArc, "stroke-opacity", null);
-      setAttr(ref.outerArc, "stroke-dasharray", "0 100");
-    }
-    setText(ref.letterEl, family.letter);
-    setStyle(ref.letterEl, "color", family.color);
+    ctx.quotaRings = ctrl;
+    return ctrl;
   }
   function renderQuotaRings(ctx, groups) {
-    const { $, state, language } = ctx;
-    const t = language.t;
-    const pill = $("quota-rings-pill");
-    const popover = $("quota-popover");
-    if (!pill || !popover) return;
-    const label = t("quotaRingsLabel");
-    setAttr(pill, "aria-label", label);
-    setAttr(pill, "title", label);
-    setAttr(popover, "aria-label", label);
-    const usable = groups.filter(
-      (g) => readAvailableWindow(g.windows?.weekly) || readAvailableWindow(g.windows?.["5h"])
-    );
-    const sig = `${language.language}|${usable.map((g) => {
-      const w = readAvailableWindow(g.windows?.weekly);
-      const f = readAvailableWindow(g.windows?.["5h"]);
-      const fTag = f ? (f.remaining ?? 0) <= 0 ? "0:depleted" : String(f.remaining) : "";
-      return `${g.id}:${g.name}:${w?.remaining ?? ""}:${w?.resetAt ?? ""}:${fTag}:${f?.resetAt ?? ""}`;
-    }).join("|")}`;
-    if (sig === state.lastQuotaSig) return;
-    state.lastQuotaSig = sig;
-    const cache = getQuotaCache(state);
-    let nextResetAtMs = Infinity;
-    for (const g of groups) {
-      for (const windowName of ["5h", "weekly"]) {
-        const avail = readAvailableWindow(g.windows?.[windowName]);
-        if (avail?.resetAt) {
-          const parsed = Date.parse(avail.resetAt);
-          if (Number.isFinite(parsed) && parsed < nextResetAtMs) nextResetAtMs = parsed;
-        }
-      }
-    }
-    cache.nextResetAtMs = nextResetAtMs;
-    cache.resetTimesComputed = true;
-    if (usable.length === 0) {
-      for (const ref of cache.rings.values()) ref.wrap.remove();
-      cache.rings.clear();
-      for (const ref of cache.popGroups.values()) ref.block.remove();
-      cache.popGroups.clear();
-      if (!cache.emptyPill) {
-        cache.emptyPill = createEl("span", { class: "quota-unavailable-text" });
-      }
-      setText(cache.emptyPill, t("unavailableQuota"));
-      for (const child of [...pill.children]) {
-        if (child !== cache.emptyPill) child.remove();
-      }
-      if (cache.emptyPill.parentNode !== pill) pill.appendChild(cache.emptyPill);
-      if (!cache.emptyPop) {
-        cache.emptyPop = createEl("div", { class: "quota-pop-empty" });
-      }
-      setText(cache.emptyPop, t("unavailableQuota"));
-      for (const child of [...popover.children]) {
-        if (child !== cache.emptyPop) child.remove();
-      }
-      if (cache.emptyPop.parentNode !== popover) popover.appendChild(cache.emptyPop);
-      return;
-    }
-    cache.emptyPill?.remove();
-    cache.emptyPop?.remove();
-    const desiredIds = new Set(usable.map((g) => g.id));
-    for (const [id, ref] of cache.rings) {
-      if (!desiredIds.has(id)) {
-        ref.wrap.remove();
-        cache.rings.delete(id);
-      }
-    }
-    for (const [id, ref] of cache.popGroups) {
-      if (!desiredIds.has(id)) {
-        ref.block.remove();
-        cache.popGroups.delete(id);
-      }
-    }
-    for (const child of [...pill.children]) {
-      const gid = child.dataset?.groupId;
-      if (!gid || !cache.rings.has(gid)) child.remove();
-    }
-    for (const child of [...popover.children]) {
-      const gid = child.dataset?.groupId;
-      if (!gid || !cache.popGroups.has(gid)) child.remove();
-    }
-    const now = Date.now() + state.serverOffset;
-    let pillCursor = pill.firstElementChild;
-    let popCursor = popover.firstElementChild;
-    for (const g of usable) {
-      const weekAvail = readAvailableWindow(g.windows?.weekly);
-      const fiveAvail = readAvailableWindow(g.windows?.["5h"]);
-      const has5h = Boolean(fiveAvail);
-      const family = resolveQuotaFamily(g);
-      let ringRef = cache.rings.get(g.id);
-      if (!ringRef) {
-        ringRef = createRingNode(g.id);
-        cache.rings.set(g.id, ringRef);
-      }
-      syncRingNode(ringRef, family, weekAvail, fiveAvail);
-      if (ringRef.wrap !== pillCursor) {
-        pill.insertBefore(ringRef.wrap, pillCursor);
-      } else {
-        pillCursor = pillCursor.nextElementSibling;
-      }
-      let popRef = cache.popGroups.get(g.id);
-      if (!popRef) {
-        popRef = createPopoverGroup(g.id);
-        cache.popGroups.set(g.id, popRef);
-      }
-      setText(popRef.titleTextEl, g.name || groupLabel(g));
-      setHidden(popRef.badgeEl, has5h);
-      if (!has5h) setText(popRef.badgeEl, t("quotaNo5hTag"));
-      syncPopoverRow(popRef.weekRow, t("week"), weekAvail, language, now);
-      syncPopoverRow(popRef.fiveRow, t("five"), fiveAvail, language, now);
-      if (popRef.block !== popCursor) {
-        popover.insertBefore(popRef.block, popCursor);
-      } else {
-        popCursor = popCursor.nextElementSibling;
-      }
-    }
+    const ctrl = ensureQuotaRings(ctx);
+    if (!ctrl) return;
+    ctrl.render(groups, ctx.state.serverOffset);
   }
   function renderQuotaAndSpeedSections(ctx, value) {
     const { $, state, language } = ctx;
@@ -3676,10 +4683,7 @@ ${FONT_CONTROL_CSS}
       $("session-steps"),
       speed ? t("rounds", { rounds: speed.rounds, steps: speed.steps }).replace(/\s*·\s*$/, "") : ""
     );
-    const planModel = speed?.planModel || null;
-    const activeModel = speed?.activeModel || null;
-    const isHybrid = Boolean(planModel && activeModel && planModel !== activeModel);
-    const modelText = isHybrid ? `${planModel} \u2192 ${activeModel}` : speed?.model || t("waitingRequest");
+    const modelText = speed?.activeModel || speed?.context?.model || speed?.model || t("waitingRequest");
     setText($("strip-model"), modelText);
     setAttr($("strip-model"), "title", modelText);
     setText($("model-time"), language.elapsed(speed?.modelSeconds));
@@ -3699,68 +4703,7 @@ ${FONT_CONTROL_CSS}
     const { $, language } = ctx;
     const t = language.t;
     const cache = speed?.cache;
-    const context = speed?.context;
-    const hasCapacity = typeof context?.usedFraction === "number";
-    const planModel = speed?.planModel || null;
-    const activeModel = speed?.activeModel || null;
-    const isHybrid = Boolean(planModel && activeModel && planModel !== activeModel);
-    setText(
-      $("strip-context-size"),
-      context ? `${compact(context.usedTokens)} / ${context.maxTokens === null ? "\u2014" : compact(context.maxTokens)}` : "\u2014"
-    );
-    setAttr(
-      $("context-tab"),
-      "title",
-      context ? t("contextTokens", {
-        used: count(context.usedTokens),
-        max: context.maxTokens === null ? "\u2014" : count(context.maxTokens)
-      }) : t("contextUnknown")
-    );
-    setText(
-      $("context-summary"),
-      hasCapacity && context.usedFraction != null ? t("contextUsed", {
-        used: Math.round(context.usedFraction * 100),
-        remaining: Math.round((context.remainingFraction ?? 0) * 100)
-      }) : t("contextUnknown")
-    );
-    setText(
-      $("context-tokens"),
-      context ? t("contextTokens", {
-        used: compact(context.usedTokens),
-        max: context.maxTokens === null ? "\u2014" : compact(context.maxTokens)
-      }) : "\u2014"
-    );
-    setText($("context-model"), context?.model || activeModel || "\u2014");
-    const sessionModelCount = speed?.modelUsage?.models?.length || 0;
-    const showOrchContext = isHybrid || sessionModelCount >= 2;
-    setHidden($("context-orchestrator-row"), !showOrchContext);
-    setHidden($("context-orchestrator-note"), !showOrchContext);
-    if (showOrchContext) {
-      setText($("context-orchestrator"), planModel || t("modelMixModelsCount", { count: sessionModelCount }));
-      setText($("context-orchestrator-note"), t(isHybrid ? "contextQuotaSplit" : "contextMultiModelHint"));
-    }
-    const fillScale = hasCapacity && context.usedFraction != null ? String(clampRatio(context.usedFraction)) : "0";
-    const ctxColor = hasCapacity && (context.usedFraction ?? 0) >= 0.9 ? "var(--pulse-danger)" : hasCapacity && (context.usedFraction ?? 0) >= 0.8 ? "var(--pulse-warning)" : "";
-    const stripFill = $("strip-context-fill");
-    const stripTrack = $("strip-context-track");
-    setStyle(stripFill, "--fill-scale", fillScale);
-    setStyle(stripFill, "background", ctxColor);
-    if (hasCapacity && context.usedFraction != null) {
-      setAttr(stripTrack, "aria-valuenow", String(Math.min(100, context.usedFraction * 100)));
-    } else {
-      setAttr(stripTrack, "aria-valuenow", null);
-    }
-    const ctxFill = $("context-fill");
-    const ctxTrack = $("context-track");
-    setStyle(ctxFill, "--fill-scale", fillScale);
-    setStyle(ctxFill, "background", ctxColor);
-    if (hasCapacity && context.usedFraction != null) {
-      setAttr(ctxTrack, "aria-valuenow", String(Math.min(100, context.usedFraction * 100)));
-      setAttr(ctxTrack, "aria-valuemin", "0");
-      setAttr(ctxTrack, "aria-valuemax", "100");
-    } else {
-      setAttr(ctxTrack, "aria-valuenow", null);
-    }
+    renderContextCard(ctx, speed);
     setText($("strip-cache"), percent(cache?.hitRate));
     setText($("cache-rate"), percent(cache?.hitRate));
     const tokens = speed?.tokens || cache;
@@ -3799,57 +4742,41 @@ ${FONT_CONTROL_CSS}
     void value;
   }
   function updateCountdowns(ctx, onExpiredRefresh, options = {}) {
-    const { $, state, language } = ctx;
-    const now = Date.now() + state.serverOffset;
-    const popover = $("quota-popover");
-    const pill = $("quota-rings-pill");
-    const popoverOpen = Boolean(
-      popover && (popover.matches?.(":popover-open") || pill?.getAttribute("aria-expanded") === "true")
-    );
-    const cache = quotaCaches.get(state);
-    if (popover && (options.forceDom || !document.hidden && popoverOpen)) {
-      if (cache && cache.popGroups.size > 0) {
-        for (const groupRef of cache.popGroups.values()) {
-          for (const rowRef of [groupRef.weekRow, groupRef.fiveRow]) {
-            if (rowRef.row.hidden) continue;
-            const resetAt = rowRef.numsEl.dataset.resetAt;
-            const pctText = rowRef.numsEl.dataset.pct || "\u2014";
-            if (resetAt) {
-              setText(rowRef.numsEl, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
-            }
-          }
-        }
-      } else {
-        for (const el of popover.querySelectorAll(".quota-pop-nums[data-reset-at]")) {
-          const resetAt = el.dataset.resetAt;
-          const pctText = el.dataset.pct || "\u2014";
-          if (resetAt) {
-            setText(el, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
-          }
-        }
-      }
-    }
-    if (state.snapshot?.connection !== "live" || now - state.lastExpiredRefresh <= 3e4) return;
-    if (cache?.resetTimesComputed) {
-      if (cache.nextResetAtMs <= now) {
-        state.lastExpiredRefresh = now;
-        onExpiredRefresh();
-      }
-      return;
-    }
-    for (const group of state.snapshot?.groups || []) {
-      for (const windowName of ["5h", "weekly"]) {
-        const avail = readAvailableWindow(group.windows?.[windowName]);
-        if (avail?.resetAt && Date.parse(avail.resetAt) <= now) {
-          state.lastExpiredRefresh = now;
-          onExpiredRefresh();
-          return;
-        }
-      }
-    }
+    const ctrl = ensureQuotaRings(ctx);
+    if (!ctrl) return;
+    ctrl.updateCountdowns({
+      groups: ctx.state.snapshot?.groups || [],
+      serverOffset: ctx.state.serverOffset,
+      isLive: ctx.state.snapshot?.connection === "live",
+      onExpiredRefresh,
+      forceDom: options.forceDom
+    });
   }
 
   // src/ui/panel-webview/settings-popover.ts
+  var INLINE_CARD_TOGGLE_SPECS = [
+    {
+      key: "inlineShowSpeed",
+      id: "inline-card-speed-toggle",
+      labelId: "inline-card-speed-label",
+      labelKey: "inlineCardSpeedLabel",
+      hintKey: "inlineCardSpeedHint"
+    },
+    {
+      key: "inlineShowCache",
+      id: "inline-card-cache-toggle",
+      labelId: "inline-card-cache-label",
+      labelKey: "inlineCardCacheLabel",
+      hintKey: "inlineCardCacheHint"
+    },
+    {
+      key: "inlineShowContext",
+      id: "inline-card-context-toggle",
+      labelId: "inline-card-context-label",
+      labelKey: "inlineCardContextLabel",
+      hintKey: "inlineCardContextHint"
+    }
+  ];
   function createSettingsPopover(options) {
     const {
       trigger,
@@ -3857,6 +4784,8 @@ ${FONT_CONTROL_CSS}
       language,
       onFontChange,
       onSelectLanguage,
+      onToggleInlineCard,
+      onToggleHeaderQuota,
       onToggleDebugLaunch,
       onRefreshDebugLaunch,
       onSelectRecordingAccount,
@@ -3884,12 +4813,181 @@ ${FONT_CONTROL_CSS}
       busy: false,
       error: null
     };
+    const inlineCardsState = resolveInlineCardVisibility(
+      options.initialPreferences && !("error" in options.initialPreferences) ? options.initialPreferences : null
+    );
+    const inlineCardInFlight = {
+      inlineShowSpeed: 0,
+      inlineShowCache: 0,
+      inlineShowContext: 0
+    };
+    let inlineCardsError = null;
+    let headerQuotaEnabled = resolveHeaderQuotaVisible(
+      options.initialPreferences && !("error" in options.initialPreferences) ? options.initialPreferences.inlineShowHeaderQuota : void 0,
+      true
+    );
+    let headerQuotaInFlight = 0;
+    let headerQuotaError = null;
     let languageSaveError = false;
     const popover = doc.createElement("div");
     popover.id = "settings-popover";
     popover.className = "settings-popover";
     popover.setAttribute("popover", "manual");
     popover.setAttribute("role", "dialog");
+    const inlineCardsSection = doc.createElement("div");
+    inlineCardsSection.className = "settings-section settings-inline-cards-section";
+    const inlineCardsHead = doc.createElement("div");
+    inlineCardsHead.className = "settings-copy";
+    const inlineCardsTitle = doc.createElement("span");
+    inlineCardsTitle.className = "settings-row-title";
+    const inlineCardsDesc = doc.createElement("span");
+    inlineCardsDesc.className = "settings-row-desc";
+    inlineCardsHead.append(inlineCardsTitle, inlineCardsDesc);
+    const inlineCardsList = doc.createElement("div");
+    inlineCardsList.id = "inline-cards-toggles";
+    inlineCardsList.className = "settings-card-list";
+    inlineCardsList.setAttribute("role", "group");
+    const inlineCardRefs = /* @__PURE__ */ new Map();
+    const inlineCardsStatusEl = doc.createElement("p");
+    inlineCardsStatusEl.id = "inline-cards-status";
+    inlineCardsStatusEl.className = "settings-debug-status";
+    inlineCardsStatusEl.setAttribute("role", "status");
+    inlineCardsStatusEl.hidden = true;
+    const renderInlineCards = () => {
+      for (const spec of INLINE_CARD_TOGGLE_SPECS) {
+        const ref = inlineCardRefs.get(spec.key);
+        if (!ref) continue;
+        setAttr(ref.toggleBtn, "aria-checked", String(inlineCardsState[spec.key]));
+      }
+      const allOff = !inlineCardsState.inlineShowSpeed && !inlineCardsState.inlineShowCache && !inlineCardsState.inlineShowContext;
+      if (inlineCardsError) {
+        inlineCardsStatusEl.dataset.tone = "error";
+        setText(inlineCardsStatusEl, inlineCardsError);
+        setHidden(inlineCardsStatusEl, false);
+      } else if (allOff) {
+        inlineCardsStatusEl.dataset.tone = "off";
+        setText(inlineCardsStatusEl, t("inlineCardsAllHiddenHint"));
+        setHidden(inlineCardsStatusEl, false);
+      } else {
+        setText(inlineCardsStatusEl, "");
+        setHidden(inlineCardsStatusEl, true);
+      }
+    };
+    for (const spec of INLINE_CARD_TOGGLE_SPECS) {
+      const row = doc.createElement("div");
+      row.className = "settings-card-row";
+      row.dataset.inlineCardKey = spec.key;
+      const copy = doc.createElement("div");
+      copy.className = "settings-card-copy";
+      const nameEl = doc.createElement("span");
+      nameEl.id = spec.labelId;
+      nameEl.className = "settings-card-name";
+      const hintEl = doc.createElement("span");
+      hintEl.className = "settings-card-hint";
+      copy.append(nameEl, hintEl);
+      const toggleBtn = doc.createElement("button");
+      toggleBtn.id = spec.id;
+      toggleBtn.type = "button";
+      toggleBtn.className = "settings-switch";
+      toggleBtn.setAttribute("role", "switch");
+      toggleBtn.setAttribute("aria-checked", String(inlineCardsState[spec.key]));
+      toggleBtn.setAttribute("aria-labelledby", spec.labelId);
+      const cardThumb = doc.createElement("span");
+      cardThumb.className = "settings-switch-thumb";
+      toggleBtn.append(cardThumb);
+      toggleBtn.addEventListener("click", () => {
+        const prev = inlineCardsState[spec.key];
+        const next = !prev;
+        inlineCardsState[spec.key] = next;
+        inlineCardsError = null;
+        inlineCardInFlight[spec.key] += 1;
+        renderInlineCards();
+        void Promise.resolve(onToggleInlineCard?.(spec.key, next)).then((saved) => {
+          inlineCardInFlight[spec.key] = Math.max(0, inlineCardInFlight[spec.key] - 1);
+          if (saved && typeof saved === "object" && !("error" in saved)) {
+            syncInlineCardValues(saved);
+          }
+          renderInlineCards();
+        }).catch(() => {
+          inlineCardInFlight[spec.key] = Math.max(0, inlineCardInFlight[spec.key] - 1);
+          if (inlineCardInFlight[spec.key] === 0) {
+            inlineCardsState[spec.key] = prev;
+          }
+          inlineCardsError = t("inlineCardsSaveFailed");
+          renderInlineCards();
+        });
+      });
+      row.append(copy, toggleBtn);
+      inlineCardsList.append(row);
+      inlineCardRefs.set(spec.key, { nameEl, hintEl, toggleBtn, spec });
+    }
+    inlineCardsSection.append(inlineCardsHead, inlineCardsList, inlineCardsStatusEl);
+    const divCards = doc.createElement("div");
+    divCards.className = "settings-divider";
+    const headerQuotaSection = doc.createElement("div");
+    headerQuotaSection.className = "settings-section settings-header-quota-section";
+    const headerQuotaRow = doc.createElement("div");
+    headerQuotaRow.className = "settings-row";
+    const headerQuotaCopy = doc.createElement("div");
+    headerQuotaCopy.className = "settings-copy";
+    const headerQuotaTitle = doc.createElement("span");
+    headerQuotaTitle.id = "header-quota-toggle-label";
+    headerQuotaTitle.className = "settings-row-title";
+    const headerQuotaDesc = doc.createElement("span");
+    headerQuotaDesc.className = "settings-row-desc";
+    headerQuotaCopy.append(headerQuotaTitle, headerQuotaDesc);
+    const headerQuotaToggle = doc.createElement("button");
+    headerQuotaToggle.id = "header-quota-toggle";
+    headerQuotaToggle.type = "button";
+    headerQuotaToggle.className = "settings-switch";
+    headerQuotaToggle.setAttribute("role", "switch");
+    headerQuotaToggle.setAttribute("aria-checked", String(headerQuotaEnabled));
+    headerQuotaToggle.setAttribute("aria-labelledby", headerQuotaTitle.id);
+    const headerQuotaThumb = doc.createElement("span");
+    headerQuotaThumb.className = "settings-switch-thumb";
+    headerQuotaToggle.append(headerQuotaThumb);
+    const headerQuotaStatusEl = doc.createElement("p");
+    headerQuotaStatusEl.id = "header-quota-status";
+    headerQuotaStatusEl.className = "settings-debug-status";
+    headerQuotaStatusEl.setAttribute("role", "status");
+    headerQuotaStatusEl.hidden = true;
+    const renderHeaderQuota = () => {
+      setAttr(headerQuotaToggle, "aria-checked", String(headerQuotaEnabled));
+      if (headerQuotaError) {
+        headerQuotaStatusEl.dataset.tone = "error";
+        setText(headerQuotaStatusEl, headerQuotaError);
+        setHidden(headerQuotaStatusEl, false);
+      } else {
+        setText(headerQuotaStatusEl, "");
+        setHidden(headerQuotaStatusEl, true);
+      }
+    };
+    headerQuotaToggle.addEventListener("click", () => {
+      const prev = headerQuotaEnabled;
+      const next = !prev;
+      headerQuotaEnabled = next;
+      headerQuotaError = null;
+      headerQuotaInFlight += 1;
+      renderHeaderQuota();
+      void Promise.resolve(onToggleHeaderQuota?.(next)).then((saved) => {
+        headerQuotaInFlight = Math.max(0, headerQuotaInFlight - 1);
+        if (saved && typeof saved === "object" && !("error" in saved)) {
+          syncHeaderQuotaValue(saved);
+        }
+        renderHeaderQuota();
+      }).catch(() => {
+        headerQuotaInFlight = Math.max(0, headerQuotaInFlight - 1);
+        if (headerQuotaInFlight === 0) {
+          headerQuotaEnabled = prev;
+        }
+        headerQuotaError = t("headerQuotaSaveFailed");
+        renderHeaderQuota();
+      });
+    });
+    headerQuotaRow.append(headerQuotaCopy, headerQuotaToggle);
+    headerQuotaSection.append(headerQuotaRow, headerQuotaStatusEl);
+    const divHeaderQuota = doc.createElement("div");
+    divHeaderQuota.className = "settings-divider";
     const debugSection = doc.createElement("div");
     debugSection.className = "settings-section settings-debug-section";
     const debugRow = doc.createElement("div");
@@ -4049,7 +5147,19 @@ ${FONT_CONTROL_CSS}
       onChange: onFontChange
     });
     fontSection.append(fontControls.headElement, fontControls.rowsElement);
-    popover.append(debugSection, div1, accountSection, divAccount, langSection, div2, fontSection);
+    popover.append(
+      inlineCardsSection,
+      divCards,
+      headerQuotaSection,
+      divHeaderQuota,
+      debugSection,
+      div1,
+      accountSection,
+      divAccount,
+      langSection,
+      div2,
+      fontSection
+    );
     mountRoot.append(popover);
     const isOpen = () => popover.matches(":popover-open") || popover.dataset.open === "true";
     const supportsAnchor = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area", "block-end");
@@ -4060,13 +5170,14 @@ ${FONT_CONTROL_CSS}
       const r = trigger.getBoundingClientRect();
       const popRect = popover.getBoundingClientRect();
       const popW = popRect.width || 276;
-      const popH = popRect.height || 260;
       const vw = doc.documentElement.clientWidth || window.innerWidth;
       const vh = doc.documentElement.clientHeight || window.innerHeight;
+      const top = Math.max(8, r.bottom + 6);
+      const maxH = Math.max(120, vh - top - 8);
       const left = Math.max(8, Math.min(vw - popW - 8, r.right - popW));
-      const top = Math.max(8, Math.min(vh - popH - 8, r.bottom + 6));
       popover.style.left = `${Math.round(left)}px`;
       popover.style.top = `${Math.round(top)}px`;
+      popover.style.maxHeight = `${Math.round(maxH)}px`;
     };
     const renderDebugStatus = () => {
       setAttr(debugToggle, "aria-checked", String(debugState.enabled));
@@ -4131,6 +5242,8 @@ ${FONT_CONTROL_CSS}
       } else if (accountSelect.value !== selectedKey) {
         accountSelect.value = selectedKey;
       }
+      const selectedOptText = accountSelect.selectedOptions?.[0]?.textContent?.trim() || accountSelect.options?.[accountSelect.selectedIndex]?.textContent?.trim() || "";
+      accountSelect.title = selectedOptText || t("recordingAccountTitle");
       const activeId = accountState.active || accountState.selected || null;
       const matched = activeId ? realAccounts.find((a) => a.id === activeId) : null;
       const activeLabel = matched?.email || matched?.name || (activeId ? `Account (${activeId.slice(0, 8)})` : "\u2014");
@@ -4164,6 +5277,20 @@ ${FONT_CONTROL_CSS}
       setAttr(popover, "aria-label", title);
       trigger.title = title;
       setAttr(trigger, "aria-label", title);
+      setText(inlineCardsTitle, t("inlineCardsTitle"));
+      setText(inlineCardsDesc, t("inlineCardsDesc"));
+      setAttr(inlineCardsList, "aria-label", t("inlineCardsTitle"));
+      for (const ref of inlineCardRefs.values()) {
+        const label = t(ref.spec.labelKey);
+        setText(ref.nameEl, label);
+        setText(ref.hintEl, t(ref.spec.hintKey));
+        ref.toggleBtn.title = label;
+      }
+      renderInlineCards();
+      setText(headerQuotaTitle, t("headerQuotaTitle"));
+      setText(headerQuotaDesc, t("headerQuotaDesc"));
+      headerQuotaToggle.title = t("headerQuotaTitle");
+      renderHeaderQuota();
       setText(debugTitle, t("debugLaunchTitle"));
       setText(debugDesc, t("debugLaunchDesc"));
       setText(accountTitle, t("recordingAccountTitle"));
@@ -4183,6 +5310,30 @@ ${FONT_CONTROL_CSS}
       renderRecordingAccount();
       fontControls.localize();
     };
+    const syncInlineCardValues = (prefs) => {
+      if (!prefs || typeof prefs !== "object" || "error" in prefs) return;
+      const state = prefs;
+      let changed = false;
+      for (const key of INLINE_CARD_KEYS) {
+        if (inlineCardInFlight[key] > 0) continue;
+        if (key in state && typeof state[key] === "boolean" && inlineCardsState[key] !== state[key]) {
+          inlineCardsState[key] = state[key];
+          changed = true;
+        }
+      }
+      if (changed) renderInlineCards();
+    };
+    const syncHeaderQuotaValue = (prefs) => {
+      if (!prefs || typeof prefs !== "object" || "error" in prefs) return;
+      if (headerQuotaInFlight > 0) return;
+      const state = prefs;
+      if ("inlineShowHeaderQuota" in state && typeof state.inlineShowHeaderQuota === "boolean") {
+        if (headerQuotaEnabled !== state.inlineShowHeaderQuota) {
+          headerQuotaEnabled = state.inlineShowHeaderQuota;
+          renderHeaderQuota();
+        }
+      }
+    };
     const syncPreferences = (prefs) => {
       if (!prefs || typeof prefs !== "object" || "error" in prefs) return;
       const p = prefs;
@@ -4191,6 +5342,8 @@ ${FONT_CONTROL_CSS}
         lastSyncedFontSig = fontSig;
         fontControls.sync(prefs);
       }
+      syncInlineCardValues(prefs);
+      syncHeaderQuotaValue(prefs);
       if ("debugLaunchEnabled" in prefs && typeof prefs.debugLaunchEnabled === "boolean" && !debugState.busy) {
         if (debugState.enabled !== prefs.debugLaunchEnabled) {
           debugState.enabled = prefs.debugLaunchEnabled;
@@ -4739,6 +5892,9 @@ ${FONT_CONTROL_CSS}
       mixHoverId: null,
       lastMixSig: null,
       mixDisplayModels: [],
+      ctxSliceActiveId: null,
+      ctxSliceHoverId: null,
+      lastCtxBreakdownSig: null,
       timelineEnabled: false,
       timelineEpoch: 0,
       timelineBusy: false,
@@ -4829,6 +5985,13 @@ ${FONT_CONTROL_CSS}
         state.mixScopeManual = false;
         state.mixActiveId = null;
         state.mixHoverId = null;
+        state.ctxSliceActiveId = null;
+        state.ctxSliceHoverId = null;
+        state.lastCtxBreakdownSig = null;
+        const overheadDetails = ctx.$("context-overhead-details");
+        if (overheadDetails) overheadDetails.open = false;
+        const convDetails = ctx.$("context-conv-details");
+        if (convDetails) convDetails.open = false;
         state.lastTaskId = activeConvId;
         state.lastSubagentsSig = null;
         state.lastMixSig = null;
@@ -4902,111 +6065,21 @@ ${FONT_CONTROL_CSS}
     });
     ctx.preferences = controller.connectPreferences();
     const showCard = createCardSwitcher(ctx);
+    bindContextCardEvents(ctx);
     bindSubagentEvents(ctx);
     bindModelMixEvents(ctx, render);
     const quotaPill = ctx.$("quota-rings-pill");
     const quotaPopover = ctx.$("quota-popover");
-    let quotaCloseTimer = null;
-    let quotaResizeRaf = null;
-    let quotaPinned = false;
-    const positionQuotaPopoverFallback = () => {
-      if (!quotaPill || !quotaPopover || CSS.supports("position-area", "block-end")) return;
-      const r = quotaPill.getBoundingClientRect();
-      const pw = quotaPopover.offsetWidth || 256;
-      const vw = document.documentElement.clientWidth || window.innerWidth;
-      const left = Math.max(8, Math.min(vw - pw - 8, r.right - pw));
-      quotaPopover.style.left = `${Math.round(left)}px`;
-      quotaPopover.style.top = `${Math.round(r.bottom + 6)}px`;
-    };
-    const isQuotaOpen = () => Boolean(quotaPopover?.matches(":popover-open")) || quotaPill?.getAttribute("aria-expanded") === "true";
-    const openQuotaPopover = () => {
-      if (!quotaPill || !quotaPopover) return;
-      if (quotaCloseTimer) {
-        clearTimeout(quotaCloseTimer);
-        quotaCloseTimer = null;
-      }
-      handleUpdateCountdowns(true);
-      if (!quotaPopover.matches(":popover-open")) {
-        quotaPopover.style.display = "";
-        try {
-          quotaPopover.showPopover();
-        } catch {
-          quotaPopover.style.display = "block";
-        }
-      }
-      positionQuotaPopoverFallback();
-      setAttr(quotaPill, "aria-expanded", "true");
-    };
-    const closeQuotaPopoverNow = () => {
-      quotaPinned = false;
-      if (quotaCloseTimer) {
-        clearTimeout(quotaCloseTimer);
-        quotaCloseTimer = null;
-      }
-      if (quotaResizeRaf !== null) {
-        cancelAnimationFrame(quotaResizeRaf);
-        quotaResizeRaf = null;
-      }
-      if (quotaPopover && typeof quotaPopover.hidePopover === "function") {
-        if (quotaPopover.matches(":popover-open")) {
-          try {
-            quotaPopover.hidePopover();
-          } catch {
-            quotaPopover.style.display = "none";
-          }
-        }
-      } else if (quotaPopover) {
-        quotaPopover.style.display = "none";
-      }
-      setAttr(quotaPill, "aria-expanded", "false");
-    };
-    const scheduleCloseQuotaPopover = () => {
-      if (quotaPinned) return;
-      if (quotaCloseTimer) clearTimeout(quotaCloseTimer);
-      quotaCloseTimer = setTimeout(closeQuotaPopoverNow, 120);
-    };
-    quotaPill?.addEventListener("pointerenter", openQuotaPopover);
-    quotaPill?.addEventListener("pointerleave", scheduleCloseQuotaPopover);
-    quotaPill?.addEventListener("focus", openQuotaPopover);
-    quotaPill?.addEventListener("blur", scheduleCloseQuotaPopover);
-    quotaPill?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (quotaPinned && isQuotaOpen()) {
-        closeQuotaPopoverNow();
-      } else {
-        quotaPinned = true;
-        openQuotaPopover();
-      }
-    });
-    quotaPopover?.addEventListener("pointerenter", () => {
-      if (quotaCloseTimer) {
-        clearTimeout(quotaCloseTimer);
-        quotaCloseTimer = null;
-      }
-    });
-    quotaPopover?.addEventListener("pointerleave", scheduleCloseQuotaPopover);
-    const onDocQuotaPointerDown = (event) => {
-      if (!isQuotaOpen() || !quotaPill || !quotaPopover) return;
-      const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
-      if (path.includes(quotaPopover) || path.includes(quotaPill)) return;
-      closeQuotaPopoverNow();
-    };
-    const onDocQuotaKeyDown = (event) => {
-      if (event.key === "Escape" && isQuotaOpen()) {
-        closeQuotaPopoverNow();
-        quotaPill?.focus();
-      }
-    };
-    const onQuotaResize = () => {
-      if (!isQuotaOpen() || quotaResizeRaf !== null) return;
-      quotaResizeRaf = requestAnimationFrame(() => {
-        quotaResizeRaf = null;
-        if (isQuotaOpen()) positionQuotaPopoverFallback();
+    const initQuotaRings = () => {
+      if (!quotaPill || !quotaPopover || ctx.quotaRings) return;
+      ctx.quotaRings = createQuotaRingsController({
+        pill: quotaPill,
+        popover: quotaPopover,
+        language,
+        onBeforeOpen: () => handleUpdateCountdowns(true)
       });
     };
-    document.addEventListener("pointerdown", onDocQuotaPointerDown, true);
-    document.addEventListener("keydown", onDocQuotaKeyDown, true);
-    window.addEventListener("resize", onQuotaResize, { passive: true });
+    initQuotaRings();
     ctx.$("timeline-enable-btn")?.addEventListener("click", () => {
       void controller.setTimelineEnabled(true);
     });
@@ -5058,11 +6131,46 @@ ${FONT_CONTROL_CSS}
     ctx.$("refresh-button")?.addEventListener("click", controller.refreshManually);
     const settingsTrigger = ctx.$("settings-button");
     if (settingsTrigger) {
+      let cachedInlineCards = null;
+      try {
+        const rawCards = localGet("ag-pulse-inline-cards");
+        if (rawCards) cachedInlineCards = JSON.parse(rawCards);
+      } catch {
+        cachedInlineCards = null;
+      }
+      const rawHeaderQuota = localGet("ag-pulse-header-quota");
+      const cachedHeaderQuota = rawHeaderQuota === "false" ? false : rawHeaderQuota === "true" ? true : true;
       ctx.settingsPopover = createSettingsPopover({
         trigger: settingsTrigger,
         mountRoot: document.body,
         language,
-        initialPreferences: { sidebarFontScale: resolveFontScale(localGet("ag-pulse-sidebar-font-scale")) },
+        initialPreferences: {
+          sidebarFontScale: resolveFontScale(localGet("ag-pulse-sidebar-font-scale")),
+          ...resolveInlineCardVisibility(cachedInlineCards),
+          inlineShowHeaderQuota: cachedHeaderQuota
+        },
+        onToggleInlineCard: async (key, nextEnabled) => {
+          const saved = await controller.savePreferences({ [key]: nextEnabled });
+          if (!saved || "error" in saved) {
+            throw new Error(saved && "error" in saved ? saved.error : t("inlineCardsSaveFailed"));
+          }
+          ctx.preferences.sync(saved);
+          ctx.settingsPopover?.syncPreferences(saved);
+          if (state.snapshot) state.snapshot.preferences = saved;
+          localSet("ag-pulse-inline-cards", JSON.stringify(resolveInlineCardVisibility(saved)));
+          return saved;
+        },
+        onToggleHeaderQuota: async (nextEnabled) => {
+          const saved = await controller.savePreferences({ inlineShowHeaderQuota: nextEnabled });
+          if (!saved || "error" in saved) {
+            throw new Error(saved && "error" in saved ? saved.error : t("headerQuotaSaveFailed"));
+          }
+          ctx.preferences.sync(saved);
+          ctx.settingsPopover?.syncPreferences(saved);
+          if (state.snapshot) state.snapshot.preferences = saved;
+          localSet("ag-pulse-header-quota", String(resolveHeaderQuotaVisible(saved.inlineShowHeaderQuota, true)));
+          return saved;
+        },
         onFontChange: async (update, next) => {
           applySidebarFontScale(next.sidebarFontScale);
           controller.syncFontScaleCache(next.sidebarFontScale);
@@ -5301,12 +6409,10 @@ ${FONT_CONTROL_CSS}
     });
     window.addEventListener("pagehide", () => {
       pageDisposed = true;
-      closeQuotaPopoverNow();
+      ctx.quotaRings?.dispose();
+      ctx.quotaRings = null;
       stopCountdownTimer();
       controller.stopTimers();
-      document.removeEventListener("pointerdown", onDocQuotaPointerDown, true);
-      document.removeEventListener("keydown", onDocQuotaKeyDown, true);
-      window.removeEventListener("resize", onQuotaResize);
       ctx.settingsPopover?.dispose();
       localUsage?.dispose();
       localUsage = null;
@@ -5320,9 +6426,7 @@ ${FONT_CONTROL_CSS}
       pageDisposed = false;
       ctx.setThemeController(theme.attach(document.documentElement));
       ctx.setPreferences(controller.connectPreferences());
-      document.addEventListener("pointerdown", onDocQuotaPointerDown, true);
-      document.addEventListener("keydown", onDocQuotaKeyDown, true);
-      window.addEventListener("resize", onQuotaResize, { passive: true });
+      initQuotaRings();
       startCountdownTimer();
       controller.resumeTimers();
       void controller.refresh();

@@ -1,4 +1,9 @@
-import type { SpeedMetrics, TokenSummary } from '../../contracts/index.ts';
+import {
+  resolveInlineCardVisibility,
+  type InlineCardVisibility,
+  type SpeedMetrics,
+  type TokenSummary,
+} from '../../contracts/index.ts';
 import { setAttr, setStyle, setText } from '../../shared/dom.ts';
 import { compact, count, percent, rate } from '../../shared/format.ts';
 import { toggleHidden } from './cards.ts';
@@ -13,19 +18,25 @@ export function renderSpeedContextCacheCards(params: {
   lastConversation: string | null;
   surface: WidgetSurface | undefined;
   language: WidgetLanguage;
-}): void {
+  cardVisibility?: InlineCardVisibility;
+}): { visibleCount: number } {
   const { root, data, composer, lastConversation, surface, language } = params;
+  const cardVisibility = params.cardVisibility ?? resolveInlineCardVisibility(null);
   const $ = (id: string) => root.getElementById(id);
   const t = language.t;
   const speed = data.speed;
 
-  toggleHidden(root.querySelector<HTMLElement>('[data-card="speed"]'), !lastConversation && !surface?.showEmpty);
+  const showSpeed = cardVisibility.inlineShowSpeed && (Boolean(lastConversation) || Boolean(surface?.showEmpty));
   const hasUsageSummary = Boolean(data.usage ?? data.usageTotals);
-  toggleHidden(
-    root.querySelector<HTMLElement>('[data-card="cache"]'),
-    !lastConversation && !surface?.showEmpty && !hasUsageSummary,
-  );
-  toggleHidden(root.querySelector<HTMLElement>('[data-card="context"]'), false);
+  const showCache =
+    cardVisibility.inlineShowCache &&
+    (Boolean(lastConversation) || Boolean(surface?.showEmpty) || hasUsageSummary);
+  const showContext = cardVisibility.inlineShowContext;
+
+  toggleHidden(root.querySelector<HTMLElement>('[data-card="speed"]'), !showSpeed);
+  toggleHidden(root.querySelector<HTMLElement>('[data-card="cache"]'), !showCache);
+  toggleHidden(root.querySelector<HTMLElement>('[data-card="context"]'), !showContext);
+  const visibleCount = Number(showSpeed) + Number(showCache) + Number(showContext);
 
   const context = speed?.context;
   const hasCapacity = typeof context?.usedFraction === 'number';
@@ -56,28 +67,8 @@ export function renderSpeedContextCacheCards(params: {
       : '—',
   );
 
-  const muModels = Array.isArray(speed?.modelUsage?.models) ? speed.modelUsage.models : [];
-  const planModel = speed?.planModel || speed?.modelUsage?.planModel || null;
   const activeModel = speed?.activeModel || speed?.modelUsage?.activeModel || context?.model || null;
   setText($('context-model'), activeModel || '—');
-
-  const hasHybridPlan = Boolean(planModel && activeModel && planModel !== activeModel);
-  const showOrchestrator = hasHybridPlan || muModels.length >= 2;
-  toggleHidden($('context-orchestrator-row') as HTMLElement | null, !showOrchestrator);
-  if (showOrchestrator) {
-    if (planModel) {
-      setText($('context-orchestrator-label'), t('contextPlanner'));
-      setText($('context-planner'), planModel);
-      setText(
-        $('context-orchestrator-note'),
-        /orchestrator/i.test(planModel) ? t('contextQuotaSplit') : t('contextMultiModelHint'),
-      );
-    } else {
-      setText($('context-orchestrator-label'), t('modelMixTitle'));
-      setText($('context-planner'), t('modelMixModelsCount', { count: muModels.length }));
-      setText($('context-orchestrator-note'), t('contextMultiModelHint'));
-    }
-  }
 
   const contextFill = $('context-fill') as HTMLElement | null;
   setStyle(contextFill, 'width', hasCapacity ? `${Math.min(1, context.usedFraction ?? 0) * 100}%` : '0%');
@@ -191,4 +182,5 @@ export function renderSpeedContextCacheCards(params: {
     toggleHidden($('subagent-tokens-row') as HTMLElement | null, true);
   }
   toggleHidden($('cache-note') as HTMLElement | null, true);
+  return { visibleCount };
 }

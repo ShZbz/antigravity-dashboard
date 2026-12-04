@@ -384,13 +384,28 @@ function validateFontScaleInput(input) {
     }
   }
 }
+var INLINE_CARD_KEYS = [
+  "inlineShowSpeed",
+  "inlineShowCache",
+  "inlineShowContext"
+];
+function validateInlineCardInput(input) {
+  for (const key of INLINE_CARD_KEYS) {
+    if (!Object.hasOwn(input, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      throw new Error("Invalid inline card preference");
+    }
+  }
+}
 var PREFERENCE_KEYS = [
   "language",
   "languageGuideDismissed",
   "usageGuideDismissed",
   "modelTimelineEnabled",
   "debugLaunchEnabled",
-  ...FONT_SCALE_KEYS
+  ...FONT_SCALE_KEYS,
+  ...INLINE_CARD_KEYS,
+  "inlineShowHeaderQuota"
 ];
 
 // src/ui/runtime-ui/binding-dispatch.ts
@@ -448,6 +463,7 @@ async function dispatchBindingCall(host, connection, input) {
       throw new Error("Invalid debug launch preference");
     }
     validateFontScaleInput(value);
+    validateInlineCardInput(value);
     result = Object.keys(value).length ? await host.preferences.set(value) : await host.preferences.get();
   } else if (input.type === "diagnostic" && DIAGNOSTIC_STAGES.has(input.input?.stage)) {
     const diag = input.input;
@@ -613,7 +629,7 @@ function formatBindingError(type, error) {
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (type === "preferences") {
     return {
-      error: message === "Invalid timeline preference" || message === "Invalid font scale preference" ? message : "Language preference could not be saved or read"
+      error: message === "Invalid timeline preference" || message === "Invalid font scale preference" || message === "Invalid inline card preference" ? message : "Language preference could not be saved or read"
     };
   }
   if (USAGE_OPERATIONS.has(type)) {
@@ -1071,6 +1087,24 @@ var RuntimeUi = class {
       }
     }
     return false;
+  }
+  async pushPreferences(prefs) {
+    if (this.stopping || !await this.owns() || !await this.enabled()) return;
+    const expression = this.rendererGuard(
+      `window.__agPulseSyncPreferences?.(${JSON.stringify(prefs)})`
+    );
+    const active = [...this.sessions.values()].filter(
+      (connection) => !connection.closed && connection.mounted
+    );
+    if (active.length === 0) return;
+    await Promise.allSettled(
+      active.map(
+        (connection) => connection.command("Runtime.evaluate", {
+          returnByValue: false,
+          expression
+        })
+      )
+    );
   }
   async detachAll() {
     const ctx = this.lifecycleContext();

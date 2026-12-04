@@ -40,13 +40,33 @@ module.exports = function installAgPulseInlineWidget(...args) {
       const clamped = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, value));
       return Math.round(clamped * 100) / 100;
     }
+    var INLINE_CARD_KEYS = [
+      "inlineShowSpeed",
+      "inlineShowCache",
+      "inlineShowContext"
+    ];
+    function resolveInlineCardVisible(value, fallback = true) {
+      return typeof value === "boolean" ? value : fallback;
+    }
+    function resolveInlineCardVisibility(prefs) {
+      return {
+        inlineShowSpeed: resolveInlineCardVisible(prefs?.inlineShowSpeed, true),
+        inlineShowCache: resolveInlineCardVisible(prefs?.inlineShowCache, true),
+        inlineShowContext: resolveInlineCardVisible(prefs?.inlineShowContext, true)
+      };
+    }
+    function resolveHeaderQuotaVisible(value, fallback = true) {
+      return typeof value === "boolean" ? value : fallback;
+    }
     var PREFERENCE_KEYS = [
       "language",
       "languageGuideDismissed",
       "usageGuideDismissed",
       "modelTimelineEnabled",
       "debugLaunchEnabled",
-      ...FONT_SCALE_KEYS
+      ...FONT_SCALE_KEYS,
+      ...INLINE_CARD_KEYS,
+      "inlineShowHeaderQuota"
     ];
 
     // src/shared/dom.ts
@@ -129,6 +149,17 @@ module.exports = function installAgPulseInlineWidget(...args) {
         fragment.append(doc.createTextNode(decodeEntities(markup.slice(offset))));
       }
       target.replaceChildren(fragment);
+    }
+    function createEl(tag, attrs = {}, doc = document) {
+      const element = doc.createElement(tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (key === "text") {
+          element.textContent = value == null ? "" : String(value);
+        } else if (value !== false && value !== null && value !== void 0) {
+          element.setAttribute(key, value === true ? "" : String(value));
+        }
+      }
+      return element;
     }
     function setText(el, value) {
       const next = value == null ? "" : String(value);
@@ -218,7 +249,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         <div class="heading"><span>${svg("context")}<span data-i18n="context">Context window</span></span></div>
         <strong id="context-summary">\u2014</strong><p id="context-tokens">\u2014</p>
         <div class="track" role="progressbar" data-i18n-aria="context" id="context-track"><i id="context-fill"></i></div>
-        <dl><div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">\u2014</dd></div><div id="context-orchestrator-row" hidden><dt id="context-orchestrator-label" data-i18n="contextPlanner">${t("contextPlanner")}</dt><dd id="context-planner">\u2014</dd><dd class="orchestrator-note" id="context-orchestrator-note"></dd></div></dl>
+        <dl><div><dt data-i18n="contextModel">Sampled model</dt><dd id="context-model">\u2014</dd></div></dl>
         <div class="heading quota-heading"><span data-i18n="group">Quota group</span><div class="toolbar"><button class="group-trigger" data-i18n-aria="group" aria-haspopup="listbox" aria-expanded="false">Quota \u25BE</button><div class="group-menu" role="listbox" data-i18n-aria="selectGroup" hidden></div><button class="refresh" data-i18n-aria="refresh" aria-label="Refresh quota" title="Refresh quota"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 6a5.1 5.1 0 1 0 .1 4M12.8 2.5V6H9.2"/></svg></button></div></div>
         <div class="quota-details">${quotaSections}</div>
       </section>`;
@@ -242,7 +273,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
     function positionGuidePopover(root) {
       const tip = root?.getElementById("language-guide");
       const button = root?.querySelector('[data-card="context"]');
-      if (!tip || tip.hidden || !button) return;
+      if (!tip || tip.hidden || !button || button.hidden) return;
       const rect = button.getBoundingClientRect();
       const width = Math.min(244, innerWidth - 24);
       setStyle(tip, "width", `${width}px`);
@@ -414,9 +445,11 @@ module.exports = function installAgPulseInlineWidget(...args) {
       show(name) {
         const node = this.deps.getNode();
         const root = this.deps.getRoot();
-        if (this.deps.isDisposed() || !node?.isConnected || !root || this.changingCards || this.deps.isUsageOpen() || node.dataset.layout === "blocked") {
+        if (this.deps.isDisposed() || !node?.isConnected || !root || this.changingCards || this.deps.isUsageOpen() || node.dataset.layout === "blocked" || node.classList.contains("cards-all-hidden")) {
           return;
         }
+        const chip = root.querySelector(`[data-card="${name}"]`);
+        if (!chip || chip.hidden) return;
         if (this.cardName !== name) this.closeGroup();
         if (this.hoverTimer) clearTimeout(this.hoverTimer);
         this.hoverTimer = null;
@@ -1175,7 +1208,9 @@ module.exports = function installAgPulseInlineWidget(...args) {
       if (node.style.getPropertyValue("--pulse-native-room") !== width) {
         node.style.setProperty("--pulse-native-room", width);
       }
-      node.classList.toggle("native-no-room", room < 76);
+      const visibleChips = node.shadowRoot ? node.shadowRoot.querySelectorAll(".bar .chip:not([hidden])").length : 3;
+      const minRoom = visibleChips > 0 ? visibleChips * 24 + Math.max(0, visibleChips - 1) * 2 : 0;
+      node.classList.toggle("native-no-room", minRoom > 0 && room < minRoom);
     }
 
     // src/ui/inline-widget/density-animate.ts
@@ -1412,6 +1447,18 @@ module.exports = function installAgPulseInlineWidget(...args) {
           this.stop(node);
           return;
         }
+        if (node.classList.contains("cards-all-hidden")) {
+          this.stop(node);
+          this.probe = null;
+          this.frame = null;
+          if (node.dataset.layout !== "hidden") {
+            node.dataset.layout = "hidden";
+          }
+          node.inert = false;
+          ctx.hide();
+          ctx.updateGuide();
+          return;
+        }
         ctx.reserveNativeSpace();
         const bar = root.querySelector(".bar");
         if (!bar) return;
@@ -1425,7 +1472,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         let safe = fits();
         const rowWidth = composer.row.getBoundingClientRect().width;
         const dot = root.getElementById("dot");
-        const probeKey = () => node.style.cssText.replace(/--pulse-native-room:[^;]+;?/g, "") + "|" + ctx.language.language + "|" + ctx.lastConversation + "|" + bar.textContent + "|" + (dot?.className ?? "") + "|" + getComputedStyle(composer.row).gap + "|" + Array.from(composer.row.querySelectorAll(DENSITY_INTERACTIVE_SELECTOR)).filter((c) => c !== composer.model && !c.contains(composer.model)).map((c) => c.getBoundingClientRect().width).join(",");
+        const probeKey = () => node.style.cssText.replace(/--pulse-native-room:[^;]+;?/g, "") + "|" + ctx.language.language + "|" + ctx.lastConversation + "|" + bar.textContent + "|" + Array.from(root.querySelectorAll(".bar .chip")).map((c) => c.hidden ? "0" : "1").join("") + "|" + (dot?.className ?? "") + "|" + getComputedStyle(composer.row).gap + "|" + Array.from(composer.row.querySelectorAll(DENSITY_INTERACTIVE_SELECTOR)).filter((c) => c !== composer.model && !c.contains(composer.model)).map((c) => c.getBoundingClientRect().width).join(",");
         if (oldDensity === "icons") {
           const key = probeKey();
           if (!this.probe || key !== this.probe.key || rowWidth >= this.probe.width + 12) {
@@ -1497,6 +1544,1150 @@ module.exports = function installAgPulseInlineWidget(...args) {
       }
     };
 
+    // src/shared/format.ts
+    var rateFormatter = new Intl.NumberFormat("en-US", {
+      maximumFractionDigits: 1,
+      minimumFractionDigits: 1
+    });
+    var countFormatters = /* @__PURE__ */ new Map();
+    function getCountFormatter(locale) {
+      let formatter = countFormatters.get(locale);
+      if (!formatter) {
+        try {
+          formatter = new Intl.NumberFormat(locale);
+          if (countFormatters.size >= 16) countFormatters.clear();
+          countFormatters.set(locale, formatter);
+        } catch {
+          return null;
+        }
+      }
+      return formatter;
+    }
+    function percent(fraction) {
+      return typeof fraction === "number" && Number.isFinite(fraction) ? `${(fraction * 100).toFixed(1)}%` : "\u2014";
+    }
+    function rate(value) {
+      return typeof value === "number" && Number.isFinite(value) ? rateFormatter.format(value) : "\u2014";
+    }
+    function count(value, locale = "en-US") {
+      if (typeof value !== "number" || !Number.isFinite(value)) return "\u2014";
+      const formatter = getCountFormatter(locale);
+      return formatter ? formatter.format(value) : value.toLocaleString(locale);
+    }
+    function compact(value, options = {}) {
+      const fallback = options.fallback ?? "\u2014";
+      if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+      if (options.maxUnit !== "M" && value >= 1e9) {
+        return `${(value / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
+      }
+      if (value >= 1e6) {
+        return `${(value / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
+      }
+      if (value >= 1e3) {
+        return `${(value / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+      }
+      if (options.localeFallback) {
+        const formatter = getCountFormatter(options.localeFallback);
+        return formatter ? formatter.format(value) : value.toLocaleString(options.localeFallback);
+      }
+      return String(value);
+    }
+
+    // src/ui/shared/model-donut.ts
+    var SVG_NS2 = "http://www.w3.org/2000/svg";
+    var ROLE_COLORS = {
+      plan: "var(--pulse-accent)",
+      worker: "var(--pulse-success)",
+      subagent: "var(--pulse-warning)"
+    };
+    var PANEL_MIX_PALETTE = [
+      "var(--pulse-accent)",
+      "var(--pulse-success)",
+      "var(--pulse-warning)",
+      "#c084fc",
+      "#38bdf8",
+      "#fb7185"
+    ];
+    var INLINE_MIX_PALETTE = [
+      "var(--pulse-accent)",
+      "var(--pulse-success)",
+      "var(--pulse-warning)",
+      "var(--pulse-danger)"
+    ];
+    function metricValueOf(model, metric = "total") {
+      if (!model) return 0;
+      if (metric === "calls") return Number(model.requests) || 0;
+      if (metric === "output") return Number(model.outputTokens) || 0;
+      return Number(model.totalTokens) || 0;
+    }
+    function assignModelColors(models, palette = PANEL_MIX_PALETTE) {
+      const used = /* @__PURE__ */ new Set();
+      const map = /* @__PURE__ */ new Map();
+      models.forEach((entry, idx) => {
+        const key = typeof entry === "string" ? entry : entry.name || entry.id;
+        if (!key || map.has(key)) return;
+        const role = typeof entry === "string" ? null : entry.role ?? null;
+        const preferred = role ? ROLE_COLORS[role] : void 0;
+        let chosen;
+        if (preferred && !used.has(preferred)) {
+          chosen = preferred;
+        } else {
+          chosen = palette.find((c) => !used.has(c)) ?? palette[idx % palette.length];
+        }
+        used.add(chosen);
+        map.set(key, chosen);
+      });
+      return map;
+    }
+    function partitionModelSlices(models, options) {
+      const metric = options.metric ?? "total";
+      const sorted = [...models].sort(
+        (a, b) => metricValueOf(b, metric) - metricValueOf(a, metric) || (Number(b?.totalTokens) || 0) - (Number(a?.totalTokens) || 0) || (Number(b?.requests) || 0) - (Number(a?.requests) || 0)
+      );
+      const capped = sorted.length > options.maxVisible ? [
+        ...sorted.slice(0, options.headCount),
+        sorted.slice(options.headCount).reduce(
+          (acc, m) => ({
+            id: "__other__",
+            name: options.otherLabel,
+            role: "model",
+            requests: acc.requests + (Number(m?.requests) || 0),
+            outputTokens: acc.outputTokens + (Number(m?.outputTokens) || 0),
+            totalTokens: acc.totalTokens + (Number(m?.totalTokens) || 0)
+          }),
+          { id: "__other__", name: options.otherLabel, role: "model", requests: 0, outputTokens: 0, totalTokens: 0 }
+        )
+      ] : sorted;
+      const palette = options.palette ?? PANEL_MIX_PALETTE;
+      const colorMap = assignModelColors(capped, palette);
+      const totalMetric = capped.reduce((sum, m) => sum + Math.max(0, metricValueOf(m, metric)), 0);
+      return capped.map((m, idx) => {
+        const id = String(m?.id || m?.name || idx);
+        const name = String(m?.name || m?.id || "\u2014");
+        const val = Math.max(0, metricValueOf(m, metric));
+        const resolvedColor = id === "__other__" && options.otherColor ? options.otherColor : colorMap.get(m?.name || m?.id || name) || palette[idx % palette.length];
+        return {
+          id,
+          name,
+          role: String(m?.role || "model"),
+          requests: Number(m?.requests) || 0,
+          outputTokens: Number(m?.outputTokens) || 0,
+          totalTokens: Number(m?.totalTokens) || 0,
+          value: val,
+          share: totalMetric > 0 ? val / totalMetric : 0,
+          color: resolvedColor
+        };
+      });
+    }
+    function createDonutSegment(opts, doc = document) {
+      const circle = doc.createElementNS(SVG_NS2, "circle");
+      circle.setAttribute("class", opts.className);
+      circle.setAttribute("cx", String(opts.cx));
+      circle.setAttribute("cy", String(opts.cy));
+      circle.setAttribute("r", String(opts.r));
+      if (opts.pathLength != null) circle.setAttribute("pathLength", String(opts.pathLength));
+      circle.setAttribute("stroke-dasharray", opts.dasharray);
+      circle.setAttribute("stroke-dashoffset", opts.dashoffset);
+      circle.dataset.modelId = opts.modelId;
+      circle.style.setProperty("stroke", opts.color);
+      if (opts.tabIndex != null) circle.setAttribute("tabindex", String(opts.tabIndex));
+      if (opts.role) circle.setAttribute("role", opts.role);
+      if (opts.ariaLabel) circle.setAttribute("aria-label", opts.ariaLabel);
+      return circle;
+    }
+    function formatQuotaGroupLabel(group, fallback = "") {
+      const name = group?.name || "";
+      if (/gemini/i.test(name)) return "Gemini";
+      if (/claude|gpt/i.test(name)) return "Claude / GPT";
+      return name || fallback;
+    }
+    function selectPreferredQuotaGroup(groups, chosenId, modelName) {
+      const model = String(modelName || "").toLowerCase();
+      return groups.find((g) => g.id === chosenId) ?? groups.find(
+        (g) => /gemini/.test(model) ? /gemini/i.test(g.id) : /claude|gpt/.test(model) ? /3p|claude|gpt/i.test(g.id) : false
+      ) ?? groups[0];
+    }
+
+    // src/ui/shared/quota-rings.ts
+    var GEMINI_STAR_PATH = "M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z";
+    var CLAUDE_STARBURST_PATH = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
+    var svgUidSeq = 0;
+    function nextSvgUid() {
+      svgUidSeq += 1;
+      return svgUidSeq;
+    }
+    function clampRatio(value) {
+      return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+    }
+    function quotaToneColor(remaining) {
+      return typeof remaining === "number" && remaining < 0.05 ? "var(--pulse-quota-red)" : typeof remaining === "number" && remaining < 0.25 ? "var(--pulse-quota-yellow)" : typeof remaining === "number" ? "var(--pulse-quota-green)" : "var(--pulse-muted)";
+    }
+    function applyQuotaBarFill(fill, remaining) {
+      setStyle(fill, "--fill-scale", String(clampRatio(remaining)));
+      setStyle(fill, "background", quotaToneColor(remaining));
+    }
+    function readAvailableQuotaWindow(bucket) {
+      if (!bucket?.available) return null;
+      const avail = bucket;
+      if (avail.disabled || typeof avail.remaining !== "number" || !Number.isFinite(avail.remaining)) {
+        return null;
+      }
+      return avail;
+    }
+    function resolveQuotaFamily(group) {
+      const hint = `${group.name || ""} ${group.id || ""}`;
+      if (/claude|gpt|3p/i.test(hint)) {
+        return {
+          kind: "claude",
+          letter: "C",
+          color: "var(--pulse-claude, #d97757)",
+          bgTint: "color-mix(in srgb, #d97757 12%, transparent)"
+        };
+      }
+      if (/gemini/i.test(hint)) {
+        return {
+          kind: "gemini",
+          letter: "G",
+          color: "var(--pulse-gemini, #4285f4)",
+          bgTint: "color-mix(in srgb, var(--pulse-foreground) 7%, transparent)"
+        };
+      }
+      const ch = (group.name || group.id || "?").trim().charAt(0).toUpperCase();
+      return {
+        kind: "fallback",
+        letter: ch || "?",
+        color: "var(--pulse-accent)",
+        bgTint: "color-mix(in srgb, var(--pulse-accent) 10%, transparent)"
+      };
+    }
+    function createSvgNode(doc, tag, attrs) {
+      const node = doc.createElementNS(SVG_NS2, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      return node;
+    }
+    function createBrandIconSvg(kind, doc = document, className = "quota-ring-icon-svg") {
+      const svg2 = createSvgNode(doc, "svg", {
+        class: className,
+        viewBox: "0 0 24 24",
+        "aria-hidden": "true",
+        "data-family": kind
+      });
+      if (kind === "claude") {
+        svg2.append(createSvgNode(doc, "path", { d: CLAUDE_STARBURST_PATH, fill: "#D97757" }));
+        return svg2;
+      }
+      const uid = nextSvgUid();
+      const clipId = `ag-gem-clip-${uid}`;
+      const defs = createSvgNode(doc, "defs", {});
+      const clip = createSvgNode(doc, "clipPath", { id: clipId });
+      clip.append(createSvgNode(doc, "path", { d: GEMINI_STAR_PATH }));
+      defs.append(clip);
+      const glows = [
+        [`ag-gem-r-${uid}`, "#EA4335", 12, 2.8, 12.2, "42%"],
+        [`ag-gem-y-${uid}`, "#FBBC04", 2.8, 12, 12.2, "42%"],
+        [`ag-gem-g-${uid}`, "#34A853", 12, 21.2, 12.2, "44%"],
+        [`ag-gem-b-${uid}`, "#4285F4", 21.2, 12, 11.4, "48%"]
+      ];
+      const group = createSvgNode(doc, "g", { "clip-path": `url(#${clipId})` });
+      group.append(createSvgNode(doc, "rect", { x: 0, y: 0, width: 24, height: 24, fill: "#4285F4" }));
+      for (const [gradId, color, cx, cy, r, midStop] of glows) {
+        const grad = createSvgNode(doc, "radialGradient", {
+          id: gradId,
+          cx,
+          cy,
+          r,
+          gradientUnits: "userSpaceOnUse"
+        });
+        grad.append(
+          createSvgNode(doc, "stop", { offset: "0%", "stop-color": color, "stop-opacity": "1" }),
+          createSvgNode(doc, "stop", { offset: midStop, "stop-color": color, "stop-opacity": "0.95" }),
+          createSvgNode(doc, "stop", { offset: "100%", "stop-color": color, "stop-opacity": "0" })
+        );
+        defs.append(grad);
+        group.append(createSvgNode(doc, "rect", { x: 0, y: 0, width: 24, height: 24, fill: `url(#${gradId})` }));
+      }
+      svg2.append(defs, group);
+      return svg2;
+    }
+    function createRingNode(doc, groupId) {
+      const wrap = createEl("span", { class: "quota-ring-item", "data-group-id": groupId }, doc);
+      const svg2 = createSvgNode(doc, "svg", {
+        class: "quota-ring-svg",
+        viewBox: "0 0 28 28",
+        "aria-hidden": "true"
+      });
+      const innerBg = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 6.9 });
+      const innerTrack = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 8.75, fill: "none" });
+      const innerHole = createSvgNode(doc, "circle", { cx: 14, cy: 14, r: 8.75, fill: "none", stroke: "var(--pill-bg)" });
+      const innerArc = createSvgNode(doc, "circle", {
+        class: "quota-ring-arc",
+        cx: 14,
+        cy: 14,
+        r: 8.75,
+        fill: "none",
+        pathLength: 100,
+        transform: "rotate(-90 14 14)"
+      });
+      const outerArc = createSvgNode(doc, "circle", {
+        class: "quota-ring-arc",
+        cx: 14,
+        cy: 14,
+        r: 12.3,
+        fill: "none",
+        "stroke-width": 1.35,
+        pathLength: 100,
+        transform: "rotate(-90 14 14)"
+      });
+      svg2.append(innerBg, innerTrack, innerHole, innerArc, outerArc);
+      const centerEl = createEl("span", { class: "quota-ring-icon", hidden: "" }, doc);
+      wrap.append(svg2, centerEl);
+      return {
+        wrap,
+        svg: svg2,
+        innerBg,
+        innerTrack,
+        innerHole,
+        innerArc,
+        outerArc,
+        brandSvg: null,
+        centerEl,
+        renderedKind: null,
+        renderedLetter: null,
+        renderedHas5h: null
+      };
+    }
+    function ringBrandIconBox(kind, has5h) {
+      const size = kind === "gemini" ? has5h ? 12.6 : 14.4 : has5h ? 11.8 : 13.4;
+      const xy = (28 - size) / 2;
+      return { xy: xy.toFixed(2), size: size.toFixed(2) };
+    }
+    function syncRingNode(doc, ref, family, weekAvail, fiveAvail) {
+      const has5h = Boolean(fiveAvail);
+      const innerR = has5h ? 8.75 : 10.3;
+      const innerOuterW = has5h ? 2.25 : 2.4;
+      const innerHoleW = has5h ? 1.05 : 1.15;
+      const wPct = weekAvail ? Math.max(0, Math.min(100, (weekAvail.remaining ?? 0) * 100)) : 0;
+      const weeklyColor = weekAvail ? quotaToneColor(weekAvail.remaining) : "var(--pulse-ring-track)";
+      setAttr(ref.wrap, "data-family", family.kind);
+      ref.wrap.classList.toggle("is-weekly-only", !has5h);
+      setAttr(ref.innerBg, "r", (innerR - innerOuterW / 2 - 0.72).toFixed(2));
+      setAttr(ref.innerBg, "fill", family.bgTint);
+      setAttr(ref.innerTrack, "r", innerR);
+      setAttr(ref.innerTrack, "stroke", weeklyColor);
+      setAttr(ref.innerTrack, "stroke-opacity", weekAvail ? "0.75" : "0.45");
+      setAttr(ref.innerTrack, "stroke-width", innerOuterW);
+      setAttr(ref.innerHole, "r", innerR);
+      setAttr(ref.innerHole, "stroke-width", innerHoleW);
+      if (wPct > 0) {
+        setAttr(ref.innerArc, "display", null);
+        setAttr(ref.innerArc, "r", innerR);
+        setAttr(ref.innerArc, "stroke", weeklyColor);
+        setAttr(ref.innerArc, "stroke-width", innerOuterW);
+        setAttr(ref.innerArc, "stroke-linecap", wPct < 99 ? "round" : null);
+        setAttr(ref.innerArc, "stroke-dasharray", wPct < 99 ? `${wPct} ${100 - wPct}` : "100 0");
+      } else {
+        setAttr(ref.innerArc, "display", "none");
+        setAttr(ref.innerArc, "stroke-dasharray", "0 100");
+      }
+      if (fiveAvail) {
+        const remaining5h = fiveAvail.remaining ?? 0;
+        if (remaining5h > 0) {
+          const fPct = Math.max(0, Math.min(100, remaining5h * 100));
+          setAttr(ref.outerArc, "display", null);
+          setAttr(ref.outerArc, "data-depleted", null);
+          setAttr(ref.outerArc, "stroke-opacity", null);
+          setAttr(ref.outerArc, "stroke", quotaToneColor(remaining5h));
+          setAttr(ref.outerArc, "stroke-linecap", fPct < 99 ? "round" : null);
+          setAttr(ref.outerArc, "stroke-dasharray", fPct < 99 ? `${fPct} ${100 - fPct}` : "100 0");
+        } else {
+          setAttr(ref.outerArc, "display", null);
+          setAttr(ref.outerArc, "data-depleted", "true");
+          setAttr(ref.outerArc, "stroke", "var(--pulse-quota-red)");
+          setAttr(ref.outerArc, "stroke-linecap", null);
+          setAttr(ref.outerArc, "stroke-dasharray", "4.5 3.83");
+          setAttr(ref.outerArc, "stroke-opacity", "0.92");
+        }
+      } else {
+        setAttr(ref.outerArc, "display", "none");
+        setAttr(ref.outerArc, "data-depleted", null);
+        setAttr(ref.outerArc, "stroke-opacity", null);
+        setAttr(ref.outerArc, "stroke-dasharray", "0 100");
+      }
+      if (family.kind === "gemini" || family.kind === "claude") {
+        if (ref.renderedKind !== family.kind || !ref.brandSvg) {
+          ref.brandSvg?.remove();
+          ref.brandSvg = createBrandIconSvg(family.kind, doc);
+          ref.svg.append(ref.brandSvg);
+          ref.centerEl.className = "quota-ring-icon";
+          setAttr(ref.centerEl, "data-family", family.kind);
+          setStyle(ref.centerEl, "color", "");
+          ref.centerEl.replaceChildren();
+          setHidden(ref.centerEl, true);
+          ref.renderedKind = family.kind;
+          ref.renderedLetter = null;
+          ref.renderedHas5h = null;
+        }
+        if (ref.renderedHas5h !== has5h && ref.brandSvg) {
+          const box = ringBrandIconBox(family.kind, has5h);
+          setAttr(ref.brandSvg, "x", box.xy);
+          setAttr(ref.brandSvg, "y", box.xy);
+          setAttr(ref.brandSvg, "width", box.size);
+          setAttr(ref.brandSvg, "height", box.size);
+          ref.renderedHas5h = has5h;
+        }
+      } else {
+        if (ref.brandSvg) {
+          ref.brandSvg.remove();
+          ref.brandSvg = null;
+        }
+        if (ref.renderedKind !== "fallback" || ref.renderedLetter !== family.letter) {
+          ref.centerEl.className = "quota-ring-icon quota-ring-letter";
+          setAttr(ref.centerEl, "data-family", "fallback");
+          ref.centerEl.replaceChildren();
+          ref.centerEl.textContent = family.letter;
+          setHidden(ref.centerEl, false);
+          ref.renderedKind = "fallback";
+          ref.renderedLetter = family.letter;
+          ref.renderedHas5h = null;
+        }
+        setStyle(ref.centerEl, "color", family.color);
+      }
+    }
+    function createPopoverRow(doc) {
+      const row = createEl("div", { class: "quota-pop-row" }, doc);
+      const meta = createEl("div", { class: "quota-pop-meta" }, doc);
+      const labelEl = createEl("span", {}, doc);
+      const numsEl = createEl("span", { class: "quota-pop-nums" }, doc);
+      meta.append(labelEl, numsEl);
+      const track = createEl("div", { class: "quota-pop-track" }, doc);
+      const fillEl = createEl("i", { class: "quota-pop-fill" }, doc);
+      track.appendChild(fillEl);
+      row.append(meta, track);
+      return { row, labelEl, numsEl, fillEl };
+    }
+    function createPopoverGroup(doc, groupId) {
+      const block = createEl("div", { class: "quota-pop-group", "data-group-id": groupId }, doc);
+      const title = createEl("div", { class: "quota-pop-title" }, doc);
+      const titleMain = createEl("span", { class: "quota-pop-title-main" }, doc);
+      const iconSlotEl = createEl("span", { class: "quota-pop-brand-icon", "aria-hidden": "true" }, doc);
+      const titleTextEl = createEl("span", {}, doc);
+      titleMain.append(iconSlotEl, titleTextEl);
+      const badgeEl = createEl("span", { class: "quota-pop-badge" }, doc);
+      title.append(titleMain, badgeEl);
+      const weekRow = createPopoverRow(doc);
+      const fiveRow = createPopoverRow(doc);
+      block.append(title, weekRow.row, fiveRow.row);
+      return { block, iconSlotEl, iconKind: null, titleTextEl, badgeEl, weekRow, fiveRow };
+    }
+    function syncPopoverRow(rowRef, label, bucket, language, now) {
+      if (!bucket) {
+        setHidden(rowRef.row, true);
+        delete rowRef.numsEl.dataset.resetAt;
+        return;
+      }
+      setHidden(rowRef.row, false);
+      setText(rowRef.labelEl, label);
+      const pctText = percent(bucket.remaining);
+      const resetText = bucket.resetAt ? language.countdown(bucket.resetAt, now, true) : "";
+      setText(rowRef.numsEl, resetText ? `${pctText} \xB7 ${resetText}` : pctText);
+      if (rowRef.numsEl.dataset.pct !== pctText) rowRef.numsEl.dataset.pct = pctText;
+      if (bucket.resetAt) {
+        if (rowRef.numsEl.dataset.resetAt !== bucket.resetAt) rowRef.numsEl.dataset.resetAt = bucket.resetAt;
+      } else {
+        delete rowRef.numsEl.dataset.resetAt;
+      }
+      applyQuotaBarFill(rowRef.fillEl, bucket.remaining);
+    }
+    function createQuotaRingsController(options) {
+      const { pill, popover, language, onBeforeOpen } = options;
+      const doc = options.doc ?? pill.ownerDocument;
+      const win = options.win ?? doc.defaultView ?? window;
+      const rings = /* @__PURE__ */ new Map();
+      const popGroups = /* @__PURE__ */ new Map();
+      let emptyPill = null;
+      let emptyPop = null;
+      let lastSig = null;
+      let nextResetAtMs = Infinity;
+      let resetTimesComputed = false;
+      let lastExpiredRefresh = 0;
+      let closeTimer = null;
+      let resizeRaf = null;
+      let pinned = false;
+      let suppressFocusOpen = false;
+      let disposed = false;
+      const supportsAnchor = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area", "block-end");
+      const positionFallback = () => {
+        if (supportsAnchor()) return;
+        const r = pill.getBoundingClientRect();
+        const pw = popover.offsetWidth || 256;
+        const vw = doc.documentElement.clientWidth || win.innerWidth;
+        const left = Math.max(8, Math.min(vw - pw - 8, r.right - pw));
+        popover.style.left = `${Math.round(left)}px`;
+        popover.style.top = `${Math.round(r.bottom + 6)}px`;
+      };
+      const isOpen = () => Boolean(popover.matches?.(":popover-open")) || pill.getAttribute("aria-expanded") === "true";
+      const open = () => {
+        if (disposed) return;
+        if (closeTimer) {
+          clearTimeout(closeTimer);
+          closeTimer = null;
+        }
+        onBeforeOpen?.();
+        if (!popover.matches?.(":popover-open")) {
+          popover.style.display = "";
+          try {
+            popover.showPopover();
+          } catch {
+            popover.style.display = "block";
+          }
+        }
+        positionFallback();
+        setAttr(pill, "aria-expanded", "true");
+      };
+      const close = () => {
+        pinned = false;
+        if (closeTimer) {
+          clearTimeout(closeTimer);
+          closeTimer = null;
+        }
+        if (resizeRaf !== null) {
+          cancelAnimationFrame(resizeRaf);
+          resizeRaf = null;
+        }
+        if (typeof popover.hidePopover === "function") {
+          if (popover.matches?.(":popover-open")) {
+            try {
+              popover.hidePopover();
+            } catch {
+              popover.style.display = "none";
+            }
+          }
+        } else {
+          popover.style.display = "none";
+        }
+        setAttr(pill, "aria-expanded", "false");
+      };
+      const scheduleClose = () => {
+        if (pinned || disposed) return;
+        if (closeTimer) clearTimeout(closeTimer);
+        closeTimer = setTimeout(close, 120);
+      };
+      const onPillFocus = () => {
+        if (suppressFocusOpen) return;
+        open();
+      };
+      const onPillClick = (event) => {
+        event.stopPropagation();
+        if (pinned && isOpen()) {
+          close();
+        } else {
+          pinned = true;
+          open();
+        }
+      };
+      const onPopoverEnter = () => {
+        if (closeTimer) {
+          clearTimeout(closeTimer);
+          closeTimer = null;
+        }
+      };
+      const onDocPointerDown = (event) => {
+        if (!isOpen()) return;
+        const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+        if (path.includes(popover) || path.includes(pill)) return;
+        close();
+      };
+      const onDocKeyDown = (event) => {
+        if (event.key === "Escape" && isOpen()) {
+          const restoreFocus = popover.matches?.(":focus-within") === true;
+          close();
+          if (restoreFocus) {
+            suppressFocusOpen = true;
+            try {
+              pill.focus();
+            } finally {
+              suppressFocusOpen = false;
+            }
+          }
+        }
+      };
+      const onResize = () => {
+        if (!isOpen() || resizeRaf !== null) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = null;
+          if (isOpen()) positionFallback();
+        });
+      };
+      pill.addEventListener("pointerenter", open);
+      pill.addEventListener("pointerleave", scheduleClose);
+      pill.addEventListener("focus", onPillFocus);
+      pill.addEventListener("blur", scheduleClose);
+      pill.addEventListener("click", onPillClick);
+      popover.addEventListener("pointerenter", onPopoverEnter);
+      popover.addEventListener("pointerleave", scheduleClose);
+      doc.addEventListener("pointerdown", onDocPointerDown, true);
+      doc.addEventListener("keydown", onDocKeyDown, true);
+      win.addEventListener("resize", onResize, { passive: true });
+      const render = (groups, serverOffset = 0) => {
+        if (disposed) return;
+        const t = language.t;
+        const label = t("quotaRingsLabel");
+        setAttr(pill, "aria-label", label);
+        setAttr(pill, "title", label);
+        setAttr(popover, "aria-label", label);
+        const usable = groups.filter(
+          (g) => readAvailableQuotaWindow(g.windows?.weekly) || readAvailableQuotaWindow(g.windows?.["5h"])
+        );
+        const sig = `${language.language}|${usable.map((g) => {
+          const w = readAvailableQuotaWindow(g.windows?.weekly);
+          const f = readAvailableQuotaWindow(g.windows?.["5h"]);
+          const fTag = f ? (f.remaining ?? 0) <= 0 ? "0:depleted" : String(f.remaining) : "";
+          return `${g.id}:${g.name}:${w?.remaining ?? ""}:${w?.resetAt ?? ""}:${fTag}:${f?.resetAt ?? ""}`;
+        }).join("|")}`;
+        if (sig === lastSig) return;
+        lastSig = sig;
+        let minReset = Infinity;
+        for (const g of groups) {
+          for (const windowName of ["5h", "weekly"]) {
+            const avail = readAvailableQuotaWindow(g.windows?.[windowName]);
+            if (avail?.resetAt) {
+              const parsed = Date.parse(avail.resetAt);
+              if (Number.isFinite(parsed) && parsed < minReset) minReset = parsed;
+            }
+          }
+        }
+        nextResetAtMs = minReset;
+        resetTimesComputed = true;
+        if (usable.length === 0) {
+          for (const ref of rings.values()) ref.wrap.remove();
+          rings.clear();
+          for (const ref of popGroups.values()) ref.block.remove();
+          popGroups.clear();
+          if (!emptyPill) {
+            emptyPill = createEl("span", { class: "quota-unavailable-text" }, doc);
+          }
+          setText(emptyPill, t("unavailableQuota"));
+          for (const child of [...pill.children]) {
+            if (child !== emptyPill) child.remove();
+          }
+          if (emptyPill.parentNode !== pill) pill.appendChild(emptyPill);
+          if (!emptyPop) {
+            emptyPop = createEl("div", { class: "quota-pop-empty" }, doc);
+          }
+          setText(emptyPop, t("unavailableQuota"));
+          for (const child of [...popover.children]) {
+            if (child !== emptyPop) child.remove();
+          }
+          if (emptyPop.parentNode !== popover) popover.appendChild(emptyPop);
+          return;
+        }
+        emptyPill?.remove();
+        emptyPop?.remove();
+        const desiredIds = new Set(usable.map((g) => g.id));
+        for (const [id, ref] of rings) {
+          if (!desiredIds.has(id)) {
+            ref.wrap.remove();
+            rings.delete(id);
+          }
+        }
+        for (const [id, ref] of popGroups) {
+          if (!desiredIds.has(id)) {
+            ref.block.remove();
+            popGroups.delete(id);
+          }
+        }
+        for (const child of [...pill.children]) {
+          const gid = child.dataset?.groupId;
+          if (!gid || !rings.has(gid)) child.remove();
+        }
+        for (const child of [...popover.children]) {
+          const gid = child.dataset?.groupId;
+          if (!gid || !popGroups.has(gid)) child.remove();
+        }
+        const now = Date.now() + serverOffset;
+        let pillCursor = pill.firstElementChild;
+        let popCursor = popover.firstElementChild;
+        for (const g of usable) {
+          const weekAvail = readAvailableQuotaWindow(g.windows?.weekly);
+          const fiveAvail = readAvailableQuotaWindow(g.windows?.["5h"]);
+          const has5h = Boolean(fiveAvail);
+          const family = resolveQuotaFamily(g);
+          let ringRef = rings.get(g.id);
+          if (!ringRef) {
+            ringRef = createRingNode(doc, g.id);
+            rings.set(g.id, ringRef);
+          }
+          syncRingNode(doc, ringRef, family, weekAvail, fiveAvail);
+          if (ringRef.wrap !== pillCursor) {
+            pill.insertBefore(ringRef.wrap, pillCursor);
+          } else {
+            pillCursor = pillCursor.nextElementSibling;
+          }
+          let popRef = popGroups.get(g.id);
+          if (!popRef) {
+            popRef = createPopoverGroup(doc, g.id);
+            popGroups.set(g.id, popRef);
+          }
+          if (popRef.iconKind !== family.kind) {
+            if (family.kind === "gemini" || family.kind === "claude") {
+              popRef.iconSlotEl.replaceChildren(createBrandIconSvg(family.kind, doc, "quota-pop-brand-svg"));
+              setHidden(popRef.iconSlotEl, false);
+            } else {
+              popRef.iconSlotEl.replaceChildren();
+              setHidden(popRef.iconSlotEl, true);
+            }
+            popRef.iconKind = family.kind;
+          }
+          setText(popRef.titleTextEl, g.name || formatQuotaGroupLabel(g, g.name));
+          setHidden(popRef.badgeEl, has5h);
+          if (!has5h) setText(popRef.badgeEl, t("quotaNo5hTag"));
+          syncPopoverRow(popRef.weekRow, t("week"), weekAvail, language, now);
+          syncPopoverRow(popRef.fiveRow, t("five"), fiveAvail, language, now);
+          if (popRef.block !== popCursor) {
+            popover.insertBefore(popRef.block, popCursor);
+          } else {
+            popCursor = popCursor.nextElementSibling;
+          }
+        }
+      };
+      const updateCountdowns = ({
+        groups,
+        serverOffset = 0,
+        isLive,
+        onExpiredRefresh,
+        forceDom = false
+      }) => {
+        if (disposed) return;
+        const now = Date.now() + serverOffset;
+        if (forceDom || !doc.hidden && isOpen()) {
+          if (popGroups.size > 0) {
+            for (const groupRef of popGroups.values()) {
+              for (const rowRef of [groupRef.weekRow, groupRef.fiveRow]) {
+                if (rowRef.row.hidden) continue;
+                const resetAt = rowRef.numsEl.dataset.resetAt;
+                const pctText = rowRef.numsEl.dataset.pct || "\u2014";
+                if (resetAt) {
+                  setText(rowRef.numsEl, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
+                }
+              }
+            }
+          } else {
+            for (const el of popover.querySelectorAll(".quota-pop-nums[data-reset-at]")) {
+              const resetAt = el.dataset.resetAt;
+              const pctText = el.dataset.pct || "\u2014";
+              if (resetAt) {
+                setText(el, `${pctText} \xB7 ${language.countdown(resetAt, now, true)}`);
+              }
+            }
+          }
+        }
+        if (!isLive || now - lastExpiredRefresh <= 3e4) return;
+        if (resetTimesComputed) {
+          if (nextResetAtMs <= now) {
+            lastExpiredRefresh = now;
+            onExpiredRefresh();
+          }
+          return;
+        }
+        for (const group of groups) {
+          for (const windowName of ["5h", "weekly"]) {
+            const avail = readAvailableQuotaWindow(group.windows?.[windowName]);
+            if (avail?.resetAt && Date.parse(avail.resetAt) <= now) {
+              lastExpiredRefresh = now;
+              onExpiredRefresh();
+              return;
+            }
+          }
+        }
+      };
+      return {
+        render,
+        updateCountdowns,
+        isOpen,
+        open,
+        close,
+        invalidate() {
+          lastSig = null;
+        },
+        dispose() {
+          if (disposed) return;
+          close();
+          disposed = true;
+          pill.removeEventListener("pointerenter", open);
+          pill.removeEventListener("pointerleave", scheduleClose);
+          pill.removeEventListener("focus", onPillFocus);
+          pill.removeEventListener("blur", scheduleClose);
+          pill.removeEventListener("click", onPillClick);
+          popover.removeEventListener("pointerenter", onPopoverEnter);
+          popover.removeEventListener("pointerleave", scheduleClose);
+          doc.removeEventListener("pointerdown", onDocPointerDown, true);
+          doc.removeEventListener("keydown", onDocKeyDown, true);
+          win.removeEventListener("resize", onResize);
+          rings.clear();
+          popGroups.clear();
+          emptyPill = null;
+          emptyPop = null;
+          lastSig = null;
+        }
+      };
+    }
+
+    // src/ui/inline-widget/header-quota.css
+    var header_quota_default = ':host {\n  --pulse-quota-green: #4e7c3d;\n  --pulse-quota-yellow: #d08700;\n  --pulse-quota-red: #b34d48;\n  --pulse-gemini: #4285f4;\n  --pulse-claude: #d97757;\n  --pulse-dur-fast: 110ms;\n  --pulse-dur-base: 150ms;\n  --pulse-dur-slow: 220ms;\n  --pulse-ease-out: cubic-bezier(.22, 1, .36, 1);\n  color-scheme: var(--pulse-scheme);\n  font-family: var(--pulse-font, var(--font-sans, var(--vscode-font-family, "Inter", "Google Sans", "Segoe UI Variable Text", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif)));\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  color: var(--pulse-foreground);\n  display: inline-grid;\n  grid-template-columns: 1fr;\n  align-items: center;\n  height: 28px;\n  flex: none;\n  margin-right: var(--header-quota-gap, 6px);\n  opacity: 1;\n  transform: translate3d(0, 0, 0) scale(1);\n  transform-origin: right center;\n  -webkit-app-region: no-drag;\n  app-region: no-drag;\n}\n\n:host([data-pulse-theme="light"]) {\n  --pulse-quota-green: #3f7030;\n  --pulse-quota-yellow: #a65f00;\n  --pulse-quota-red: #a83c38;\n  --pulse-gemini: #4285f4;\n  --pulse-claude: #d97757;\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  :host {\n    transition:\n      grid-template-columns 220ms var(--pulse-ease-out),\n      opacity 170ms ease,\n      transform 220ms var(--pulse-ease-out),\n      margin-right 220ms var(--pulse-ease-out);\n  }\n  @starting-style {\n    :host(:not([data-hidden="true"])) {\n      opacity: 0;\n      transform: translate3d(6px, 0, 0) scale(.94);\n    }\n  }\n}\n\n:host([data-hidden="true"]) {\n  grid-template-columns: 0fr;\n  opacity: 0;\n  transform: translate3d(8px, 0, 0) scale(.92);\n  margin-right: 0;\n  pointer-events: none;\n}\n\n* {\n  box-sizing: border-box;\n}\n\n[hidden] {\n  display: none !important;\n}\n\nbutton {\n  font: inherit;\n  cursor: pointer;\n}\n\nbutton:focus-visible {\n  outline: 2px solid var(--pulse-accent);\n  outline-offset: 2px;\n}\n\n.header-quota-inner {\n  min-width: 0;\n  overflow: hidden;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  -webkit-app-region: no-drag;\n  app-region: no-drag;\n}\n\n.quota-rings-pill {\n  --pill-bg: var(--pulse-control);\n  position: relative;\n  anchor-name: --header-quota-pill;\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  height: 28px;\n  padding: 0 8px;\n  border: 1px solid var(--pulse-border);\n  border-radius: 9px;\n  background: var(--pill-bg);\n  color: var(--pulse-control-text);\n  scale: 1;\n  white-space: nowrap;\n  -webkit-app-region: no-drag;\n  app-region: no-drag;\n  transition: background-color var(--pulse-dur-fast) ease, border-color var(--pulse-dur-fast) ease, box-shadow var(--pulse-dur-fast) ease;\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .quota-rings-pill {\n    transition:\n      background-color var(--pulse-dur-fast) ease,\n      border-color var(--pulse-dur-fast) ease,\n      box-shadow var(--pulse-dur-fast) ease,\n      scale var(--pulse-dur-fast) var(--pulse-ease-out);\n  }\n  .quota-rings-pill:active {\n    scale: .97;\n  }\n}\n\n.quota-rings-pill:hover,\n.quota-rings-pill:focus-visible,\n.quota-rings-pill[aria-expanded="true"] {\n  --pill-bg: var(--pulse-hover);\n  border-color: color-mix(in srgb, var(--pulse-accent) 45%, var(--pulse-border));\n  box-shadow: 0 2px 8px var(--pulse-shadow);\n}\n\n.quota-ring-item {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 25px;\n  height: 25px;\n  flex: none;\n  transform: scale(1);\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .quota-ring-item {\n    transition: transform 160ms var(--pulse-ease-out);\n  }\n  .quota-rings-pill:hover .quota-ring-item {\n    transform: scale(1.04);\n  }\n  .quota-ring-item:hover {\n    transform: scale(1.1) !important;\n  }\n}\n\n.quota-ring-svg {\n  width: 25px;\n  height: 25px;\n  display: block;\n  overflow: visible;\n}\n\n.quota-ring-arc {\n  transition: stroke var(--pulse-dur-slow) ease, opacity var(--pulse-dur-base) ease;\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .quota-ring-arc:not([data-depleted="true"]) {\n    transition: stroke-dasharray 280ms var(--pulse-ease-out), stroke var(--pulse-dur-slow) ease, opacity var(--pulse-dur-base) ease;\n  }\n}\n\n.quota-ring-arc[data-depleted="true"] {\n  stroke: var(--pulse-quota-red);\n  stroke-linecap: butt;\n  stroke-opacity: .92;\n  transition: stroke var(--pulse-dur-base) ease, opacity var(--pulse-dur-base) ease;\n}\n\n.quota-ring-icon {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  pointer-events: none;\n  user-select: none;\n}\n\n.quota-ring-icon-svg {\n  pointer-events: none;\n}\n\n.quota-ring-letter {\n  font-size: 9.5px;\n  font-weight: 700;\n  line-height: 1;\n  letter-spacing: 0;\n  font-family: inherit;\n}\n\n.quota-unavailable-text {\n  font-size: 10.5px;\n  font-weight: 500;\n  color: var(--pulse-muted);\n  white-space: nowrap;\n  padding: 0 2px;\n}\n\n[popover].quota-popover-card {\n  width: min(264px, calc(100vw - 24px));\n  padding: 12px 13px;\n  border: 1px solid var(--pulse-border);\n  border-radius: 11px;\n  background: var(--pulse-menu);\n  color: var(--pulse-foreground);\n  box-shadow: 0 12px 32px var(--pulse-shadow);\n  z-index: 2147483000;\n  pointer-events: none;\n  opacity: 0;\n  transform-origin: top right;\n  transition: opacity 90ms ease, display 90ms, overlay 90ms;\n  transition-behavior: allow-discrete;\n}\n\n[popover].quota-popover-card::backdrop {\n  background: transparent;\n  pointer-events: none;\n}\n\n[popover].quota-popover-card:is(:popover-open, .\\:popover-open) {\n  pointer-events: auto;\n  opacity: 1;\n}\n\n@starting-style {\n  [popover].quota-popover-card:popover-open {\n    opacity: 0;\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  [popover].quota-popover-card {\n    translate: 0 -4px;\n    scale: .97;\n    transition:\n      opacity 140ms ease,\n      translate var(--pulse-dur-base) var(--pulse-ease-out),\n      scale var(--pulse-dur-base) var(--pulse-ease-out),\n      display var(--pulse-dur-base),\n      overlay var(--pulse-dur-base);\n    transition-behavior: allow-discrete;\n  }\n  [popover].quota-popover-card:is(:popover-open, .\\:popover-open) {\n    translate: 0 0;\n    scale: 1;\n  }\n  @starting-style {\n    [popover].quota-popover-card:popover-open {\n      opacity: 0;\n      translate: 0 -6px;\n      scale: .96;\n    }\n  }\n}\n\n@supports (position-area: block-end) {\n  [popover].quota-popover-card {\n    inset: auto;\n    margin: 0;\n    margin-block-start: 6px;\n    position-anchor: --header-quota-pill;\n    position-area: block-end span-inline-start;\n    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;\n  }\n}\n\n@supports not (position-area: block-end) {\n  [popover].quota-popover-card {\n    position: fixed;\n    inset: auto;\n    margin: 0;\n  }\n}\n\n.quota-pop-group + .quota-pop-group {\n  margin-top: 10px;\n  padding-top: 10px;\n  border-top: 1px solid var(--pulse-separator);\n}\n\n.quota-pop-title {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--pulse-foreground);\n  margin: 0 0 6px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n\n.quota-pop-title-main {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.quota-pop-brand-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 14px;\n  height: 14px;\n  flex: none;\n}\n\n.quota-pop-brand-svg {\n  width: 14px;\n  height: 14px;\n  display: block;\n}\n\n.quota-pop-badge {\n  font-size: 10px;\n  font-weight: 600;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--pulse-control);\n  color: var(--pulse-muted);\n}\n\n.quota-pop-row + .quota-pop-row {\n  margin-top: 7px;\n}\n\n.quota-pop-meta {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 11px;\n  color: var(--pulse-muted);\n  margin-bottom: 4px;\n}\n\n.quota-pop-nums {\n  font-variant-numeric: tabular-nums;\n  color: var(--pulse-label);\n  font-size: 10.5px;\n  white-space: nowrap;\n}\n\n.quota-pop-track {\n  height: 5px;\n  border-radius: 999px;\n  background: var(--pulse-track);\n  overflow: hidden;\n}\n\n.quota-pop-fill {\n  display: block;\n  width: 100%;\n  height: 100%;\n  border-radius: 999px;\n  transform-origin: left center;\n  transform: scaleX(var(--fill-scale, 0));\n  transition: background-color var(--pulse-dur-base) ease;\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .quota-pop-fill {\n    transition: transform var(--pulse-dur-slow) var(--pulse-ease-out), background-color var(--pulse-dur-base) ease;\n  }\n}\n\n.quota-pop-empty {\n  font-size: 12px;\n  color: var(--pulse-muted);\n  text-align: center;\n  padding: 4px 0;\n}\n';
+
+    // src/ui/inline-widget/header-quota.ts
+    var HEADER_QUOTA_CONTAINER_ID = "ag-pulse-header-quota";
+    var OWN_SIDECAR_ID = "antigravity-pulse/panel";
+    var OWN_PANEL_TITLE = "Antigrative Dashboard";
+    function isVisiblyInViewport(el, win = window) {
+      if (!el.isConnected || el.closest("[hidden],[inert]")) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) <= 0.05) {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      let left = Math.max(0, rect.left);
+      let top = Math.max(0, rect.top);
+      let right = Math.min(win.innerWidth, rect.right);
+      let bottom = Math.min(win.innerHeight, rect.bottom);
+      if (right - left <= 40 || bottom - top <= 40) return false;
+      for (let p = el.parentElement; p && p !== el.ownerDocument?.documentElement; p = p.parentElement) {
+        const pcs = getComputedStyle(p);
+        if (pcs.display === "none" || pcs.visibility === "hidden" || parseFloat(pcs.opacity) <= 0.05) {
+          return false;
+        }
+        if (/(?:hidden|clip|scroll|auto)/.test(`${pcs.overflowX} ${pcs.overflowY}`)) {
+          const pr = p.getBoundingClientRect();
+          left = Math.max(left, pr.left);
+          top = Math.max(top, pr.top);
+          right = Math.min(right, pr.right);
+          bottom = Math.min(bottom, pr.bottom);
+          if (right - left <= 40 || bottom - top <= 40) return false;
+        }
+      }
+      return true;
+    }
+    function isOwnSidebarPanelVisible(doc = document, win = window) {
+      const slots = doc.querySelectorAll(
+        `[data-testid="sidecar-iframe-slot"][data-sidecar-id="${OWN_SIDECAR_ID}"],[data-testid="sidecar-iframe-slot"][data-sidecar-id$="/${OWN_SIDECAR_ID}"]`
+      );
+      for (const slot of slots) {
+        const iframe = slot.querySelector('iframe[data-testid="sidecar-iframe"], iframe');
+        if (iframe) {
+          if (isVisiblyInViewport(iframe, win)) return true;
+        } else if (isVisiblyInViewport(slot, win)) {
+          return true;
+        }
+      }
+      const iframes = doc.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
+      for (const frame of iframes) {
+        const closestId = frame.closest("[data-sidecar-id]")?.getAttribute("data-sidecar-id") || "";
+        const src = frame.getAttribute("src") || "";
+        const matchesOwn = closestId === OWN_SIDECAR_ID || closestId.endsWith(`/${OWN_SIDECAR_ID}`) || frame.title === OWN_PANEL_TITLE || /^plugin:\/\/antigravity-pulse--panel\b/i.test(src);
+        if (matchesOwn && isVisiblyInViewport(frame, win)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    function findHeaderQuotaAnchor(doc = document) {
+      const toolbars = Array.from(doc.querySelectorAll('[data-testid="pane-titlebar-toolbar"]')).filter(
+        (el) => {
+          if (!isElementVisible(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.top >= 10 && r.top <= 96 && r.height >= 20 && r.width >= 20;
+        }
+      );
+      if (toolbars.length > 0) {
+        toolbars.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+        const toolbar = toolbars[0];
+        const firstNativeChild = Array.from(toolbar.children).find(
+          (child) => child.id !== HEADER_QUOTA_CONTAINER_ID && isElementVisible(child)
+        ) ?? null;
+        return {
+          container: toolbar,
+          before: firstNativeChild,
+          gapPx: firstNativeChild ? 6 : 0,
+          kind: "toolbar"
+        };
+      }
+      const auxButtons = Array.from(doc.querySelectorAll('button[data-testid="toggle-aux-sidebar"]')).filter(
+        (btn) => {
+          if (!isElementVisible(btn)) return false;
+          const r = btn.getBoundingClientRect();
+          return r.top >= 10 && r.top <= 96 && r.height >= 20;
+        }
+      );
+      if (auxButtons.length > 0) {
+        auxButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+        const auxBtn = auxButtons[0];
+        const parent = auxBtn.parentElement;
+        if (parent && ["flex", "inline-flex"].includes(getComputedStyle(parent).display)) {
+          return {
+            container: parent,
+            before: auxBtn,
+            gapPx: 4,
+            kind: "aux"
+          };
+        }
+      }
+      return null;
+    }
+    var HeaderQuotaController = class {
+      theme;
+      language;
+      onExpiredRefresh;
+      host = null;
+      root = null;
+      innerEl = null;
+      pillEl = null;
+      popoverEl = null;
+      themeController = null;
+      rings = null;
+      auxResizeObserver = null;
+      observedAuxTarget = null;
+      slideCheckTimer = null;
+      transitionListenersBound = false;
+      enabledByPreference;
+      enabledGlobally = true;
+      hidden = false;
+      hasRenderedQuota = false;
+      lastData = null;
+      lastHostTheme;
+      disposed = false;
+      constructor(options) {
+        this.theme = options.theme;
+        this.language = options.language;
+        this.onExpiredRefresh = options.onExpiredRefresh;
+        this.enabledByPreference = options.initialEnabled ?? true;
+      }
+      get node() {
+        return this.host;
+      }
+      get isConnected() {
+        return Boolean(this.host?.isConnected);
+      }
+      get isHidden() {
+        return this.hidden;
+      }
+      ensureDom() {
+        if (this.host && this.root && this.rings) return;
+        const host = createEl("div", { id: HEADER_QUOTA_CONTAINER_ID, lang: this.language.language });
+        const root = host.attachShadow({ mode: "open" });
+        const styleEl = document.createElement("style");
+        styleEl.textContent = `${this.theme.shadowCss()}
+  ${header_quota_default}`;
+        const inner = createEl("div", { class: "header-quota-inner" });
+        const pill = createEl("button", {
+          class: "quota-rings-pill",
+          id: "header-quota-pill",
+          type: "button",
+          "aria-haspopup": "dialog",
+          "aria-expanded": "false",
+          "aria-controls": "header-quota-popover",
+          "aria-label": this.language.t("quotaRingsLabel")
+        });
+        pill.append(createEl("span", { class: "quota-unavailable-text", text: this.language.t("loadingQuota") }));
+        const popover = createEl("div", {
+          id: "header-quota-popover",
+          class: "quota-popover-card",
+          popover: "manual",
+          role: "dialog",
+          "aria-label": this.language.t("quotaRingsLabel")
+        });
+        inner.append(pill);
+        root.append(styleEl, inner, popover);
+        this.host = host;
+        this.root = root;
+        this.innerEl = inner;
+        this.pillEl = pill;
+        this.popoverEl = popover;
+        this.rings = createQuotaRingsController({
+          pill,
+          popover,
+          language: this.language,
+          doc: document,
+          win: window,
+          onBeforeOpen: () => this.tick(true)
+        });
+      }
+      onSlideTransition = (event) => {
+        if (this.disposed || !this.host?.isConnected) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        if (target.closest('[data-testid="aux-pane-split"],[data-testid="sidecar-iframe-slot"]') || target.querySelector('[data-testid="sidecar-iframe-slot"]')) {
+          this.syncVisibility();
+          if (event.type === "transitionrun") {
+            if (this.slideCheckTimer) clearTimeout(this.slideCheckTimer);
+            this.slideCheckTimer = setTimeout(() => {
+              this.slideCheckTimer = null;
+              if (!this.disposed) this.syncVisibility();
+            }, 120);
+          }
+        }
+      };
+      bindTransitionListeners() {
+        if (this.transitionListenersBound) return;
+        this.transitionListenersBound = true;
+        document.addEventListener("transitionrun", this.onSlideTransition, true);
+        document.addEventListener("transitionend", this.onSlideTransition, true);
+      }
+      unbindTransitionListeners() {
+        if (!this.transitionListenersBound) return;
+        this.transitionListenersBound = false;
+        document.removeEventListener("transitionrun", this.onSlideTransition, true);
+        document.removeEventListener("transitionend", this.onSlideTransition, true);
+        if (this.slideCheckTimer) {
+          clearTimeout(this.slideCheckTimer);
+          this.slideCheckTimer = null;
+        }
+      }
+      observeAuxSplit() {
+        if (typeof ResizeObserver !== "function") return;
+        const target = document.querySelector('[data-testid="aux-pane-split"]');
+        if (target === this.observedAuxTarget) return;
+        this.auxResizeObserver?.disconnect();
+        this.observedAuxTarget = target;
+        if (!target) return;
+        if (!this.auxResizeObserver) {
+          this.auxResizeObserver = new ResizeObserver(() => {
+            if (!this.disposed) this.syncVisibility();
+          });
+        }
+        this.auxResizeObserver.observe(target);
+      }
+      mount() {
+        if (this.disposed) return false;
+        const anchor = findHeaderQuotaAnchor(document);
+        if (!anchor) {
+          this.unmount();
+          return false;
+        }
+        this.ensureDom();
+        const host = this.host;
+        const gapVal = `${anchor.gapPx}px`;
+        if (host.style.getPropertyValue("--header-quota-gap") !== gapVal) {
+          host.style.setProperty("--header-quota-gap", gapVal);
+        }
+        setAttr(host, "data-anchor", anchor.kind);
+        const alreadyPlaced = host.isConnected && host.parentElement === anchor.container && (anchor.before ? host.nextElementSibling === anchor.before : host.nextElementSibling === null);
+        if (!alreadyPlaced) {
+          if (anchor.before && anchor.before.parentElement === anchor.container) {
+            anchor.container.insertBefore(host, anchor.before);
+          } else {
+            anchor.container.append(host);
+          }
+          this.themeController?.dispose();
+          this.themeController = this.theme.attach(host, { embedded: true });
+          if (this.lastHostTheme) this.themeController.setHostTheme(this.lastHostTheme);
+        }
+        this.observeAuxSplit();
+        this.bindTransitionListeners();
+        this.syncVisibility();
+        if (this.lastData) {
+          this.render(this.lastData);
+        }
+        return true;
+      }
+      unmount() {
+        this.auxResizeObserver?.disconnect();
+        this.observedAuxTarget = null;
+        this.unbindTransitionListeners();
+        if (!this.host) return;
+        this.rings?.dispose();
+        this.themeController?.dispose();
+        this.host.remove();
+        this.rings = null;
+        this.themeController = null;
+        this.host = null;
+        this.root = null;
+        this.innerEl = null;
+        this.pillEl = null;
+        this.popoverEl = null;
+      }
+      syncVisibility() {
+        if (!this.host || !this.innerEl) return;
+        const ownSidebarOpen = isOwnSidebarPanelVisible(document, window);
+        const shouldHide = !this.enabledByPreference || !this.enabledGlobally || ownSidebarOpen;
+        this.hidden = shouldHide;
+        setAttr(this.host, "data-hidden", shouldHide ? "true" : "false");
+        setAttr(this.host, "data-hidden-reason", !this.enabledByPreference ? "preference" : !this.enabledGlobally ? "disabled" : ownSidebarOpen ? "sidebar" : null);
+        setAttr(this.host, "aria-hidden", shouldHide ? "true" : null);
+        this.innerEl.inert = shouldHide;
+        if (shouldHide) {
+          this.rings?.close();
+        }
+      }
+      setPreferenceEnabled(enabled) {
+        if (this.enabledByPreference === enabled) return;
+        this.enabledByPreference = enabled;
+        this.syncVisibility();
+      }
+      setGlobalEnabled(enabled) {
+        if (this.enabledGlobally === enabled) return;
+        this.enabledGlobally = enabled;
+        this.syncVisibility();
+      }
+      setHostTheme(hostTheme) {
+        this.lastHostTheme = hostTheme;
+        this.themeController?.setHostTheme(hostTheme);
+      }
+      render(data) {
+        this.lastData = data;
+        if (!data) return;
+        this.setGlobalEnabled(data.enabled !== false);
+        if (!this.rings) return;
+        const groups = data.groups || [];
+        if (data.connection === "offline" && groups.length === 0 && !data.error && this.hasRenderedQuota) {
+          this.syncVisibility();
+          return;
+        }
+        const serverOffset = this.computeServerOffset(data.serverTime);
+        this.rings.render(groups, serverOffset);
+        if (groups.length > 0) this.hasRenderedQuota = true;
+        this.syncVisibility();
+      }
+      localize() {
+        if (!this.host) return;
+        setAttr(this.host, "lang", this.language.language);
+        this.rings?.invalidate();
+        if (this.lastData) {
+          this.render(this.lastData);
+        } else if (this.pillEl && this.popoverEl) {
+          const label = this.language.t("quotaRingsLabel");
+          setAttr(this.pillEl, "aria-label", label);
+          setAttr(this.pillEl, "title", label);
+          setAttr(this.popoverEl, "aria-label", label);
+          const loadingEl = this.pillEl.querySelector(".quota-unavailable-text");
+          if (loadingEl) loadingEl.textContent = this.language.t("loadingQuota");
+        }
+      }
+      tick(forceDom = false) {
+        if (!this.rings || !this.lastData || this.hidden) return;
+        const serverOffset = this.computeServerOffset(this.lastData.serverTime);
+        this.rings.updateCountdowns({
+          groups: this.lastData.groups || [],
+          serverOffset,
+          isLive: this.lastData.connection === "live",
+          onExpiredRefresh: this.onExpiredRefresh,
+          forceDom
+        });
+      }
+      computeServerOffset(serverTime) {
+        if (!serverTime) return 0;
+        const parsed = Date.parse(serverTime);
+        return Number.isFinite(parsed) ? parsed - Date.now() : 0;
+      }
+      dispose() {
+        this.disposed = true;
+        this.unmount();
+        this.auxResizeObserver = null;
+        this.lastData = null;
+      }
+    };
+
     // src/ui/inline-widget/language-guide.ts
     function localGet(key) {
       try {
@@ -1512,16 +2703,18 @@ module.exports = function installAgPulseInlineWidget(...args) {
       }
     }
     function connectWidgetPreferences(params) {
-      const { language, guide, getPreferences, setPreferences, onApplied, onReady } = params;
+      const { language, guide, getPreferences, setPreferences, onPreferences, onApplied, onReady } = params;
       const preferences = language.connectPreferences({
         read: async () => {
           const value = await getPreferences();
           guide.sync(value);
+          onPreferences?.(value);
           return value;
         },
         write: async (input) => {
           const value = await setPreferences(input);
           guide.sync(value);
+          onPreferences?.(value);
           return value;
         },
         cache: (value) => localSet("ag-pulse-language", value),
@@ -1574,10 +2767,10 @@ module.exports = function installAgPulseInlineWidget(...args) {
         const composer = this.deps.getComposer();
         const tip = root?.getElementById("language-guide");
         if (!tip || !root) return;
-        const visible = !this.deps.isDisposed() && this.guideReady && !this.guideDismissed && !this.guideOpened && !this.deps.getCardName() && Boolean(node?.isConnected) && ["main", "ide"].includes(composer?.kind ?? "") && node?.dataset.layout === "ready" && node.style.visibility !== "hidden";
+        const button = root.querySelector('[data-card="context"]');
+        const visible = !this.deps.isDisposed() && this.guideReady && !this.guideDismissed && !this.guideOpened && !this.deps.getCardName() && Boolean(node?.isConnected) && !node?.classList.contains("cards-all-hidden") && Boolean(button && !button.hidden) && ["main", "ide"].includes(composer?.kind ?? "") && node?.dataset.layout === "ready" && node.style.visibility !== "hidden";
         const entering = visible && tip.hidden;
         cardVisibility(tip, visible);
-        const button = root.querySelector('[data-card="context"]');
         if (button) {
           if (visible) button.setAttribute("aria-describedby", "language-guide");
           else button.removeAttribute("aria-describedby");
@@ -1620,59 +2813,13 @@ module.exports = function installAgPulseInlineWidget(...args) {
       }
     };
 
-    // src/shared/format.ts
-    var rateFormatter = new Intl.NumberFormat("en-US", {
-      maximumFractionDigits: 1,
-      minimumFractionDigits: 1
-    });
-    var countFormatters = /* @__PURE__ */ new Map();
-    function getCountFormatter(locale) {
-      let formatter = countFormatters.get(locale);
-      if (!formatter) {
-        try {
-          formatter = new Intl.NumberFormat(locale);
-          if (countFormatters.size >= 16) countFormatters.clear();
-          countFormatters.set(locale, formatter);
-        } catch {
-          return null;
-        }
-      }
-      return formatter;
-    }
-    function percent(fraction) {
-      return typeof fraction === "number" && Number.isFinite(fraction) ? `${(fraction * 100).toFixed(1)}%` : "\u2014";
-    }
-    function rate(value) {
-      return typeof value === "number" && Number.isFinite(value) ? rateFormatter.format(value) : "\u2014";
-    }
-    function count(value, locale = "en-US") {
-      if (typeof value !== "number" || !Number.isFinite(value)) return "\u2014";
-      const formatter = getCountFormatter(locale);
-      return formatter ? formatter.format(value) : value.toLocaleString(locale);
-    }
-    function compact(value, options = {}) {
-      const fallback = options.fallback ?? "\u2014";
-      if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-      if (options.maxUnit !== "M" && value >= 1e9) {
-        return `${(value / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
-      }
-      if (value >= 1e6) {
-        return `${(value / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
-      }
-      if (value >= 1e3) {
-        return `${(value / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
-      }
-      if (options.localeFallback) {
-        const formatter = getCountFormatter(options.localeFallback);
-        return formatter ? formatter.format(value) : value.toLocaleString(options.localeFallback);
-      }
-      return String(value);
-    }
-
     // src/ui/inline-widget/inline.css
     var inline_default = `:host {
     color-scheme: var(--pulse-scheme);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-family: var(--pulse-font, var(--font-sans, var(--vscode-font-family, "Inter", "Google Sans", "Segoe UI Variable Text", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif)));
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     color: var(--pulse-foreground);
     font-size: calc(11px * var(--pulse-inline-font-scale, 1));
   }
@@ -1782,10 +2929,10 @@ module.exports = function installAgPulseInlineWidget(...args) {
     inset: auto;
     margin: 0;
     z-index: 2147483000;
-    padding: 13px 14px 11px;
-    border-radius: 13px;
-    background: linear-gradient(145deg, var(--pulse-card), var(--pulse-card-end));
-    box-shadow: 0 8px 32px var(--pulse-shadow);
+    padding: 12px 14px 11px;
+    border-radius: 10px;
+    background: var(--pulse-card);
+    box-shadow: 0 8px 28px var(--pulse-shadow);
     border: 1px solid var(--pulse-border);
     color: var(--pulse-foreground);
     font-size: calc(12px * var(--pulse-inline-font-scale, 1));
@@ -2079,6 +3226,25 @@ module.exports = function installAgPulseInlineWidget(...args) {
     margin: 0 !important;
   }
 
+  :host(.cards-all-hidden) {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 0 !important;
+    height: 0 !important;
+    min-width: 0 !important;
+    max-width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    flex: 0 0 0px !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
+  :host(.cards-all-hidden) .bar {
+    display: none !important;
+  }
+
   .density-stage {
     position: absolute;
     overflow: clip;
@@ -2361,30 +3527,6 @@ module.exports = function installAgPulseInlineWidget(...args) {
     .chip:active {
       transform: none;
     }
-  }
-
-  #context-orchestrator-row {
-    flex-wrap: wrap;
-    row-gap: 3px;
-    align-items: baseline;
-  }
-
-  #context-orchestrator-row dt {
-    white-space: nowrap;
-  }
-
-  #context-orchestrator-row dd#context-planner {
-    font-weight: 500;
-    color: var(--pulse-foreground);
-  }
-
-  #context-orchestrator-row .orchestrator-note {
-    flex: 1 0 100%;
-    font-size: calc(10px * var(--pulse-inline-font-scale, 1));
-    line-height: 1.45;
-    color: var(--pulse-muted);
-    text-align: left;
-    margin: 0;
   }
 
   #model-mix-compact {
@@ -2768,121 +3910,6 @@ module.exports = function installAgPulseInlineWidget(...args) {
   }
   `;
 
-    // src/ui/shared/model-donut.ts
-    var SVG_NS2 = "http://www.w3.org/2000/svg";
-    var ROLE_COLORS = {
-      plan: "var(--pulse-accent)",
-      worker: "var(--pulse-success)",
-      subagent: "var(--pulse-warning)"
-    };
-    var PANEL_MIX_PALETTE = [
-      "var(--pulse-accent)",
-      "var(--pulse-success)",
-      "var(--pulse-warning)",
-      "#c084fc",
-      "#38bdf8",
-      "#fb7185"
-    ];
-    var INLINE_MIX_PALETTE = [
-      "var(--pulse-accent)",
-      "var(--pulse-success)",
-      "var(--pulse-warning)",
-      "var(--pulse-danger)"
-    ];
-    function metricValueOf(model, metric = "total") {
-      if (!model) return 0;
-      if (metric === "calls") return Number(model.requests) || 0;
-      if (metric === "output") return Number(model.outputTokens) || 0;
-      return Number(model.totalTokens) || 0;
-    }
-    function assignModelColors(models, palette = PANEL_MIX_PALETTE) {
-      const used = /* @__PURE__ */ new Set();
-      const map = /* @__PURE__ */ new Map();
-      models.forEach((entry, idx) => {
-        const key = typeof entry === "string" ? entry : entry.name || entry.id;
-        if (!key || map.has(key)) return;
-        const role = typeof entry === "string" ? null : entry.role ?? null;
-        const preferred = role ? ROLE_COLORS[role] : void 0;
-        let chosen;
-        if (preferred && !used.has(preferred)) {
-          chosen = preferred;
-        } else {
-          chosen = palette.find((c) => !used.has(c)) ?? palette[idx % palette.length];
-        }
-        used.add(chosen);
-        map.set(key, chosen);
-      });
-      return map;
-    }
-    function partitionModelSlices(models, options) {
-      const metric = options.metric ?? "total";
-      const sorted = [...models].sort(
-        (a, b) => metricValueOf(b, metric) - metricValueOf(a, metric) || (Number(b?.totalTokens) || 0) - (Number(a?.totalTokens) || 0) || (Number(b?.requests) || 0) - (Number(a?.requests) || 0)
-      );
-      const capped = sorted.length > options.maxVisible ? [
-        ...sorted.slice(0, options.headCount),
-        sorted.slice(options.headCount).reduce(
-          (acc, m) => ({
-            id: "__other__",
-            name: options.otherLabel,
-            role: "model",
-            requests: acc.requests + (Number(m?.requests) || 0),
-            outputTokens: acc.outputTokens + (Number(m?.outputTokens) || 0),
-            totalTokens: acc.totalTokens + (Number(m?.totalTokens) || 0)
-          }),
-          { id: "__other__", name: options.otherLabel, role: "model", requests: 0, outputTokens: 0, totalTokens: 0 }
-        )
-      ] : sorted;
-      const palette = options.palette ?? PANEL_MIX_PALETTE;
-      const colorMap = assignModelColors(capped, palette);
-      const totalMetric = capped.reduce((sum, m) => sum + Math.max(0, metricValueOf(m, metric)), 0);
-      return capped.map((m, idx) => {
-        const id = String(m?.id || m?.name || idx);
-        const name = String(m?.name || m?.id || "\u2014");
-        const val = Math.max(0, metricValueOf(m, metric));
-        const resolvedColor = id === "__other__" && options.otherColor ? options.otherColor : colorMap.get(m?.name || m?.id || name) || palette[idx % palette.length];
-        return {
-          id,
-          name,
-          role: String(m?.role || "model"),
-          requests: Number(m?.requests) || 0,
-          outputTokens: Number(m?.outputTokens) || 0,
-          totalTokens: Number(m?.totalTokens) || 0,
-          value: val,
-          share: totalMetric > 0 ? val / totalMetric : 0,
-          color: resolvedColor
-        };
-      });
-    }
-    function createDonutSegment(opts, doc = document) {
-      const circle = doc.createElementNS(SVG_NS2, "circle");
-      circle.setAttribute("class", opts.className);
-      circle.setAttribute("cx", String(opts.cx));
-      circle.setAttribute("cy", String(opts.cy));
-      circle.setAttribute("r", String(opts.r));
-      if (opts.pathLength != null) circle.setAttribute("pathLength", String(opts.pathLength));
-      circle.setAttribute("stroke-dasharray", opts.dasharray);
-      circle.setAttribute("stroke-dashoffset", opts.dashoffset);
-      circle.dataset.modelId = opts.modelId;
-      circle.style.setProperty("stroke", opts.color);
-      if (opts.tabIndex != null) circle.setAttribute("tabindex", String(opts.tabIndex));
-      if (opts.role) circle.setAttribute("role", opts.role);
-      if (opts.ariaLabel) circle.setAttribute("aria-label", opts.ariaLabel);
-      return circle;
-    }
-    function formatQuotaGroupLabel(group, fallback = "") {
-      const name = group?.name || "";
-      if (/gemini/i.test(name)) return "Gemini";
-      if (/claude|gpt/i.test(name)) return "Claude / GPT";
-      return name || fallback;
-    }
-    function selectPreferredQuotaGroup(groups, chosenId, modelName) {
-      const model = String(modelName || "").toLowerCase();
-      return groups.find((g) => g.id === chosenId) ?? groups.find(
-        (g) => /gemini/.test(model) ? /gemini/i.test(g.id) : /claude|gpt/.test(model) ? /3p|claude|gpt/i.test(g.id) : false
-      ) ?? groups[0];
-    }
-
     // src/ui/inline-widget/model-donut.ts
     var DONUT_RADIUS = 13;
     var DONUT_CIRC = 2 * Math.PI * DONUT_RADIUS;
@@ -2988,7 +4015,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         setStyle(
           fill,
           "background",
-          typeof remaining === "number" && remaining < 0.05 ? "var(--pulse-danger)" : typeof remaining === "number" && remaining < 0.2 ? "var(--pulse-warning)" : ""
+          typeof remaining === "number" && remaining < 0.05 ? "var(--pulse-danger)" : typeof remaining === "number" && remaining < 0.25 ? "var(--pulse-warning)" : ""
         );
         const track = $(`${name}-track`);
         setAttr(track, "aria-valuenow", typeof remaining === "number" ? remaining * 100 : null);
@@ -3031,16 +4058,18 @@ module.exports = function installAgPulseInlineWidget(...args) {
     // src/ui/inline-widget/speed-card.ts
     function renderSpeedContextCacheCards(params) {
       const { root, data, composer, lastConversation, surface, language } = params;
+      const cardVisibility2 = params.cardVisibility ?? resolveInlineCardVisibility(null);
       const $ = (id) => root.getElementById(id);
       const t = language.t;
       const speed = data.speed;
-      toggleHidden(root.querySelector('[data-card="speed"]'), !lastConversation && !surface?.showEmpty);
+      const showSpeed = cardVisibility2.inlineShowSpeed && (Boolean(lastConversation) || Boolean(surface?.showEmpty));
       const hasUsageSummary = Boolean(data.usage ?? data.usageTotals);
-      toggleHidden(
-        root.querySelector('[data-card="cache"]'),
-        !lastConversation && !surface?.showEmpty && !hasUsageSummary
-      );
-      toggleHidden(root.querySelector('[data-card="context"]'), false);
+      const showCache = cardVisibility2.inlineShowCache && (Boolean(lastConversation) || Boolean(surface?.showEmpty) || hasUsageSummary);
+      const showContext = cardVisibility2.inlineShowContext;
+      toggleHidden(root.querySelector('[data-card="speed"]'), !showSpeed);
+      toggleHidden(root.querySelector('[data-card="cache"]'), !showCache);
+      toggleHidden(root.querySelector('[data-card="context"]'), !showContext);
+      const visibleCount = Number(showSpeed) + Number(showCache) + Number(showContext);
       const context = speed?.context;
       const hasCapacity = typeof context?.usedFraction === "number";
       const empty = surface?.conversationState?.(composer).status === "new" && !lastConversation && data.connection === "live";
@@ -3064,27 +4093,8 @@ module.exports = function installAgPulseInlineWidget(...args) {
           max: context.maxTokens === null ? "\u2014" : compact(context.maxTokens)
         }) : "\u2014"
       );
-      const muModels = Array.isArray(speed?.modelUsage?.models) ? speed.modelUsage.models : [];
-      const planModel = speed?.planModel || speed?.modelUsage?.planModel || null;
       const activeModel = speed?.activeModel || speed?.modelUsage?.activeModel || context?.model || null;
       setText($("context-model"), activeModel || "\u2014");
-      const hasHybridPlan = Boolean(planModel && activeModel && planModel !== activeModel);
-      const showOrchestrator = hasHybridPlan || muModels.length >= 2;
-      toggleHidden($("context-orchestrator-row"), !showOrchestrator);
-      if (showOrchestrator) {
-        if (planModel) {
-          setText($("context-orchestrator-label"), t("contextPlanner"));
-          setText($("context-planner"), planModel);
-          setText(
-            $("context-orchestrator-note"),
-            /orchestrator/i.test(planModel) ? t("contextQuotaSplit") : t("contextMultiModelHint")
-          );
-        } else {
-          setText($("context-orchestrator-label"), t("modelMixTitle"));
-          setText($("context-planner"), t("modelMixModelsCount", { count: muModels.length }));
-          setText($("context-orchestrator-note"), t("contextMultiModelHint"));
-        }
-      }
       const contextFill = $("context-fill");
       setStyle(contextFill, "width", hasCapacity ? `${Math.min(1, context.usedFraction ?? 0) * 100}%` : "0%");
       setStyle(
@@ -3168,6 +4178,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         toggleHidden($("subagent-tokens-row"), true);
       }
       toggleHidden($("cache-note"), true);
+      return { visibleCount };
     }
 
     // src/ui/inline-widget/mount-dom.ts
@@ -3282,7 +4293,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
       return { node, root, themeController, updateMenu, usageDashboard };
     }
     function renderWidgetTree(params) {
-      const { root, polling, usageDashboard, cards, chosen, composer, surface, language } = params;
+      const { node, root, polling, usageDashboard, cards, chosen, composer, surface, language, cardVisibility: cardVisibility2 } = params;
       const data = polling.data;
       if (!data) return void 0;
       polling.syncConversation();
@@ -3297,14 +4308,16 @@ module.exports = function installAgPulseInlineWidget(...args) {
       const groups = data.groups || [];
       const activeGroup = selectQuotaGroup(groups, chosen, composer, data);
       renderGroupSelector(root, groups, activeGroup, language, params.onSelectGroup);
-      renderSpeedContextCacheCards({
+      const { visibleCount } = renderSpeedContextCacheCards({
         root,
         data,
         composer,
         lastConversation: polling.lastConversation,
         surface,
-        language
+        language,
+        cardVisibility: cardVisibility2
       });
+      node?.classList.toggle("cards-all-hidden", visibleCount === 0);
       const muModels = Array.isArray(data.speed?.modelUsage?.models) ? data.speed.modelUsage.models : [];
       renderModelDonut(root, muModels, language);
       renderQuotaSection(root, activeGroup, data, composer, language);
@@ -3318,20 +4331,22 @@ module.exports = function installAgPulseInlineWidget(...args) {
       params.onAfterRender(activeGroup);
       return activeGroup;
     }
-    var LAYOUT_RELEVANT_SELECTOR = 'button,[role="button"],a[href],input,select,[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[id="antigravity.agentSidePanelInputBox"]';
+    var LAYOUT_RELEVANT_SELECTOR = 'button,[role="button"],a[href],input,select,[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[id="antigravity.agentSidePanelInputBox"],[data-testid="pane-titlebar-toolbar"],[data-testid="toggle-aux-sidebar"],[data-testid="sidecar-iframe-slot"],[data-testid="sidecar-iframe"],[data-testid="aux-pane-split"],[data-sidecar-id]';
     function isLayoutRelevantNode(candidate) {
       if (candidate.nodeType !== 1) return false;
       const el = candidate;
       return el.matches(LAYOUT_RELEVANT_SELECTOR) || Boolean(el.querySelector(LAYOUT_RELEVANT_SELECTOR));
     }
-    function isRelevantMutation(record, node) {
+    function isRelevantMutation(record, node, headerNode) {
       const target = record.target;
       if (target === node || node?.contains(target)) return false;
-      if (!node?.isConnected) return true;
-      if (target.contains(node) || node.parentElement?.contains(target)) return true;
+      if (target === headerNode || headerNode?.contains(target)) return false;
+      if (!node?.isConnected && !headerNode?.isConnected) return true;
+      if (node && (target.contains(node) || node.parentElement?.contains(target))) return true;
+      if (headerNode && (target.contains(headerNode) || headerNode.parentElement?.contains(target))) return true;
       if (record.type === "attributes") {
         const attr = record.attributeName;
-        if (attr === "data-cascade-id" || attr === "data-testid" || attr === "hidden" || attr === "inert" || attr === "contenteditable") {
+        if (attr === "data-cascade-id" || attr === "data-testid" || attr === "data-sidecar-id" || attr === "hidden" || attr === "inert" || attr === "contenteditable") {
           return true;
         }
         if (attr === "style" || attr === "class") {
@@ -3343,20 +4358,23 @@ module.exports = function installAgPulseInlineWidget(...args) {
         if (isLayoutRelevantNode(added)) return true;
       }
       for (const removed of record.removedNodes) {
-        if (removed === node || removed.nodeType === 1 && removed.contains(node)) return true;
+        if (removed === node || removed === headerNode || removed.nodeType === 1 && (node && removed.contains(node) || headerNode && removed.contains(headerNode))) {
+          return true;
+        }
         if (isLayoutRelevantNode(removed)) return true;
       }
       return false;
     }
     function bindHostLifecycleListeners(params) {
-      const { getNode, shouldTrackScroll, scheduleLayout, hideCards } = params;
+      const { getNode, getHeaderNode, shouldTrackScroll, scheduleLayout, hideCards } = params;
       const observer = new MutationObserver((records) => {
         const node = getNode();
-        if (!node?.isConnected) {
+        const headerNode = getHeaderNode?.() ?? null;
+        if (!node?.isConnected && !headerNode?.isConnected) {
           if (records.length > 0) scheduleLayout();
           return;
         }
-        if (records.some((record) => isRelevantMutation(record, node))) {
+        if (records.some((record) => isRelevantMutation(record, node, headerNode))) {
           scheduleLayout();
         }
       });
@@ -3371,6 +4389,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
           "inert",
           "data-cascade-id",
           "data-testid",
+          "data-sidecar-id",
           "data-tooltip-id",
           "aria-label",
           "role",
@@ -3506,12 +4525,12 @@ module.exports = function installAgPulseInlineWidget(...args) {
           this.queuedForceRequest = nextForced;
           return nextForced;
         }
-        const node = this.callbacks.getNode();
-        if (!node?.isConnected) return void 0;
+        const isAnyMounted = () => this.callbacks.isMounted ? this.callbacks.isMounted() : Boolean(this.callbacks.getNode()?.isConnected);
+        if (!isAnyMounted()) return void 0;
         const conversation = this.callbacks.getConversationId();
         const epoch = this.requestEpoch;
         const seq = ++this.refreshSeq;
-        const current = () => !this.disposed && epoch === this.requestEpoch && seq === this.refreshSeq && conversation === this.callbacks.getConversationId() && conversation === this.lastConversation && Boolean(this.callbacks.getNode()?.isConnected);
+        const current = () => !this.disposed && epoch === this.requestEpoch && seq === this.refreshSeq && conversation === this.callbacks.getConversationId() && conversation === this.lastConversation && isAnyMounted();
         this.pending = true;
         this.pendingForce = force;
         this.lastFetch = Date.now();
@@ -3528,6 +4547,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
             if (activeNode) {
               activeNode.style.visibility = result.enabled === false ? "hidden" : "";
             }
+            this.callbacks.onGlobalEnabledChange?.(result.enabled !== false);
             if (result.enabled === false) {
               this.callbacks.onHide();
               return;
@@ -3692,6 +4712,83 @@ module.exports = function installAgPulseInlineWidget(...args) {
         localSet("ag-pulse-inline-font-scale", String(inlineFontScale));
         node?.style.setProperty("--pulse-inline-font-scale", String(inlineFontScale));
       };
+      const parseCachedCardVisibility = () => {
+        const raw = localGet("ag-pulse-inline-cards");
+        if (!raw) return resolveInlineCardVisibility(null);
+        try {
+          return resolveInlineCardVisibility(JSON.parse(raw));
+        } catch {
+          return resolveInlineCardVisibility(null);
+        }
+      };
+      let cardVisibility2 = parseCachedCardVisibility();
+      let lastCardPrefsRevision = -1;
+      const parseCachedHeaderQuota = () => {
+        const raw = localGet("ag-pulse-header-quota");
+        return raw === "false" ? false : true;
+      };
+      let headerQuotaVisible = parseCachedHeaderQuota();
+      let lastHeaderQuotaRevision = -1;
+      const headerQuota = surface ? null : new HeaderQuotaController({
+        theme,
+        language,
+        initialEnabled: headerQuotaVisible,
+        onExpiredRefresh: () => {
+          void polling.refresh(true);
+        }
+      });
+      const applyHeaderQuotaVisibility = (prefs) => {
+        if (!prefs || typeof prefs !== "object" || "error" in prefs || !("inlineShowHeaderQuota" in prefs)) return;
+        const rev = typeof prefs.revision === "number" ? prefs.revision : null;
+        if (rev !== null && rev < lastHeaderQuotaRevision) return;
+        if (rev !== null) lastHeaderQuotaRevision = rev;
+        const next = resolveHeaderQuotaVisible(prefs.inlineShowHeaderQuota, true);
+        headerQuotaVisible = next;
+        localSet("ag-pulse-header-quota", String(next));
+        headerQuota?.setPreferenceEnabled(next);
+      };
+      const allCardsDisabled = () => !cardVisibility2.inlineShowSpeed && !cardVisibility2.inlineShowCache && !cardVisibility2.inlineShowContext;
+      const applyCardVisibility = (prefs) => {
+        if (!prefs || typeof prefs !== "object" || "error" in prefs) return false;
+        const hasAny = "inlineShowSpeed" in prefs || "inlineShowCache" in prefs || "inlineShowContext" in prefs;
+        if (!hasAny) return false;
+        const rev = typeof prefs.revision === "number" ? prefs.revision : null;
+        if (rev !== null && rev < lastCardPrefsRevision) return false;
+        if (rev !== null) lastCardPrefsRevision = rev;
+        const next = resolveInlineCardVisibility(prefs);
+        const changed = next.inlineShowSpeed !== cardVisibility2.inlineShowSpeed || next.inlineShowCache !== cardVisibility2.inlineShowCache || next.inlineShowContext !== cardVisibility2.inlineShowContext;
+        cardVisibility2 = next;
+        localSet("ag-pulse-inline-cards", JSON.stringify(cardVisibility2));
+        if (!changed) return false;
+        if (cards.cardName === "speed" && !cardVisibility2.inlineShowSpeed || cards.cardName === "cache" && !cardVisibility2.inlineShowCache || cards.cardName === "context" && !cardVisibility2.inlineShowContext) {
+          cards.hide();
+        }
+        density.reset(node);
+        if (node) {
+          if (allCardsDisabled()) node.classList.add("cards-all-hidden");
+          else if (!polling.data) node.classList.remove("cards-all-hidden");
+        }
+        return true;
+      };
+      const syncWidgetPreferences = (prefs, { renderIfChanged = false } = {}) => {
+        if (!prefs) return;
+        guide.sync(prefs);
+        preferences.sync(prefs);
+        guide.guideReady = !preferences.error;
+        if (!("error" in prefs) && "inlineFontScale" in prefs) {
+          applyInlineFontScale(prefs.inlineFontScale);
+        }
+        const cardsChanged = applyCardVisibility(prefs);
+        applyHeaderQuotaVisibility(prefs);
+        usageDashboard?.syncPreferences?.(prefs);
+        if (renderIfChanged && cardsChanged && root) {
+          if (polling.data) render();
+          else {
+            fit();
+            guide.update();
+          }
+        }
+      };
       const density = new DensityMotionController();
       const guide = new LanguageGuideController({
         getRoot: () => root,
@@ -3719,21 +4816,20 @@ module.exports = function installAgPulseInlineWidget(...args) {
         getConversationId: () => resolveConversationId(composer, surface),
         getRoot: () => root,
         getNode: () => node,
+        isMounted: () => Boolean(node?.isConnected || headerQuota?.isConnected),
         getLanguage: () => language,
         isUsageOpen: () => Boolean(usageDashboard?.isOpen),
         onConversationReset: () => density.reset(node),
         onRender: () => render(),
         onHide: () => cards.hide(),
+        onGlobalEnabledChange: (enabled) => headerQuota?.setGlobalEnabled(enabled),
         onPreferencesSync: (prefs) => {
-          guide.sync(prefs);
-          preferences.sync(prefs);
-          guide.guideReady = !preferences.error;
-          if (prefs && "inlineFontScale" in prefs) {
-            applyInlineFontScale(prefs.inlineFontScale);
-          }
-          if (prefs) usageDashboard?.syncPreferences?.(prefs);
+          syncWidgetPreferences(prefs);
         },
-        onThemeSync: (hostTheme) => themeController?.setHostTheme(hostTheme)
+        onThemeSync: (hostTheme) => {
+          themeController?.setHostTheme(hostTheme);
+          headerQuota?.setHostTheme(hostTheme);
+        }
       });
       polling.report("boot", { hostFound: true });
       const preferences = connectWidgetPreferences({
@@ -3741,7 +4837,21 @@ module.exports = function installAgPulseInlineWidget(...args) {
         guide,
         getPreferences: () => polling.getPreferences(),
         setPreferences: (input) => polling.setPreferences(input),
+        onPreferences: (value) => {
+          if (value && !("error" in value) && "inlineFontScale" in value) {
+            applyInlineFontScale(value.inlineFontScale);
+          }
+          applyHeaderQuotaVisibility(value);
+          if (applyCardVisibility(value) && root) {
+            if (polling.data) render();
+            else {
+              fit();
+              guide.update();
+            }
+          }
+        },
         onApplied: () => {
+          headerQuota?.localize();
           if (root) {
             localize();
             render();
@@ -3752,6 +4862,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         onReady: () => scheduleLayout()
       });
       function localize() {
+        headerQuota?.localize();
         if (root && node) localizeWidgetTree(root, node, language, preferences, updateMenu, () => guide.update());
       }
       function fit() {
@@ -3830,6 +4941,11 @@ module.exports = function installAgPulseInlineWidget(...args) {
         return true;
       }
       function mount() {
+        const hadHeader = Boolean(headerQuota?.isConnected);
+        const hasHeader = Boolean(headerQuota?.mount());
+        if (hasHeader && !hadHeader && !polling.data) {
+          void polling.refresh();
+        }
         if (parkUsageModalNode(node, usageDashboard)) return;
         const found = findComposer(composer, surface);
         if (!found) {
@@ -3884,13 +5000,17 @@ module.exports = function installAgPulseInlineWidget(...args) {
         });
         ({ node, root, themeController, updateMenu, usageDashboard } = mounted);
         applyInlineFontScale(inlineFontScale);
+        if (allCardsDisabled()) node.classList.add("cards-all-hidden");
         localize();
         render();
+        if (allCardsDisabled()) fit();
         void polling.refresh();
       }
       function render() {
+        headerQuota?.render(polling.data);
         if (!root) return;
         const nextGroup = renderWidgetTree({
+          node,
           root,
           polling,
           usageDashboard,
@@ -3899,6 +5019,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
           composer,
           surface,
           language,
+          cardVisibility: cardVisibility2,
           onSelectGroup: (groupId, trigger) => {
             chosen = groupId;
             localSet("ag-pulse-group", chosen);
@@ -3920,6 +5041,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
       };
       const unbindHost = bindHostLifecycleListeners({
         getNode: () => node,
+        getHeaderNode: () => headerQuota?.node ?? null,
         shouldTrackScroll: () => cards.cardName !== null || isGuideVisible(),
         scheduleLayout,
         hideCards: () => cards.hide()
@@ -3927,8 +5049,10 @@ module.exports = function installAgPulseInlineWidget(...args) {
       const runHeartbeat = () => {
         if (document.hidden) return;
         mount();
+        headerQuota?.syncVisibility();
         fit();
         polling.tick(group);
+        headerQuota?.tick(false);
         cards.position();
         polling.pollIfDue();
       };
@@ -3938,6 +5062,10 @@ module.exports = function installAgPulseInlineWidget(...args) {
       document.addEventListener("visibilitychange", onVisibilityChange);
       const timerId = setInterval(runHeartbeat, 1e3);
       win.__agPulseOpenUsage = () => openUsage(null);
+      win.__agPulseSyncPreferences = (prefs) => {
+        if (polling.isDisposed) return;
+        syncWidgetPreferences(prefs, { renderIfChanged: true });
+      };
       win.__agPulseDispose = () => {
         pendingUsageOpen = null;
         polling.dispose();
@@ -3953,6 +5081,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         cards.hide();
         usageDashboard?.dispose();
         updateMenu?.dispose();
+        headerQuota?.dispose();
         node?.remove();
         document.removeEventListener("DOMContentLoaded", mount);
         node = null;
@@ -3960,6 +5089,7 @@ module.exports = function installAgPulseInlineWidget(...args) {
         composer = null;
         win.__agPulseInlineInstalled = false;
         delete win.__agPulseOpenUsage;
+        delete win.__agPulseSyncPreferences;
         delete win.__agPulseDispose;
       };
       if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });

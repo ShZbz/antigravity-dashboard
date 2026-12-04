@@ -313,3 +313,16 @@ test('takeover during attachment removes old preload and leaves no retained conn
   assert.equal(connections[0].calls.some(call=>call.method==='Runtime.evaluate'),false);
   await ui.stop();
 });
+
+test('pushPreferences forwards validated snapshots to mounted windows via guarded evaluation',async()=>{
+  const {ui,connections}=fixture();
+  ui.owner='live-owner';
+  await ui.tick();
+  const c=connections[0];
+  await ui.pushPreferences({language:'zh-CN',languageGuideDismissed:true,usageGuideDismissed:false,modelTimelineEnabled:false,debugLaunchEnabled:false,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:false,revision:42});
+  const evalCall=c.calls.find(call=>call.method==='Runtime.evaluate'&&call.params.expression?.includes('__agPulseSyncPreferences'));
+  assert.ok(evalCall,'pushPreferences must invoke window.__agPulseSyncPreferences');
+  assert.ok(evalCall.params.expression.includes('"inlineShowContext":false'));
+  assert.ok(evalCall.params.expression.includes('"live-owner"'));
+  await ui.stop();
+});

@@ -58,10 +58,22 @@ const WATCHED_STYLE_PROPS = [
   '--color-foreground',
   '--primary',
   '--color-primary',
+  '--font-sans',
+  '--vscode-font-family',
   'background',
   'background-color',
   'color-scheme',
 ] as const;
+
+function sanitizeFontFamily(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 260) return null;
+  if (/[;{}<>]|url\s*\(|expression\s*\(/i.test(trimmed)) return null;
+  // Ignore generic browser defaults like serif / Times New Roman so our AGY sans stack stays active.
+  if (/^(?:"?times new roman"?|serif|inherit|initial|unset)$/i.test(trimmed)) return null;
+  return trimmed;
+}
 
 function parseAlphaByte(token: string | undefined): number {
   if (token === undefined) return 255;
@@ -267,7 +279,7 @@ export default function createAgPulseTheme(): AgPulseThemeController {
       // If only a seed exists, derive a subtle raised surface in the same hue.
       const dark = luminance(bg) < 0.35;
       const end: RgbTuple = dark ? [255, 255, 255] : [0, 0, 0];
-      let card = cardSeed || mixRgb(bg, end, dark ? 0.05 : 0.015);
+      let card = cardSeed || mixRgb(bg, end, dark ? 0.035 : 0.015);
       // Wildly incompatible host tokens must not make shared text unreadable.
       const commonContrast = (candidate: RgbTuple) =>
         Math.max(
@@ -276,10 +288,10 @@ export default function createAgPulseTheme(): AgPulseThemeController {
             [0, 0, 0],
           ] as const).map((fg) => Math.min(contrast(fg, bg), contrast(fg, candidate))),
         );
-      if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.05 : 0.015);
-      const hover = mixRgb(card, end, 0.06);
-      const control = mixRgb(card, end, 0.08);
-      const selected = mixRgb(card, end, 0.12);
+      if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.035 : 0.015);
+      const hover = mixRgb(card, end, 0.055);
+      const control = mixRgb(card, end, 0.065);
+      const selected = mixRgb(card, end, 0.11);
       const surfaces: RgbTuple[] = [bg, card, hover, control, selected];
       const foreground = foregroundSeed || rgb(PALETTES[dark ? 'dark' : 'light'].foreground);
       const text = foreground ? rgb(readableColor(foreground, surfaces)) : null;
@@ -294,17 +306,17 @@ export default function createAgPulseTheme(): AgPulseThemeController {
         control,
         selected,
         foreground: resolvedText,
-        chip: mixRgb(card, resolvedText, 0.8),
-        muted: mixRgb(card, resolvedText, 0.75),
-        subtle: mixRgb(card, resolvedText, 0.7),
+        chip: mixRgb(card, resolvedText, 0.78),
+        muted: mixRgb(card, resolvedText, 0.72),
+        subtle: mixRgb(card, resolvedText, 0.68),
         label: mixRgb(card, resolvedText, 0.8),
         'hover-text': resolvedText,
         'control-text': mixRgb(card, resolvedText, 0.85),
-        border: mixRgb(card, resolvedText, 0.24),
-        separator: mixRgb(card, resolvedText, 0.14),
-        track: mixRgb(card, resolvedText, 0.14),
-        'ring-track': mixRgb(card, resolvedText, 0.24),
-        dot: mixRgb(card, resolvedText, 0.6),
+        border: mixRgb(card, resolvedText, dark ? 0.16 : 0.18),
+        separator: mixRgb(card, resolvedText, dark ? 0.09 : 0.11),
+        track: mixRgb(card, resolvedText, 0.13),
+        'ring-track': mixRgb(card, resolvedText, 0.22),
+        dot: mixRgb(card, resolvedText, 0.58),
       };
       for (const key of ['chip', 'muted', 'subtle', 'label', 'control-text']) {
         const readable = rgb(readableColor(values[key], surfaces));
@@ -340,6 +352,24 @@ export default function createAgPulseTheme(): AgPulseThemeController {
       }
     }
 
+    function hostFont(styles: ResolvedStyles): string | null {
+      const ordered = embedded
+        ? [styles.parent, styles.body, styles.root]
+        : [styles.root, styles.body];
+      for (const style of ordered) {
+        if (!style) continue;
+        for (const token of ['--font-sans', '--vscode-font-family', '--font-family-sans']) {
+          const candidate = sanitizeFontFamily(style.getPropertyValue(token));
+          if (candidate) return candidate;
+        }
+      }
+      if (embedded) {
+        const bodyFont = sanitizeFontFamily(styles.parent?.fontFamily || styles.body?.fontFamily);
+        if (bodyFont) return bodyFont;
+      }
+      return null;
+    }
+
     function update(): ThemeMode | undefined {
       if (stopped) return undefined;
       cancelScheduled();
@@ -358,7 +388,8 @@ export default function createAgPulseTheme(): AgPulseThemeController {
           rgb(hostTheme[theme]?.foregroundOverride)
         : null;
       const primary = hostColor(['--primary', '--color-primary'], styles) || rgb(hostTheme[theme]?.primary);
-      const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}`;
+      const fontFamily = hostFont(styles);
+      const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}|${fontFamily ?? ''}`;
       if (signature === lastSignature && target.dataset.pulseTheme === theme) {
         return theme;
       }
@@ -401,6 +432,15 @@ export default function createAgPulseTheme(): AgPulseThemeController {
           target.style.removeProperty(property);
           wroteStyle = true;
         }
+      }
+      if (fontFamily) {
+        if (target.style.getPropertyValue('--pulse-font') !== fontFamily) {
+          target.style.setProperty('--pulse-font', fontFamily);
+          wroteStyle = true;
+        }
+      } else if (target.style.getPropertyValue('--pulse-font')) {
+        target.style.removeProperty('--pulse-font');
+        wroteStyle = true;
       }
       if (wroteStyle) {
         lastTargetWatchedStyle = readWatchedInlineStyle(target);

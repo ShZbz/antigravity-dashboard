@@ -20,11 +20,13 @@ export interface PollingCallbacks {
   getConversationId: () => string | null;
   getRoot: () => ShadowRoot | null;
   getNode: () => HTMLElement | null;
+  isMounted?: () => boolean;
   getLanguage: () => WidgetLanguage;
   isUsageOpen?: () => boolean;
   onConversationReset: () => void;
   onRender: () => void;
   onHide: () => void;
+  onGlobalEnabledChange?: (enabled: boolean) => void;
   onPreferencesSync: (prefs: PreferencesSnapshot) => void;
   onThemeSync: (theme: WidgetMetricsSnapshot['theme']) => void;
 }
@@ -146,8 +148,9 @@ export class WidgetPollingState {
       this.queuedForceRequest = nextForced;
       return nextForced;
     }
-    const node = this.callbacks.getNode();
-    if (!node?.isConnected) return undefined;
+    const isAnyMounted = (): boolean =>
+      this.callbacks.isMounted ? this.callbacks.isMounted() : Boolean(this.callbacks.getNode()?.isConnected);
+    if (!isAnyMounted()) return undefined;
 
     const conversation = this.callbacks.getConversationId();
     const epoch = this.requestEpoch;
@@ -158,7 +161,7 @@ export class WidgetPollingState {
       seq === this.refreshSeq &&
       conversation === this.callbacks.getConversationId() &&
       conversation === this.lastConversation &&
-      Boolean(this.callbacks.getNode()?.isConnected);
+      isAnyMounted();
 
     this.pending = true;
     this.pendingForce = force;
@@ -176,6 +179,7 @@ export class WidgetPollingState {
         if (activeNode) {
           activeNode.style.visibility = result.enabled === false ? 'hidden' : '';
         }
+        this.callbacks.onGlobalEnabledChange?.(result.enabled !== false);
         if (result.enabled === false) {
           this.callbacks.onHide();
           return;

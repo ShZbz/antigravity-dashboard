@@ -32,6 +32,13 @@ export interface SqliteConversationSummaryRow {
   agentName: string;
 }
 
+export interface SqliteContextBreakdownPayload {
+  estimatedTokensUsed?: number;
+  maxContextTokens?: number;
+  createdAt?: string;
+  breakdown?: unknown;
+}
+
 export type SnapshotStatusKind = 'running' | 'settled' | 'unknown';
 export type SnapshotTransition = 'unchanged' | 'modified' | 'newly_settled' | 'newly_discovered';
 
@@ -189,6 +196,7 @@ interface PulseAccelAddon {
   ): string | null;
   readSqliteConversationMetaJson(dbPath: string, conversationId: string): string | null;
   readSqliteConversationSummariesJson?: (dbPath: string) => string | null;
+  readSqliteContextBreakdownJson?: (dbPath: string) => string | null;
   diffSessionSnapshotsJson?: (inputsJson: string) => string | null;
   queryUsageLedgerSummaryJson?: (queryJson: string) => string | null;
   readLedgerProjectSummariesJson?: (queryJson: string) => string | null;
@@ -415,6 +423,29 @@ export function readSqliteConversationSummaries(
     if (typeof json !== 'string' || !json) return null;
     const parsed: unknown = JSON.parse(json);
     return Array.isArray(parsed) ? (parsed as SqliteConversationSummaryRow[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the latest context window breakdown (overhead sections + conversation
+ * breakdown) from a local Antigravity `.db` SQLite file (including live WAL).
+ */
+export function readSqliteContextBreakdown(
+  dbPath: string,
+): SqliteContextBreakdownPayload | null {
+  if (!dbPath) return null;
+  const addon = getAddon();
+  const fn = addon?.readSqliteContextBreakdownJson;
+  if (typeof fn !== 'function') return null;
+  try {
+    const json = fn(dbPath);
+    if (typeof json !== 'string' || !json) return null;
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as SqliteContextBreakdownPayload)
+      : null;
   } catch {
     return null;
   }

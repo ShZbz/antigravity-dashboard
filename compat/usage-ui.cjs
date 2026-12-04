@@ -77,13 +77,20 @@ module.exports = function createUsageDashboard(...args) {
       const clamped = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, value));
       return Math.round(clamped * 100) / 100;
     }
+    var INLINE_CARD_KEYS = [
+      "inlineShowSpeed",
+      "inlineShowCache",
+      "inlineShowContext"
+    ];
     var PREFERENCE_KEYS = [
       "language",
       "languageGuideDismissed",
       "usageGuideDismissed",
       "modelTimelineEnabled",
       "debugLaunchEnabled",
-      ...FONT_SCALE_KEYS
+      ...FONT_SCALE_KEYS,
+      ...INLINE_CARD_KEYS,
+      "inlineShowHeaderQuota"
     ];
 
     // src/ui/shared/font-popover.ts
@@ -384,7 +391,12 @@ module.exports = function createUsageDashboard(...args) {
     // src/ui/usage-modal/usage-sections.css
     var usage_sections_default = `:host {
     display: block; height: 100%; color: var(--pulse-foreground);
-    font: calc(13px * var(--pulse-usage-font-scale, 1))/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    font-family: var(--pulse-font, var(--font-sans, var(--vscode-font-family, "Inter", "Google Sans", "Segoe UI Variable Text", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif)));
+    font-size: calc(13px * var(--pulse-usage-font-scale, 1));
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     font-variant-numeric: tabular-nums;
   }
   * { box-sizing: border-box; }
@@ -1248,7 +1260,13 @@ module.exports = function createUsageDashboard(...args) {
         return { from, to, models, modelVariants, users, legacyTokens, total, requests };
       }
       aggregateHourlyRange(start, end) {
+        return this.aggregateHourlyRangeStats(start, end).hours;
+      }
+      aggregateHourlyRangeStats(start, end) {
         const hours = Array(24).fill(0);
+        const requests = Array(24).fill(0);
+        let sawDayWithHours = false;
+        let missingRequestsOnActiveDay = false;
         if (start <= end && this.sortedDays.length) {
           let lo = 0;
           let hi = this.sortedDays.length;
@@ -1261,11 +1279,22 @@ module.exports = function createUsageDashboard(...args) {
             const day = this.sortedDays[i];
             if (day.date > end) break;
             if (Array.isArray(day.hours)) {
-              for (let h = 0; h < 24; h++) hours[h] += day.hours[h] || 0;
+              let dayHasTokens = false;
+              for (let h = 0; h < 24; h++) {
+                const val = day.hours[h] || 0;
+                hours[h] += val;
+                if (val > 0) dayHasTokens = true;
+              }
+              if (dayHasTokens) sawDayWithHours = true;
+              if (Array.isArray(day.hourRequests) && day.hourRequests.length >= 24) {
+                for (let h = 0; h < 24; h++) requests[h] += day.hourRequests[h] || 0;
+              } else if (dayHasTokens) {
+                missingRequestsOnActiveDay = true;
+              }
             }
           }
         }
-        return hours;
+        return { hours, requests, hasRequests: !sawDayWithHours || !missingRequestsOnActiveDay };
       }
       buildPeriodBuckets(period, anchor, customStart, customEnd, query) {
         const buckets = [];
@@ -1378,8 +1407,13 @@ module.exports = function createUsageDashboard(...args) {
       const content = $("hourly-content");
       if (content) content.hidden = !state.hourlyExpanded;
       let hours = null;
+      let hourRequests = null;
+      let hasHourRequests = false;
       if (state.hourlyMode === "today") {
-        hours = state.value.todayHours || dayIndex.dayMap.get(state.value.today)?.hours;
+        const todayDay = dayIndex.dayMap.get(state.value.today);
+        hours = state.value.todayHours || todayDay?.hours;
+        hourRequests = state.value.todayHourRequests || todayDay?.hourRequests;
+        hasHourRequests = Array.isArray(hourRequests) && hourRequests.length >= 24;
         text("hourly-title", w("\u4ECA\u65E5 24 \u5C0F\u65F6\u7528\u91CF\u8D8B\u52BF", "Today's 24-Hour Trend"));
       } else {
         const isSingleDay2 = state.selectedBar && state.selectedBar.from === state.selectedBar.to;
@@ -1387,6 +1421,8 @@ module.exports = function createUsageDashboard(...args) {
           const targetDate = state.selectedBar.from;
           const day = dayIndex.dayMap.get(targetDate);
           hours = day?.hours || (targetDate === state.value.today ? state.value.todayHours : null);
+          hourRequests = day?.hourRequests || (targetDate === state.value.today ? state.value.todayHourRequests : null);
+          hasHourRequests = Array.isArray(hourRequests) && hourRequests.length >= 24;
           text(
             "hourly-title",
             targetDate === state.value.today ? w("\u4ECA\u65E5 24 \u5C0F\u65F6\u7528\u91CF\u8D8B\u52BF", "Today's 24-Hour Trend") : w(`${targetDate} 24 \u5C0F\u65F6\u7528\u91CF\u8D8B\u52BF`, `${targetDate} 24-Hour Trend`)
@@ -1394,7 +1430,10 @@ module.exports = function createUsageDashboard(...args) {
         } else {
           const start = state.selectedBar ? state.selectedBar.from : state.currentBuckets[0]?.from || state.value.today;
           const end = state.selectedBar ? state.selectedBar.to : state.currentBuckets.at(-1)?.to || state.value.today;
-          hours = dayIndex.aggregateHourlyRange(start, end);
+          const stats = dayIndex.aggregateHourlyRangeStats(start, end);
+          hours = stats.hours;
+          hourRequests = stats.requests;
+          hasHourRequests = stats.hasRequests;
           text(
             "hourly-title",
             w("\u6240\u9009\u65F6\u6BB5 24 \u5C0F\u65F6\u805A\u5408\u5206\u5E03", "Period 24-Hour Distribution") + (state.currentBuckets.length ? ` (${start} \u2013 ${end})` : "")
@@ -1402,6 +1441,11 @@ module.exports = function createUsageDashboard(...args) {
         }
       }
       if (!hours || !Array.isArray(hours) || hours.length < 24) hours = Array(24).fill(0);
+      if (!hourRequests || !Array.isArray(hourRequests) || hourRequests.length < 24) {
+        hourRequests = Array(24).fill(0);
+        if (hours.some((v) => v > 0)) hasHourRequests = false;
+        else hasHourRequests = true;
+      }
       const totalHourly = hours.reduce((n, c) => n + c, 0);
       const isSingleDay = state.hourlyMode === "today" || Boolean(state.selectedBar && state.selectedBar.from === state.selectedBar.to);
       text(
@@ -1462,17 +1506,19 @@ module.exports = function createUsageDashboard(...args) {
         svg.append(svgEl("text", { x: pts[h].x.toFixed(1), y: height - 6, "text-anchor": "middle", fill: "var(--pulse-muted)", "font-size": "9" }, `${String(h).padStart(2, "0")}:00`));
       }
       for (const p of pts) {
+        const reqCount = hasHourRequests ? hourRequests[p.hour] || 0 : 0;
         const bucket = {
           from: `${String(p.hour).padStart(2, "0")}:00`,
           to: `${String(p.hour).padStart(2, "0")}:59`,
           total: p.val,
-          requests: 0,
+          requests: reqCount,
+          requestsKnown: hasHourRequests,
           models: {},
           modelVariants: {},
           users: {},
           legacyTokens: 0
         };
-        const bar = svgEl("rect", { x: (p.x - wPlot / 46).toFixed(1), y: padT, width: (wPlot / 23).toFixed(1), height: hPlot, fill: "transparent", class: "hourly-hover", "data-h": p.hour, "data-v": p.val });
+        const bar = svgEl("rect", { x: (p.x - wPlot / 46).toFixed(1), y: padT, width: (wPlot / 23).toFixed(1), height: hPlot, fill: "transparent", class: "hourly-hover", "data-h": p.hour, "data-v": p.val, "data-req": reqCount });
         bar.style.cursor = "pointer";
         const circle = circles[p.hour];
         bar.addEventListener("pointerenter", () => {
@@ -3741,11 +3787,14 @@ module.exports = function createUsageDashboard(...args) {
         tipTarget = target;
         tipItem = activeItem;
         highlightItem(activeItem);
-        tip.replaceChildren(
+        const tipNodes = [
           createDomNode("div", "tip-title", bucket.from === bucket.to ? bucket.from : `${bucket.from} \u2013 ${bucket.to}`),
-          createDomNode("strong", "", `${full(bucket.total)} Token`),
-          createDomNode("div", "muted", w(`${bucket.requests} \u6B21\u8BF7\u6C42`, `${bucket.requests} requests`))
-        );
+          createDomNode("strong", "", `${full(bucket.total)} Token`)
+        ];
+        if (bucket.requestsKnown !== false) {
+          tipNodes.push(createDomNode("div", "muted", w(`${bucket.requests} \u6B21\u8BF7\u6C42`, `${bucket.requests} requests`)));
+        }
+        tip.replaceChildren(...tipNodes);
         if (state.dimension === "project") {
           const projName = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p.name]));
           for (const [pKey, r] of Object.entries(bucket.projects || {}).sort((a, b) => b[1].total - a[1].total)) {

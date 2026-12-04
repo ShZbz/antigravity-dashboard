@@ -110,6 +110,7 @@ export interface UsageDayBucket {
   models: Record<string, UsageBucketCounts>;
   users: Record<string, UsageUserBucket>;
   hours: number[];
+  hourRequests?: number[];
   legacyTokens: number;
 }
 
@@ -136,6 +137,7 @@ export interface UsageSummarySnapshot {
   timeZone: string;
   today: string;
   todayHours: number[];
+  todayHourRequests?: number[];
   days: UsageDayBucket[];
   models: string[];
   users: string[];

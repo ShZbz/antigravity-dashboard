@@ -76,6 +76,53 @@ export interface TokenSummary {
 }
 
 /**
+ * Canonical overhead category key decoded from Antigravity context breakdown metadata.
+ */
+export type ContextBreakdownSectionKey =
+  | 'system_prompt'
+  | 'tools'
+  | 'rules'
+  | 'mcp_tools'
+  | 'skills'
+  | 'subagents'
+  | 'plugins'
+  | 'other';
+
+/**
+ * Aggregated numeric token count for one fixed overhead section (no prompt or tool text).
+ */
+export interface ContextBreakdownSection {
+  key: ContextBreakdownSectionKey;
+  tokens: number;
+  itemCount?: number;
+}
+
+/**
+ * Aggregated numeric token counts for conversation items currently inside the context window.
+ */
+export interface ContextConversationBreakdown {
+  userTokens: number;
+  assistantTokens: number;
+  toolTokens: number;
+  systemTokens: number;
+  checkpointTokens: number;
+  errorTokens: number;
+  messageCount: number;
+  checkpointCount: number;
+}
+
+/**
+ * Numeric breakdown of context window occupancy between fixed overhead and active conversation.
+ */
+export interface ContextBreakdown {
+  instructionsAndToolsTokens: number;
+  conversationTokens: number;
+  totalTokens: number;
+  overheadSections?: ContextBreakdownSection[];
+  conversation?: ContextConversationBreakdown | null;
+}
+
+/**
  * Host-reported context window occupancy and provider reference metadata.
  */
 export interface ContextMetrics {
@@ -97,6 +144,7 @@ export interface ContextMetrics {
   sampledAt: string | null;
   source: string;
   estimated: boolean;
+  breakdown?: ContextBreakdown | null;
 }
 
 /**

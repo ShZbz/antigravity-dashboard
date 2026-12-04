@@ -25,6 +25,7 @@ __export(native_bridge_exports, {
   queryUsageLedgerSummary: () => queryUsageLedgerSummary,
   readLedgerProjectSummaries: () => readLedgerProjectSummaries,
   readLedgerSharedProjectSummaries: () => readLedgerSharedProjectSummaries,
+  readSqliteContextBreakdown: () => readSqliteContextBreakdown,
   readSqliteConversationMeta: () => readSqliteConversationMeta,
   readSqliteConversationSummaries: () => readSqliteConversationSummaries,
   readSqliteTrajectory: () => readSqliteTrajectory,
@@ -185,6 +186,20 @@ function readSqliteConversationSummaries(dbPath) {
     if (typeof json !== "string" || !json) return null;
     const parsed = JSON.parse(json);
     return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function readSqliteContextBreakdown(dbPath) {
+  if (!dbPath) return null;
+  const addon = getAddon();
+  const fn = addon?.readSqliteContextBreakdownJson;
+  if (typeof fn !== "function") return null;
+  try {
+    const json = fn(dbPath);
+    if (typeof json !== "string" || !json) return null;
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -1611,7 +1626,7 @@ function createPulseMcpBackend(options = {}) {
 
 // src/mcp/server.ts
 var HERE = dirname3(fileURLToPath2(import.meta.url));
-var FALLBACK_VERSION = "0.12.8";
+var FALLBACK_VERSION = "0.12.9";
 function resolvePluginVersion(here) {
   try {
     const raw = readFileSync(join3(here, "..", "plugin.json"), "utf8").replace(/^\uFEFF/, "");

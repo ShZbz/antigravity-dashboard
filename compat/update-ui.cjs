@@ -316,7 +316,155 @@ module.exports = function createUpdateMenu(...args) {
     }
 
     // src/ui/update-banner/update.css
-    var update_default = ".card-language { position: relative; }\n\n.update-menu-button {\n  border: 0; background: transparent; color: var(--pulse-muted);\n  width: 22px; height: 24px; padding: 0; flex: none;\n  line-height: 20px; font-size: 18px; border-radius: 5px; cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.update-menu-button:hover,\n.update-menu-button[aria-expanded='true'] { color: var(--pulse-foreground); background: var(--pulse-hover); }\n\n.update-menu {\n  position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20;\n  padding: 4px; min-width: 140px; border: 1px solid var(--pulse-border); border-radius: 8px;\n  background: var(--pulse-menu); box-shadow: 0 6px 22px var(--pulse-shadow);\n  opacity: 1; transform: none; transform-origin: bottom right;\n  transition: opacity 130ms ease, transform 150ms cubic-bezier(.22, 1, .36, 1);\n}\n.update-menu[hidden] { display: none; }\n@starting-style { .update-menu:not([hidden]) { opacity: .08; transform: translateY(4px) scale(.97); } }\n.update-menu button {\n  display: flex; align-items: center; justify-content: space-between;\n  width: 100%; gap: 14px; padding: 8px 10px; border: 0; border-radius: 5px;\n  background: transparent; color: var(--pulse-foreground); font: inherit; font-size: 11px;\n  cursor: pointer; transition: background-color 120ms ease, color 120ms ease;\n}\n.update-menu button:hover { background: var(--pulse-hover); }\n.update-menu svg {\n  width: 13px; height: 13px; fill: none; stroke: currentColor;\n  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;\n}\n\n.update-dialog {\n  width: min(400px, calc(100vw - 32px)); box-sizing: border-box; padding: 20px;\n  border: 1px solid var(--pulse-border); border-radius: 15px;\n  background: var(--pulse-background); color: var(--pulse-foreground);\n  box-shadow: 0 20px 80px var(--pulse-shadow);\n  font: 12px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;\n  opacity: 1; transform: none;\n  transition: opacity 160ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1);\n}\n.update-dialog::backdrop { background: #0007; backdrop-filter: blur(3px); transition: opacity 160ms ease; }\n@starting-style {\n  .update-dialog[open] { opacity: .08; transform: translateY(6px) scale(.98); }\n  .update-dialog[open]::backdrop { opacity: 0; }\n}\n\n.update-dialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }\n.update-dialog header strong { font-size: 14px; }\n.update-dialog header button {\n  display: grid; place-items: center; flex: 0 0 26px;\n  width: 26px; height: 26px; min-width: 26px; min-height: 26px;\n  padding: 0; margin: 0; border: 0; border-radius: 6px;\n  background: transparent; color: var(--pulse-muted);\n  font-size: 20px; line-height: 1; appearance: none; cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.update-dialog header button:hover { background: var(--pulse-hover); color: var(--pulse-foreground); }\n.update-dialog header button svg {\n  display: block; width: 14px; height: 14px; fill: none; stroke: currentColor;\n  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;\n}\n\n.update-status { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; }\n.update-status > span {\n  display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px;\n  background: var(--pulse-hover); color: var(--pulse-accent); font-size: 22px;\n  transition: background-color 160ms ease, color 160ms ease;\n}\n.update-status strong { font-size: 16px; font-weight: 550; }\n\n.update-dialog dl > div { display: flex; justify-content: space-between; gap: 14px; margin: 8px 0; }\n.update-dialog dt { color: var(--pulse-muted); font-size: 11px; }\n.update-dialog dd { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }\n\n.update-dialog section { padding-top: 15px; margin-top: 18px; border-top: 1px solid var(--pulse-separator); }\n.update-dialog section[hidden] { display: none; }\n.update-dialog h2 { font-size: 11px; color: var(--pulse-muted); font-weight: 500; margin: 0 0 7px; }\n.update-dialog section p { max-height: 180px; overflow: auto; white-space: pre-line; margin: 0; font-size: 11px; line-height: 1.7; }\n\n.update-dialog footer {\n  display: flex; align-items: center; justify-content: flex-end; gap: 12px;\n  padding-top: 18px; margin-top: 18px; border-top: 1px solid var(--pulse-separator);\n}\n.update-dialog footer span { margin-right: auto; color: var(--pulse-muted); font-size: 10px; }\n.update-dialog footer button {\n  padding: 6px 13px; border-radius: 7px; font: inherit; font-weight: 550; cursor: pointer;\n  border: 1px solid color-mix(in srgb, var(--pulse-accent) 60%, var(--pulse-border));\n  background: color-mix(in srgb, var(--pulse-accent) 18%, var(--pulse-background));\n  color: var(--pulse-foreground);\n  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(.22, 1, .36, 1);\n}\n.update-dialog footer button[hidden] { display: none; }\n.update-dialog button:active { transform: scale(.97); }\n.update-dialog button:focus-visible,\n.update-menu button:focus-visible,\n.update-menu-button:focus-visible { outline: 2px solid var(--pulse-accent); outline-offset: 2px; }\n\n.update-progress { margin: -5px 0 22px; min-height: 32px; }\n.update-progress-caption {\n  display: flex; align-items: center; justify-content: space-between;\n  gap: 12px; margin-bottom: 9px; font-size: 10px; line-height: 16px; color: var(--pulse-muted);\n}\n#update-progress-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n#update-progress-value { flex: none; font-variant-numeric: tabular-nums; }\n.update-progress-track { position: relative; height: 5px; overflow: hidden; isolation: isolate; border-radius: 999px; background: var(--pulse-track); }\n#update-progress-fill {\n  position: absolute; inset: 0; border-radius: inherit; background: var(--pulse-accent);\n  transform-origin: left; transform: scaleX(0); will-change: transform;\n  transition: transform 260ms cubic-bezier(.23, 1, .32, 1), opacity 180ms ease;\n}\n.update-progress-sheen {\n  position: absolute; inset: 0; pointer-events: none; opacity: 0; transform: translateX(-100%);\n  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--pulse-foreground) 40%, transparent), transparent);\n}\n.update-dialog[data-progress='unknown'] #update-progress-fill { animation: update-flow 1400ms linear infinite; transition: opacity 180ms ease; }\n.update-dialog[data-progress='known'][aria-busy='true'] .update-progress-sheen { opacity: .32; animation: update-sheen 1600ms linear infinite; }\n.update-dialog[data-progress='error'] #update-progress-fill { background: var(--pulse-warning); opacity: .65; }\n.update-dialog:not([open]) #update-progress-fill,\n.update-dialog:not([open]) .update-progress-sheen { animation-play-state: paused; }\n\n.update-dialog[aria-busy='true'] #update-icon { animation: none; }\n#update-icon svg {\n  display: block; width: 21px; height: 21px; fill: none; stroke: currentColor;\n  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;\n}\n#update-icon[data-busy='true'] svg { animation: update-spin 900ms linear infinite; }\n#update-icon[data-complete='true'] svg { animation: update-settle 220ms cubic-bezier(.23, 1, .32, 1) both; }\n\n@keyframes update-spin { to { transform: rotate(360deg); } }\n@keyframes update-flow { from { transform: translateX(-38%) scaleX(.38); } to { transform: translateX(100%) scaleX(.38); } }\n@keyframes update-sheen { to { transform: translateX(100%); } }\n@keyframes update-settle { from { transform: scale(.92); opacity: .45; } to { transform: scale(1); opacity: 1; } }\n@keyframes update-breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }\n\n@media (prefers-reduced-motion: reduce) {\n  .update-dialog[data-progress='unknown'] #update-progress-fill { animation: update-breathe 1200ms linear infinite; transform: scaleX(.4); }\n  .update-progress-sheen { animation: none !important; }\n  #update-icon[data-busy='true'] svg { animation: update-breathe 1200ms linear infinite; }\n  #update-icon[data-complete='true'] svg { animation: none; }\n  .update-menu, .update-dialog, .update-dialog::backdrop, .update-menu-button, .update-menu button,\n  .update-dialog header button, .update-status > span, .update-dialog footer button,\n  #update-progress-fill { transition: none !important; }\n  .update-dialog button:active { transform: none; }\n}\n";
+    var update_default = `.card-language { position: relative; }
+
+  .update-menu-button {
+    border: 0; background: transparent; color: var(--pulse-muted);
+    width: 22px; height: 24px; padding: 0; flex: none;
+    line-height: 20px; font-size: 18px; border-radius: 5px; cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .update-menu-button:hover,
+  .update-menu-button[aria-expanded='true'] { color: var(--pulse-foreground); background: var(--pulse-hover); }
+
+  .update-menu {
+    position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20;
+    padding: 4px; min-width: 140px; border: 1px solid var(--pulse-border); border-radius: 8px;
+    background: var(--pulse-menu); box-shadow: 0 6px 22px var(--pulse-shadow);
+    opacity: 1; transform: none; transform-origin: bottom right;
+    transition: opacity 130ms ease, transform 150ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .update-menu[hidden] { display: none; }
+  @starting-style { .update-menu:not([hidden]) { opacity: .08; transform: translateY(4px) scale(.97); } }
+  .update-menu button {
+    display: flex; align-items: center; justify-content: space-between;
+    width: 100%; gap: 14px; padding: 8px 10px; border: 0; border-radius: 5px;
+    background: transparent; color: var(--pulse-foreground); font: inherit; font-size: 11px;
+    cursor: pointer; transition: background-color 120ms ease, color 120ms ease;
+  }
+  .update-menu button:hover { background: var(--pulse-hover); }
+  .update-menu svg {
+    width: 13px; height: 13px; fill: none; stroke: currentColor;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  .update-dialog {
+    width: min(400px, calc(100vw - 32px)); box-sizing: border-box; padding: 20px;
+    border: 1px solid var(--pulse-border); border-radius: 15px;
+    background: var(--pulse-background); color: var(--pulse-foreground);
+    box-shadow: 0 20px 80px var(--pulse-shadow);
+    font-family: var(--pulse-font, var(--font-sans, var(--vscode-font-family, "Inter", "Google Sans", "Segoe UI Variable Text", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif)));
+    font-size: 12px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    opacity: 1; transform: none;
+    transition: opacity 160ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .update-dialog::backdrop { background: #0007; backdrop-filter: blur(3px); transition: opacity 160ms ease; }
+  @starting-style {
+    .update-dialog[open] { opacity: .08; transform: translateY(6px) scale(.98); }
+    .update-dialog[open]::backdrop { opacity: 0; }
+  }
+
+  .update-dialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+  .update-dialog header strong { font-size: 14px; }
+  .update-dialog header button {
+    display: grid; place-items: center; flex: 0 0 26px;
+    width: 26px; height: 26px; min-width: 26px; min-height: 26px;
+    padding: 0; margin: 0; border: 0; border-radius: 6px;
+    background: transparent; color: var(--pulse-muted);
+    font-size: 20px; line-height: 1; appearance: none; cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .update-dialog header button:hover { background: var(--pulse-hover); color: var(--pulse-foreground); }
+  .update-dialog header button svg {
+    display: block; width: 14px; height: 14px; fill: none; stroke: currentColor;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  .update-status { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; }
+  .update-status > span {
+    display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px;
+    background: var(--pulse-hover); color: var(--pulse-accent); font-size: 22px;
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+  .update-status strong { font-size: 16px; font-weight: 550; }
+
+  .update-dialog dl > div { display: flex; justify-content: space-between; gap: 14px; margin: 8px 0; }
+  .update-dialog dt { color: var(--pulse-muted); font-size: 11px; }
+  .update-dialog dd { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  .update-dialog section { padding-top: 15px; margin-top: 18px; border-top: 1px solid var(--pulse-separator); }
+  .update-dialog section[hidden] { display: none; }
+  .update-dialog h2 { font-size: 11px; color: var(--pulse-muted); font-weight: 500; margin: 0 0 7px; }
+  .update-dialog section p { max-height: 180px; overflow: auto; white-space: pre-line; margin: 0; font-size: 11px; line-height: 1.7; }
+
+  .update-dialog footer {
+    display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+    padding-top: 18px; margin-top: 18px; border-top: 1px solid var(--pulse-separator);
+  }
+  .update-dialog footer span { margin-right: auto; color: var(--pulse-muted); font-size: 10px; }
+  .update-dialog footer button {
+    padding: 6px 13px; border-radius: 7px; font: inherit; font-weight: 550; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--pulse-accent) 60%, var(--pulse-border));
+    background: color-mix(in srgb, var(--pulse-accent) 18%, var(--pulse-background));
+    color: var(--pulse-foreground);
+    transition: background-color 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .update-dialog footer button[hidden] { display: none; }
+  .update-dialog button:active { transform: scale(.97); }
+  .update-dialog button:focus-visible,
+  .update-menu button:focus-visible,
+  .update-menu-button:focus-visible { outline: 2px solid var(--pulse-accent); outline-offset: 2px; }
+
+  .update-progress { margin: -5px 0 22px; min-height: 32px; }
+  .update-progress-caption {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 9px; font-size: 10px; line-height: 16px; color: var(--pulse-muted);
+  }
+  #update-progress-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #update-progress-value { flex: none; font-variant-numeric: tabular-nums; }
+  .update-progress-track { position: relative; height: 5px; overflow: hidden; isolation: isolate; border-radius: 999px; background: var(--pulse-track); }
+  #update-progress-fill {
+    position: absolute; inset: 0; border-radius: inherit; background: var(--pulse-accent);
+    transform-origin: left; transform: scaleX(0); will-change: transform;
+    transition: transform 260ms cubic-bezier(.23, 1, .32, 1), opacity 180ms ease;
+  }
+  .update-progress-sheen {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0; transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--pulse-foreground) 40%, transparent), transparent);
+  }
+  .update-dialog[data-progress='unknown'] #update-progress-fill { animation: update-flow 1400ms linear infinite; transition: opacity 180ms ease; }
+  .update-dialog[data-progress='known'][aria-busy='true'] .update-progress-sheen { opacity: .32; animation: update-sheen 1600ms linear infinite; }
+  .update-dialog[data-progress='error'] #update-progress-fill { background: var(--pulse-warning); opacity: .65; }
+  .update-dialog:not([open]) #update-progress-fill,
+  .update-dialog:not([open]) .update-progress-sheen { animation-play-state: paused; }
+
+  .update-dialog[aria-busy='true'] #update-icon { animation: none; }
+  #update-icon svg {
+    display: block; width: 21px; height: 21px; fill: none; stroke: currentColor;
+    stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+  }
+  #update-icon[data-busy='true'] svg { animation: update-spin 900ms linear infinite; }
+  #update-icon[data-complete='true'] svg { animation: update-settle 220ms cubic-bezier(.23, 1, .32, 1) both; }
+
+  @keyframes update-spin { to { transform: rotate(360deg); } }
+  @keyframes update-flow { from { transform: translateX(-38%) scaleX(.38); } to { transform: translateX(100%) scaleX(.38); } }
+  @keyframes update-sheen { to { transform: translateX(100%); } }
+  @keyframes update-settle { from { transform: scale(.92); opacity: .45; } to { transform: scale(1); opacity: 1; } }
+  @keyframes update-breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .update-dialog[data-progress='unknown'] #update-progress-fill { animation: update-breathe 1200ms linear infinite; transform: scaleX(.4); }
+    .update-progress-sheen { animation: none !important; }
+    #update-icon[data-busy='true'] svg { animation: update-breathe 1200ms linear infinite; }
+    #update-icon[data-complete='true'] svg { animation: none; }
+    .update-menu, .update-dialog, .update-dialog::backdrop, .update-menu-button, .update-menu button,
+    .update-dialog header button, .update-status > span, .update-dialog footer button,
+    #update-progress-fill { transition: none !important; }
+    .update-dialog button:active { transform: none; }
+  }
+  `;
 
     // src/ui/update-banner/index.ts
     var ACTIONABLE_STATES = /* @__PURE__ */ new Set(["available", "installed", "error"]);

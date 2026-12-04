@@ -140,6 +140,7 @@ const store = new MetricsStore(undefined, {
   resolveLocalIdentity: createLocalIdentityResolver(proLedger, paths.profile, paths.isIsolatedVertex),
 });
 let timelineEnabled = initialTimeline;
+let proIntegration: RuntimeUi | null = null;
 let vertexController: LazyVertexController<MetricsStore, DesktopUsage, RuntimeUi> | null = null;
 const syncTimelinePreference = (enabled: boolean): void => {
   const next = enabled === true;
@@ -153,6 +154,8 @@ const livePreferences: Required<RuntimePreferencesBridge> = {
   set: async (input: PreferencesUpdateInput) => {
     const saved = await preferences.set(input);
     syncTimelinePreference(saved.modelTimelineEnabled === true);
+    void proIntegration?.pushPreferences(saved);
+    void vertexController?.getIntegration()?.pushPreferences(saved);
     return saved;
   },
 };
@@ -310,6 +313,7 @@ const integration = new RuntimeUi({
   getProjectDetail: proUsageBridge.getProjectDetail,
   clearTimeline: (input) => store.clearTimeline(input?.conversationId || null),
 });
+proIntegration = integration;
 
 const vertexRoot = join(homedir(), '.antigravity-vertex');
 const vertexHome = join(vertexRoot, 'home');
@@ -453,7 +457,8 @@ const prefError = (error: unknown): string => {
   const msg = errorMessage(error);
   return msg === 'Invalid timeline preference' ||
     msg === 'Invalid font scale preference' ||
-    msg === 'Invalid debug launch preference'
+    msg === 'Invalid debug launch preference' ||
+    msg === 'Invalid inline card preference'
     ? msg
     : 'Language preference could not be saved';
 };

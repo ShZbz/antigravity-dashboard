@@ -10,9 +10,14 @@ import type {
 } from '../contracts/preferences.ts';
 import {
   FONT_SCALE_KEYS,
+  INLINE_CARD_KEYS,
   PREFERENCE_KEYS,
   resolveFontScale,
+  resolveHeaderQuotaVisible,
+  resolveInlineCardVisibility,
   validateFontScaleInput,
+  validateHeaderQuotaInput,
+  validateInlineCardInput,
 } from '../contracts/preferences.ts';
 import { atomicWriteJson, readJsonSafe } from '../shared/atomic-fs.ts';
 import { platformPaths } from './paths.ts';
@@ -91,6 +96,8 @@ export class PreferencesStore {
         usageFontScale: resolveFontScale(value.usageFontScale),
         sidebarFontScale: resolveFontScale(value.sidebarFontScale),
         inlineFontScale: resolveFontScale(value.inlineFontScale),
+        ...resolveInlineCardVisibility(value),
+        inlineShowHeaderQuota: resolveHeaderQuotaVisible(value.inlineShowHeaderQuota, true),
         revision:
           typeof value.revision === 'number' &&
           Number.isSafeInteger(value.revision) &&
@@ -118,6 +125,10 @@ export class PreferencesStore {
           usageFontScale: 1,
           sidebarFontScale: 1,
           inlineFontScale: 1,
+          inlineShowSpeed: true,
+          inlineShowCache: true,
+          inlineShowContext: true,
+          inlineShowHeaderQuota: true,
           revision: 0,
         };
       }
@@ -159,6 +170,8 @@ export class PreferencesStore {
       throw new Error('Invalid debug launch preference');
     }
     validateFontScaleInput(input as Record<string, unknown>);
+    validateInlineCardInput(input as Record<string, unknown>);
+    validateHeaderQuotaInput(input as Record<string, unknown>);
 
     const operation = this.queue.then(async (): Promise<PreferencesState> => {
       const existing = await readJsonSafe<Record<string, unknown>>(this.file);
@@ -183,6 +196,8 @@ export class PreferencesStore {
         usageFontScale: resolveFontScale(validRecord?.usageFontScale),
         sidebarFontScale: resolveFontScale(validRecord?.sidebarFontScale),
         inlineFontScale: resolveFontScale(validRecord?.inlineFontScale),
+        ...resolveInlineCardVisibility(validRecord),
+        inlineShowHeaderQuota: resolveHeaderQuotaVisible(validRecord?.inlineShowHeaderQuota, true),
       };
 
       const language: LanguageCode | null = hasLanguage
@@ -204,6 +219,15 @@ export class PreferencesStore {
           Object.hasOwn(input, key) ? resolveFontScale(input[key]) : previous[key],
         ]),
       ) as Record<(typeof FONT_SCALE_KEYS)[number], number>;
+      const inlineCards = Object.fromEntries(
+        INLINE_CARD_KEYS.map((key) => [
+          key,
+          Object.hasOwn(input, key) ? (input[key] as boolean) : previous[key],
+        ]),
+      ) as Record<(typeof INLINE_CARD_KEYS)[number], boolean>;
+      const inlineShowHeaderQuota = Object.hasOwn(input, 'inlineShowHeaderQuota')
+        ? (input.inlineShowHeaderQuota as boolean)
+        : previous.inlineShowHeaderQuota;
       const revision = Math.max(Date.now(), prior + 1);
 
       const diskRecord: PreferencesDiskRecord = {
@@ -214,6 +238,8 @@ export class PreferencesStore {
         modelTimelineEnabled,
         debugLaunchEnabled,
         ...scales,
+        ...inlineCards,
+        inlineShowHeaderQuota,
         revision,
       };
       this.cache = null;
@@ -226,6 +252,8 @@ export class PreferencesStore {
         modelTimelineEnabled,
         debugLaunchEnabled,
         ...scales,
+        ...inlineCards,
+        inlineShowHeaderQuota,
         revision,
       };
       try {

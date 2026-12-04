@@ -8,10 +8,12 @@ import {bindWindowFactory,invokeCjsFactory} from '../compat/runtime-ui.mjs';
 import {trajectoryMetrics} from '../sidecars/panel/metrics.mjs';
 import {isDirectEntry,launchTestBrowser} from './ui-runner.mjs';
 const repo=join(dirname(fileURLToPath(import.meta.url)),'..');
-const sources=await Promise.all(['i18n.cjs','theme.cjs','inline-widget.cjs'].map(f=>readFile(join(repo,'compat',f),'utf8')));
-const install=bindWindowFactory('__agPulseI18nFactory',sources[0],'i18n')+bindWindowFactory('__agPulseThemeFactory',sources[1],'theme')+invokeCjsFactory(sources[2],'inline-widget');
+const sources=await Promise.all(['i18n.cjs','theme.cjs','usage-ui.cjs','inline-widget.cjs'].map(f=>readFile(join(repo,'compat',f),'utf8')));
+const install=bindWindowFactory('__agPulseI18nFactory',sources[0],'i18n')+bindWindowFactory('__agPulseThemeFactory',sources[1],'theme')+bindWindowFactory('__agPulseUsageFactory',sources[2],'usage-ui')+invokeCjsFactory(sources[3],'inline-widget');
 const id='11111111-1111-1111-1111-111111111111';
-const metrics={connection:'live',groups:[],speed:trajectoryMetrics({trajectory:{cascadeId:id,generatorMetadata:[{chatModel:{modelDisplayName:'Claude Sonnet',chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:112000,maxContextTokens:256000}},usage:{inputTokens:162000,responseOutputTokens:1381,outputTokens:1381,cacheReadTokens:838000,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},streamingDuration:'2s'}}]}})};
+const todayIso=new Date().toISOString().slice(0,10);
+const usageSample={accountKey:'default',viewScope:'default',timeZone:'UTC',today:todayIso,todayHours:Array(24).fill(0),days:[{date:todayIso,models:{'Claude Sonnet':{uncached:162000,cacheRead:838000,cacheWrite:0,output:1381,total:1001381,requests:1}},users:{default:{name:'Local User',userKey:'default',isLegacy:false,uncached:162000,cacheRead:838000,cacheWrite:0,output:1381,total:1001381,requests:1}},hours:Array(24).fill(0),legacyTokens:0}],models:['Claude Sonnet'],users:['default'],userMeta:{default:{name:'Local User',email:'local@example.com',isLegacy:false}},usersSummary:{default:{name:'Local User',userKey:'default',isLegacy:false,uncached:162000,cacheRead:838000,cacheWrite:0,output:1381,total:1001381,requests:1}},legacyTokens:0,todayTokens:1001381,weekTokens:1001381,monthTokens:1001381,totalTokens:1001381,unknownTokens:0,unknownRequests:0,partialRequests:0,unreadableFiles:0,manualEntries:[],requests:1,firstDate:todayIso};
+const metrics={connection:'live',serverTime:new Date().toISOString(),groups:[{id:'gemini',name:'Gemini',windows:{'5h':{available:true,remaining:.82,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:.74,resetAt:new Date(Date.now()+86400000).toISOString()}}},{id:'claude',name:'Claude / GPT',windows:{'5h':{available:true,remaining:.55,resetAt:new Date(Date.now()+7200000).toISOString()},weekly:{available:true,remaining:.91,resetAt:new Date(Date.now()+172800000).toISOString()}}}],usage:usageSample,speed:trajectoryMetrics({trajectory:{cascadeId:id,generatorMetadata:[{chatModel:{modelDisplayName:'Claude Sonnet',chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:112000,maxContextTokens:256000}},usage:{inputTokens:162000,responseOutputTokens:1381,outputTokens:1381,cacheReadTokens:838000,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},streamingDuration:'2s'}}]}})};
 const editor='<div class="editor" contenteditable="true" role="textbox"></div>';
 const model='<div class="model-branch" style="flex:0 0 auto;min-width:123px"><button data-testid="model-selector-trigger">Claude Sonnet</button></div>';
 const controls='<div class="controls"><button class="protected">＋</button><button class="protected">⛶</button><button class="protected">×</button></div>';
@@ -24,6 +26,8 @@ const fixtures={
   // Real Subagent view has no model selector. Its auxiliary pane's git-filter
   // combobox must never become the model fallback or the strip's mount anchor.
   'subagent-auxiliary-combobox':`<div style="display:flex;height:600px"><main style="flex:1;display:flex;flex-direction:column;justify-content:flex-end">${editor}</main><aside style="display:flex;flex-direction:column;width:447px"><div class="actions">${controls}</div><div style="flex:1"><button role="combobox" aria-haspopup="listbox">Uncommitted</button></div></aside></div>`,
+  'header-quota-toolbar':`<div style="position:fixed;top:30px;left:0;right:0;height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 8px"><div style="flex:1">Breadcrumb</div><div data-testid="pane-titlebar-toolbar" style="display:flex;justify-content:flex-end;align-items:center;height:28px;padding-right:40px"><div style="display:flex;gap:4px;-webkit-app-region:no-drag"><button class="protected" data-testid="titlebar-more-actions">⋮</button><button class="protected" data-testid="toggle-overview-panel">◫</button></div></div></div><div style="position:fixed;top:30px;right:0;height:40px;display:flex;align-items:center"><div style="display:flex;align-items:center;gap:4px;padding-right:8px;-webkit-app-region:no-drag"><button class="protected" data-testid="toggle-aux-sidebar">◨</button></div></div><div data-testid="aux-pane-split" style="position:fixed;top:70px;right:0;width:360px;height:600px;pointer-events:none"><div id="slot-other" data-testid="sidecar-iframe-slot" data-sidecar-id="swarm/swarm_board" style="display:none;width:360px;height:600px"><iframe data-testid="sidecar-iframe" title="Swarm" style="width:360px;height:600px;border:0"></iframe></div><div id="slot-own" data-testid="sidecar-iframe-slot" data-sidecar-id="antigravity-pulse/panel" style="display:none;width:360px;height:600px"><iframe data-testid="sidecar-iframe" title="Antigrative Dashboard" style="width:360px;height:600px;border:0"></iframe></div></div><section class="composer" style="margin-top:120px">${editor}<div class="actions">${model}${controls}</div></section>`,
+  'header-quota-aux-fallback':`<div style="position:fixed;top:30px;right:0;height:40px;display:flex;align-items:center"><div style="display:flex;align-items:center;gap:4px;padding-right:8px;-webkit-app-region:no-drag"><button class="protected" data-testid="toggle-aux-sidebar">◨</button></div></div><main style="padding:120px 24px">Home without composer</main>`,
 };
 const css=`body{margin:0;background:#15171c;color:#eee;font:14px sans-serif;padding:24px}.composer{margin:40px auto;max-width:880px;padding:12px;border:1px solid #444;border-radius:12px}.editor{height:64px;outline:none}.actions{display:flex;align-items:center;gap:8px;position:relative;height:32px}.model-branch{display:flex}.controls{display:flex;flex:none;margin-left:auto;gap:6px}.protected{width:28px;flex:none}.reserved{flex:1}.nonflex{display:block}.agent-shell{height:500px}.agent-shell main{padding-top:360px}button{height:28px;white-space:nowrap;background:#252932;border:0;color:inherit;border-radius:4px}`;
 export async function runCheck() {
@@ -128,6 +132,30 @@ try{
       await page.evaluate(()=>document.querySelector('.controls').removeAttribute('style'));
       await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='ready');
       assert.equal(await page.locator('.model-branch').getAttribute('style'),original,'Never mutate host model branch styles');
+      // Independent bottom-bar card toggles: hiding Context leaves Speed + Cache,
+      // hiding all 3 collapses the host to zero layout space while keeping Usage modal usable.
+      await strip.locator('[data-card=context]').click();
+      await strip.locator('#context-card').waitFor({state:'visible'});
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:false,revision:3}));
+      assert.equal(await strip.locator('[data-card=context]').isVisible(),false,'Disabling context hides context chip immediately');
+      assert.equal(await strip.locator('#context-card').isVisible(),false,'Disabling active card closes its popover');
+      assert.equal(await strip.locator('[data-card=speed]').isVisible(),true);
+      assert.equal(await strip.locator('[data-card=cache]').isVisible(),true);
+      assert.equal(await strip.locator('.chip:visible').count(),2);
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:false,inlineShowCache:false,inlineShowContext:false,revision:4}));
+      assert.equal(await strip.getAttribute('data-layout'),'hidden','Disabling all 3 cards hides bottom bar cleanly');
+      const hiddenBox=await strip.evaluate(e=>{const r=e.getBoundingClientRect();return {w:r.width,h:r.height,inert:e.inert,cls:e.classList.contains('cards-all-hidden')};});
+      assert.equal(hiddenBox.cls,true);
+      assert.equal(hiddenBox.w,0,'Collapsed bottom bar occupies zero width');
+      assert.equal(hiddenBox.inert,false,'Collapsed bottom bar remains non-inert for usage modal');
+      await clickable(page);
+      assert.equal(await page.evaluate(()=>window.__agPulseOpenUsage()),true,'Usage modal opens even when all bottom-bar cards are off');
+      await strip.locator('#usage-dashboard:popover-open').waitFor({state:'visible'});
+      await strip.locator('#usage-dashboard #close').click();
+      await strip.locator('#usage-dashboard').waitFor({state:'hidden'});
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,revision:5}));
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='ready');
+      assert.equal(await strip.locator('.chip:visible').count(),3,'Re-enabling cards restores all 3 chips');
       // Reparent into a header, then recover in a valid composer without duplicates.
       await page.evaluate(()=>{const section=document.querySelector('.composer');section.className='agent-shell';section.querySelector('.editor').style.marginTop='360px';});
       await strip.waitFor({state:'detached'});
@@ -136,6 +164,63 @@ try{
       if(process.env.AG_PULSE_LAYOUT_SCREENSHOTS){const dir=join(repo,'.data','issue5');await mkdir(dir,{recursive:true});await page.screenshot({path:join(dir,`composer-${lang}.png`)});}
       await page.evaluate(()=>window.__agPulseDispose());assert.equal(await strip.count(),0);assert.equal(await page.locator('.model-branch').getAttribute('style'),original);
       results.push({case:`responsive-${lang}`,widths:[1100,700,450,300],threeIconFallback:true,iconsInteractive:true,languageAccessible:true,coveredScrollControlsIgnored:true,paintedOverlayProtected:true,collisionRecovery:true,hostStylesPreserved:true});
+    }finally{await page.close();}
+  }
+  // Desktop top-right header quota: toolbar mount, brand icons, popover, selective own-sidebar auto-hide, preference toggle, and aux fallback
+  {
+    const page=await browser.newPage({viewport:{width:1200,height:800}});page.on('pageerror',e=>errors.push(e.message));
+    try{
+      await page.goto(`${base}/header-quota-toolbar?lang=zh`);
+      const hq=page.locator('#ag-pulse-header-quota');
+      await hq.waitFor({state:'attached'});
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.shadowRoot?.querySelectorAll('.quota-ring-item').length===2);
+      assert.equal(await hq.getAttribute('data-anchor'),'toolbar');
+      assert.equal(await hq.getAttribute('data-hidden'),'false');
+      assert.equal(await hq.locator('.quota-ring-icon-svg[data-family="gemini"]').count(),1,'Header quota renders Gemini icon');
+      assert.equal(await hq.locator('.quota-ring-icon-svg[data-family="claude"]').count(),1,'Header quota renders Claude icon');
+      const noDrag=await hq.evaluate(el=>getComputedStyle(el).getPropertyValue('-webkit-app-region').trim());
+      assert.equal(noDrag,'no-drag','Header quota opts out of Electron titlebar drag');
+      await clickable(page);
+      await hq.locator('#header-quota-pill').hover();
+      await hq.locator('#header-quota-popover').waitFor({state:'visible'});
+      const popText=await hq.locator('#header-quota-popover').textContent();
+      assert.ok(popText.includes('82.0%')&&popText.includes('55.0%'),`Header quota popover shows live balances: ${popText}`);
+      await page.keyboard.press('Escape');
+      await hq.locator('#header-quota-popover').waitFor({state:'hidden'});
+      // Opening a DIFFERENT plugin's sidebar must NOT hide the header quota
+      await page.evaluate(()=>{document.getElementById('slot-other').style.display='block';});
+      await page.waitForTimeout(120);
+      assert.equal(await hq.getAttribute('data-hidden'),'false','Other sidecar panels must keep header quota visible');
+      // Opening THIS plugin's sidebar MUST auto-hide the header quota
+      await page.evaluate(()=>{document.getElementById('slot-other').style.display='none';document.getElementById('slot-own').style.display='block';});
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='true');
+      assert.equal(await hq.getAttribute('data-hidden-reason'),'sidebar');
+      // Closing THIS plugin's sidebar restores header quota immediately
+      await page.evaluate(()=>{document.getElementById('slot-own').style.display='none';});
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='false');
+      // Independent preference toggle hides/shows header quota without affecting bottom bar
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:false,revision:10}));
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='true');
+      assert.equal(await hq.getAttribute('data-hidden-reason'),'preference');
+      assert.equal(await page.locator('#ag-pulse-status-bar').getAttribute('data-layout'),'ready','Hiding header quota keeps bottom bar intact');
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:true,revision:11}));
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='false');
+      await page.evaluate(()=>window.__agPulseDispose());
+      assert.equal(await hq.count(),0,'Dispose removes header quota cleanly');
+      results.push({case:'header-quota-toolbar',passed:true});
+    }finally{await page.close();}
+  }
+  {
+    const page=await browser.newPage({viewport:{width:1200,height:800}});page.on('pageerror',e=>errors.push(e.message));
+    try{
+      await page.goto(`${base}/header-quota-aux-fallback?lang=zh`);
+      const hq=page.locator('#ag-pulse-header-quota');
+      await hq.waitFor({state:'attached'});
+      await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.shadowRoot?.querySelectorAll('.quota-ring-item').length===2);
+      assert.equal(await hq.getAttribute('data-anchor'),'aux','Composer-less page falls back to toggle-aux-sidebar container');
+      assert.equal(await page.locator('#ag-pulse-status-bar').count(),0,'No composer means no bottom bar, yet header quota still mounts and polls');
+      await clickable(page);
+      results.push({case:'header-quota-aux-fallback',passed:true});
     }finally{await page.close();}
   }
   assert.deepEqual(errors,[]);console.log(JSON.stringify({cases:results,pageErrors:errors},null,2));

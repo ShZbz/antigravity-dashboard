@@ -25,13 +25,13 @@ test('guide dismissal survives a fresh backend without selecting a language; old
 });
 
 test('Chinese and English survive a new backend and a renderer with empty origin storage',async t=>{
-  const {file,store}=await fixture(t);assert.deepEqual(await store.get(),{language:null,languageGuideDismissed:false,usageGuideDismissed:false,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,revision:0});
+  const {file,store}=await fixture(t);assert.deepEqual(await store.get(),{language:null,languageGuideDismissed:false,usageGuideDismissed:false,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true,revision:0});
   const first=create(null),controller=connect(first,store);await controller.ready;await controller.toggle();
   assert.equal(first.language,'zh-CN');controller.dispose();
   const afterRestart=create(null),restored=connect(afterRestart,new PreferencesStore({file}));await restored.ready;
   assert.equal(afterRestart.language,'zh-CN');await restored.toggle();restored.dispose();
   const again=create(null);await connect(again,new PreferencesStore({file})).ready;assert.equal(again.language,'en');
-  const json=JSON.parse(await readFile(file,'utf8'));assert.deepEqual(Object.keys(json).sort(),['debugLaunchEnabled','inlineFontScale','language','languageGuideDismissed','modelTimelineEnabled','revision','schema','sidebarFontScale','usageFontScale','usageGuideDismissed']);
+  const json=JSON.parse(await readFile(file,'utf8'));assert.deepEqual(Object.keys(json).sort(),['debugLaunchEnabled','inlineFontScale','inlineShowCache','inlineShowContext','inlineShowHeaderQuota','inlineShowSpeed','language','languageGuideDismissed','modelTimelineEnabled','revision','schema','sidebarFontScale','usageFontScale','usageGuideDismissed']);
 });
 
 test('usage onboarding completion persists independently of language and language onboarding',async t=>{
@@ -151,4 +151,62 @@ test('debugLaunchEnabled defaults false, toggles cleanly, and rejects non-boolea
     await assert.rejects(store.set({debugLaunchEnabled:bad}),{message:'Invalid debug launch preference'});
   }
   assert.equal((await store.get()).debugLaunchEnabled,false);
+});
+
+test('inline card visibility flags default true, migrate legacy files, toggle independently, and reject non-booleans',async t=>{
+  const {file,store}=await fixture(t);
+  await writeFile(file,JSON.stringify({schema:1,language:'zh-CN',revision:1}));
+  const migrated=await store.get();
+  assert.equal(migrated.inlineShowSpeed,true);
+  assert.equal(migrated.inlineShowCache,true);
+  assert.equal(migrated.inlineShowContext,true);
+
+  const hideCtx=await store.set({inlineShowContext:false});
+  assert.equal(hideCtx.inlineShowSpeed,true);
+  assert.equal(hideCtx.inlineShowCache,true);
+  assert.equal(hideCtx.inlineShowContext,false);
+
+  const [afterSpeed,afterCache]=await Promise.all([
+    store.set({inlineShowSpeed:false}),
+    store.set({inlineShowCache:false}),
+  ]);
+  assert.equal(afterSpeed.inlineShowSpeed,false);
+  assert.equal(afterCache.inlineShowSpeed,false);
+  assert.equal(afterCache.inlineShowCache,false);
+  assert.equal(afterCache.inlineShowContext,false);
+
+  const afterLang=await store.set({language:'en'});
+  assert.equal(afterLang.inlineShowSpeed,false);
+  assert.equal(afterLang.inlineShowCache,false);
+  assert.equal(afterLang.inlineShowContext,false);
+
+  const reopened=await new PreferencesStore({file}).get();
+  assert.equal(reopened.inlineShowSpeed,false);
+  assert.equal(reopened.inlineShowCache,false);
+  assert.equal(reopened.inlineShowContext,false);
+
+  for(const key of ['inlineShowSpeed','inlineShowCache','inlineShowContext']){
+    for(const bad of ['false',1,0,null,{}]){
+      await assert.rejects(store.set({[key]:bad}),{message:'Invalid inline card preference'});
+    }
+  }
+  const restored=await store.set({inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true});
+  assert.equal(restored.inlineShowSpeed,true);
+  assert.equal(restored.inlineShowCache,true);
+  assert.equal(restored.inlineShowContext,true);
+});
+
+test('inlineShowHeaderQuota defaults true, migrates legacy files, toggles independently, and rejects non-booleans',async t=>{
+  const {file,store}=await fixture(t);
+  await writeFile(file,JSON.stringify({schema:1,language:'zh-CN',revision:1}));
+  assert.equal((await store.get()).inlineShowHeaderQuota,true);
+  const off=await store.set({inlineShowHeaderQuota:false});
+  assert.equal(off.inlineShowHeaderQuota,false);
+  assert.equal(off.inlineShowSpeed,true);
+  assert.equal((await new PreferencesStore({file}).get()).inlineShowHeaderQuota,false);
+  for(const bad of ['false',1,0,null,{}]){
+    await assert.rejects(store.set({inlineShowHeaderQuota:bad}),{message:'Invalid header quota preference'});
+  }
+  const on=await store.set({inlineShowHeaderQuota:true});
+  assert.equal(on.inlineShowHeaderQuota,true);
 });

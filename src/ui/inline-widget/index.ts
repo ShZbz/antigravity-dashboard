@@ -1,5 +1,11 @@
-import type { QuotaGroup, RuntimeBridgeApi } from '../../contracts/index.ts';
-import { resolveFontScale } from '../../contracts/preferences.ts';
+import type {
+  InlineCardKey,
+  InlineCardVisibility,
+  PreferencesSnapshot,
+  QuotaGroup,
+  RuntimeBridgeApi,
+} from '../../contracts/index.ts';
+import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
 import { setMarkup as sharedSetMarkup } from '../../shared/dom.ts';
 import { CardInteractionController } from './card-interactions.ts';
 import {
@@ -17,6 +23,7 @@ import {
   resolveConversationId,
 } from './composer-probe.ts';
 import { DensityMotionController } from './density-motion.ts';
+import { HeaderQuotaController } from './header-quota.ts';
 import {
   connectWidgetPreferences,
   LanguageGuideController,
@@ -74,6 +81,99 @@ export default function installAgPulseInlineWidget(): void {
     localSet('ag-pulse-inline-font-scale', String(inlineFontScale));
     node?.style.setProperty('--pulse-inline-font-scale', String(inlineFontScale));
   };
+  const parseCachedCardVisibility = (): InlineCardVisibility => {
+    const raw = localGet('ag-pulse-inline-cards');
+    if (!raw) return resolveInlineCardVisibility(null);
+    try {
+      return resolveInlineCardVisibility(JSON.parse(raw) as Partial<Record<InlineCardKey, unknown>>);
+    } catch {
+      return resolveInlineCardVisibility(null);
+    }
+  };
+  let cardVisibility: InlineCardVisibility = parseCachedCardVisibility();
+  let lastCardPrefsRevision = -1;
+  const parseCachedHeaderQuota = (): boolean => {
+    const raw = localGet('ag-pulse-header-quota');
+    return raw === 'false' ? false : true;
+  };
+  let headerQuotaVisible: boolean = parseCachedHeaderQuota();
+  let lastHeaderQuotaRevision = -1;
+  const headerQuota: HeaderQuotaController | null = surface
+    ? null
+    : new HeaderQuotaController({
+        theme,
+        language,
+        initialEnabled: headerQuotaVisible,
+        onExpiredRefresh: () => {
+          void polling.refresh(true);
+        },
+      });
+  const applyHeaderQuotaVisibility = (prefs: PreferencesSnapshot | null | undefined): void => {
+    if (!prefs || typeof prefs !== 'object' || 'error' in prefs || !('inlineShowHeaderQuota' in prefs)) return;
+    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
+    if (rev !== null && rev < lastHeaderQuotaRevision) return;
+    if (rev !== null) lastHeaderQuotaRevision = rev;
+    const next = resolveHeaderQuotaVisible(prefs.inlineShowHeaderQuota, true);
+    headerQuotaVisible = next;
+    localSet('ag-pulse-header-quota', String(next));
+    headerQuota?.setPreferenceEnabled(next);
+  };
+  const allCardsDisabled = (): boolean =>
+    !cardVisibility.inlineShowSpeed && !cardVisibility.inlineShowCache && !cardVisibility.inlineShowContext;
+  const applyCardVisibility = (prefs: PreferencesSnapshot | null | undefined): boolean => {
+    if (!prefs || typeof prefs !== 'object' || 'error' in prefs) return false;
+    const hasAny =
+      'inlineShowSpeed' in prefs ||
+      'inlineShowCache' in prefs ||
+      'inlineShowContext' in prefs;
+    if (!hasAny) return false;
+    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
+    if (rev !== null && rev < lastCardPrefsRevision) return false;
+    if (rev !== null) lastCardPrefsRevision = rev;
+    const next = resolveInlineCardVisibility(prefs);
+    const changed =
+      next.inlineShowSpeed !== cardVisibility.inlineShowSpeed ||
+      next.inlineShowCache !== cardVisibility.inlineShowCache ||
+      next.inlineShowContext !== cardVisibility.inlineShowContext;
+    cardVisibility = next;
+    localSet('ag-pulse-inline-cards', JSON.stringify(cardVisibility));
+    if (!changed) return false;
+    if (
+      (cards.cardName === 'speed' && !cardVisibility.inlineShowSpeed) ||
+      (cards.cardName === 'cache' && !cardVisibility.inlineShowCache) ||
+      (cards.cardName === 'context' && !cardVisibility.inlineShowContext)
+    ) {
+      cards.hide();
+    }
+    density.reset(node);
+    if (node) {
+      if (allCardsDisabled()) node.classList.add('cards-all-hidden');
+      else if (!polling.data) node.classList.remove('cards-all-hidden');
+    }
+    return true;
+  };
+  const syncWidgetPreferences = (
+    prefs: PreferencesSnapshot | null | undefined,
+    { renderIfChanged = false }: { renderIfChanged?: boolean } = {},
+  ): void => {
+    if (!prefs) return;
+    guide.sync(prefs);
+    preferences.sync(prefs);
+    guide.guideReady = !preferences.error;
+    if (!('error' in prefs) && 'inlineFontScale' in prefs) {
+      applyInlineFontScale(prefs.inlineFontScale);
+    }
+    const cardsChanged = applyCardVisibility(prefs);
+    applyHeaderQuotaVisibility(prefs);
+    usageDashboard?.syncPreferences?.(prefs);
+    if (renderIfChanged && cardsChanged && root) {
+      if (polling.data) render();
+      else {
+        fit();
+        guide.update();
+      }
+    }
+  };
   const density = new DensityMotionController();
 
   const guide = new LanguageGuideController({
@@ -104,21 +204,20 @@ export default function installAgPulseInlineWidget(): void {
     getConversationId: () => resolveConversationId(composer, surface),
     getRoot: () => root,
     getNode: () => node,
+    isMounted: () => Boolean(node?.isConnected || headerQuota?.isConnected),
     getLanguage: () => language,
     isUsageOpen: () => Boolean(usageDashboard?.isOpen),
     onConversationReset: () => density.reset(node),
     onRender: () => render(),
     onHide: () => cards.hide(),
+    onGlobalEnabledChange: (enabled) => headerQuota?.setGlobalEnabled(enabled),
     onPreferencesSync: (prefs) => {
-      guide.sync(prefs);
-      preferences.sync(prefs);
-      guide.guideReady = !preferences.error;
-      if (prefs && 'inlineFontScale' in prefs) {
-        applyInlineFontScale(prefs.inlineFontScale);
-      }
-      if (prefs) usageDashboard?.syncPreferences?.(prefs);
+      syncWidgetPreferences(prefs);
     },
-    onThemeSync: (hostTheme) => themeController?.setHostTheme(hostTheme),
+    onThemeSync: (hostTheme) => {
+      themeController?.setHostTheme(hostTheme);
+      headerQuota?.setHostTheme(hostTheme);
+    },
   });
   polling.report('boot', { hostFound: true });
 
@@ -127,7 +226,21 @@ export default function installAgPulseInlineWidget(): void {
     guide,
     getPreferences: () => polling.getPreferences(),
     setPreferences: (input) => polling.setPreferences(input),
+    onPreferences: (value) => {
+      if (value && !('error' in value) && 'inlineFontScale' in value) {
+        applyInlineFontScale(value.inlineFontScale);
+      }
+      applyHeaderQuotaVisibility(value);
+      if (applyCardVisibility(value) && root) {
+        if (polling.data) render();
+        else {
+          fit();
+          guide.update();
+        }
+      }
+    },
     onApplied: () => {
+      headerQuota?.localize();
       if (root) {
         localize();
         render();
@@ -139,6 +252,7 @@ export default function installAgPulseInlineWidget(): void {
   });
 
   function localize(): void {
+    headerQuota?.localize();
     if (root && node) localizeWidgetTree(root, node, language, preferences, updateMenu, () => guide.update());
   }
 
@@ -237,6 +351,12 @@ export default function installAgPulseInlineWidget(): void {
   }
 
   function mount(): void {
+    const hadHeader = Boolean(headerQuota?.isConnected);
+    const hasHeader = Boolean(headerQuota?.mount());
+    if (hasHeader && !hadHeader && !polling.data) {
+      void polling.refresh();
+    }
+
     // Account usage does not belong to a composer lifecycle. Keep its frame
     // during reflows and park the host if the app replaces the input subtree.
     if (parkUsageModalNode(node, usageDashboard)) return;
@@ -274,15 +394,27 @@ export default function installAgPulseInlineWidget(): void {
     });
     ({ node, root, themeController, updateMenu, usageDashboard } = mounted);
     applyInlineFontScale(inlineFontScale);
+    if (allCardsDisabled()) node.classList.add('cards-all-hidden');
     localize();
     render();
+    if (allCardsDisabled()) fit();
     void polling.refresh();
   }
 
   function render(): void {
+    headerQuota?.render(polling.data);
     if (!root) return;
     const nextGroup = renderWidgetTree({
-      root, polling, usageDashboard, cards, chosen, composer, surface, language,
+      node,
+      root,
+      polling,
+      usageDashboard,
+      cards,
+      chosen,
+      composer,
+      surface,
+      language,
+      cardVisibility,
       onSelectGroup: (groupId, trigger) => {
         chosen = groupId;
         localSet('ag-pulse-group', chosen);
@@ -301,6 +433,7 @@ export default function installAgPulseInlineWidget(): void {
   };
   const unbindHost = bindHostLifecycleListeners({
     getNode: () => node,
+    getHeaderNode: () => headerQuota?.node ?? null,
     shouldTrackScroll: () => cards.cardName !== null || isGuideVisible(),
     scheduleLayout,
     hideCards: () => cards.hide(),
@@ -308,8 +441,10 @@ export default function installAgPulseInlineWidget(): void {
   const runHeartbeat = (): void => {
     if (document.hidden) return;
     mount();
+    headerQuota?.syncVisibility();
     fit();
     polling.tick(group);
+    headerQuota?.tick(false);
     cards.position();
     polling.pollIfDue();
   };
@@ -320,6 +455,10 @@ export default function installAgPulseInlineWidget(): void {
   const timerId = setInterval(runHeartbeat, 1000);
 
   win.__agPulseOpenUsage = () => openUsage(null);
+  win.__agPulseSyncPreferences = (prefs: PreferencesSnapshot) => {
+    if (polling.isDisposed) return;
+    syncWidgetPreferences(prefs, { renderIfChanged: true });
+  };
 
   win.__agPulseDispose = () => {
     pendingUsageOpen = null;
@@ -336,6 +475,7 @@ export default function installAgPulseInlineWidget(): void {
     cards.hide();
     usageDashboard?.dispose();
     updateMenu?.dispose();
+    headerQuota?.dispose();
     node?.remove();
     document.removeEventListener('DOMContentLoaded', mount);
     node = null;
@@ -343,6 +483,7 @@ export default function installAgPulseInlineWidget(): void {
     composer = null;
     win.__agPulseInlineInstalled = false;
     delete win.__agPulseOpenUsage;
+    delete win.__agPulseSyncPreferences;
     delete win.__agPulseDispose;
   };
 

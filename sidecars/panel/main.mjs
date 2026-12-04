@@ -1549,7 +1549,7 @@ var assetCacheControl = (pathname, url) => {
 var errorMessage = (error) => error instanceof Error ? error.message : String(error);
 var prefError = (error) => {
   const msg = errorMessage(error);
-  return msg === "Invalid timeline preference" || msg === "Invalid font scale preference" || msg === "Invalid debug launch preference" ? msg : "Language preference could not be saved";
+  return msg === "Invalid timeline preference" || msg === "Invalid font scale preference" || msg === "Invalid debug launch preference" || msg === "Invalid inline card preference" ? msg : "Language preference could not be saved";
 };
 function parseClearConversationId(data, guidPattern) {
   if (data != null && (typeof data !== "object" || Array.isArray(data))) throw new Error("Invalid clear timeline request");
@@ -1844,6 +1844,7 @@ var store = new MetricsStore(void 0, {
   resolveLocalIdentity: createLocalIdentityResolver(proLedger, paths.profile, paths.isIsolatedVertex)
 });
 var timelineEnabled = initialTimeline;
+var proIntegration = null;
 var vertexController = null;
 var syncTimelinePreference = (enabled) => {
   const next = enabled === true;
@@ -1857,6 +1858,8 @@ var livePreferences = {
   set: async (input) => {
     const saved = await preferences.set(input);
     syncTimelinePreference(saved.modelTimelineEnabled === true);
+    void proIntegration?.pushPreferences(saved);
+    void vertexController?.getIntegration()?.pushPreferences(saved);
     return saved;
   }
 };
@@ -1989,6 +1992,7 @@ var integration = new RuntimeUi({
   getProjectDetail: proUsageBridge.getProjectDetail,
   clearTimeline: (input) => store.clearTimeline(input?.conversationId || null)
 });
+proIntegration = integration;
 var vertexRoot = join7(homedir2(), ".antigravity-vertex");
 var vertexHome = join7(vertexRoot, "home");
 var vertexProfile = join7(vertexRoot, "user-data");
@@ -2123,7 +2127,7 @@ var runVertexMetrics = async (input) => {
 var errorMessage2 = (error) => error instanceof Error ? error.message : String(error);
 var prefError2 = (error) => {
   const msg = errorMessage2(error);
-  return msg === "Invalid timeline preference" || msg === "Invalid font scale preference" || msg === "Invalid debug launch preference" ? msg : "Language preference could not be saved";
+  return msg === "Invalid timeline preference" || msg === "Invalid font scale preference" || msg === "Invalid debug launch preference" || msg === "Invalid inline card preference" ? msg : "Language preference could not be saved";
 };
 if (isSidecar) {
   const { SidecarApp, Response } = await loadSidecarSdk();

@@ -150,7 +150,7 @@ try {
       if(inline){
         await scope.locator('[data-card=context]').hover();
         await scope.locator('#context-card').waitFor({state:'visible'});
-        assert.equal(await scope.locator('#context-orchestrator-row').isVisible(),false,'Single-model context card hides #context-orchestrator-row');
+        assert.equal(await scope.locator('#context-orchestrator-row,#context-orchestrator-note').count(),0,'Context card omits planner entrypoint row and quota split note');
         await page.setViewportSize({width:900,height:900});
         speed=orchestratorHybrid;
         await expectText('cache-coverage','1,630 tok');
@@ -214,10 +214,7 @@ try {
 
         await scope.locator('[data-card=context]').hover();
         await scope.locator('#context-card').waitFor({state:'visible'});
-        assert.equal(await scope.locator('#context-orchestrator-row').isVisible(),true,'Orchestrator hybrid session shows #context-orchestrator-row');
-        await expectText('context-orchestrator-label',lang==='zh-CN'?'主控入口':'Planner entrypoint');
-        await expectText('context-planner','Orchestrator (Argon)');
-        await expectText('context-orchestrator-note',lang==='zh-CN'?'规划用 Argon 周额度 · 执行用 Flash 5h 额度':'Plan uses Argon weekly quota · Worker uses Flash 5h quota');
+        assert.equal(await scope.locator('#context-orchestrator-row,#context-orchestrator-note').count(),0,'Orchestrator hybrid session omits planner row and quota split note');
         const ctxLayout=await page.evaluate(()=>{
           const root=document.getElementById('ag-pulse-status-bar')?.shadowRoot;
           const card=root?.getElementById('context-card');
@@ -262,7 +259,7 @@ try {
         assert.equal(await page.evaluate(()=>document.getElementById('ag-pulse-status-bar')?.shadowRoot?.querySelectorAll('#model-mix-svg circle.model-mix-seg').length??-1),0,'Single model clears donut segments');
         await scope.locator('[data-card=context]').hover();
         await scope.locator('#context-card').waitFor({state:'visible'});
-        assert.equal(await scope.locator('#context-orchestrator-row').isVisible(),false,'Switching back to single model hides #context-orchestrator-row');
+        assert.equal(await scope.locator('#context-orchestrator-row').count(),0,'Context card keeps planner row removed');
       }
       results.push({renderer:inline?'inline':'panel',language:lang,partial:true,continuedOutput:true,outputOnly:true,zero:true,independentHistory:true,legacyCoverage:true,corruptCounters:true,zeroInput:true,independentInput:true,cacheOnlyInput:true,...(inline?{orchestratorHybrid:true,fourModelOther:true,orchestratorResetToSingle:true}:{})});
     }finally{await page.close();}

@@ -104,10 +104,13 @@ export class CardInteractionController {
       !root ||
       this.changingCards ||
       this.deps.isUsageOpen() ||
-      node.dataset.layout === 'blocked'
+      node.dataset.layout === 'blocked' ||
+      node.classList.contains('cards-all-hidden')
     ) {
       return;
     }
+    const chip = root.querySelector<HTMLElement>(`[data-card="${name}"]`);
+    if (!chip || chip.hidden) return;
     if (this.cardName !== name) this.closeGroup();
     if (this.hoverTimer) clearTimeout(this.hoverTimer);
     this.hoverTimer = null;

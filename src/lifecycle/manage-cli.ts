@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveFontScale } from '../contracts/preferences.ts';
+import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../contracts/preferences.ts';
 import { platformPaths } from '../platform/paths.ts';
 import { installCli, statusCli, uninstallCli } from './cli-installer.ts';
 import {
@@ -35,6 +35,8 @@ function saveDebugLaunchPrefSync(home: string, enabled: boolean): void {
     usageFontScale: resolveFontScale(raw.usageFontScale),
     sidebarFontScale: resolveFontScale(raw.sidebarFontScale),
     inlineFontScale: resolveFontScale(raw.inlineFontScale),
+    ...resolveInlineCardVisibility(raw),
+    inlineShowHeaderQuota: resolveHeaderQuotaVisible(raw.inlineShowHeaderQuota, true),
     revision: Math.max(Date.now(), prevRev + 1),
   });
 }

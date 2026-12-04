@@ -59,6 +59,7 @@ export interface UsageTotalsResult {
   legacyTokens: number;
   total: number;
   requests: number;
+  requestsKnown?: boolean;
 }
 
 export interface UsageWindow extends Window {

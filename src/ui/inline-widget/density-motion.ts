@@ -146,6 +146,18 @@ export class DensityMotionController {
       this.stop(node);
       return;
     }
+    if (node.classList.contains('cards-all-hidden')) {
+      this.stop(node);
+      this.probe = null;
+      this.frame = null;
+      if (node.dataset.layout !== 'hidden') {
+        node.dataset.layout = 'hidden';
+      }
+      node.inert = false;
+      ctx.hide();
+      ctx.updateGuide();
+      return;
+    }
     ctx.reserveNativeSpace();
     const bar = root.querySelector('.bar') as HTMLElement | null;
     if (!bar) return;
@@ -168,6 +180,10 @@ export class DensityMotionController {
       ctx.lastConversation +
       '|' +
       bar.textContent +
+      '|' +
+      Array.from(root.querySelectorAll<HTMLElement>('.bar .chip'))
+        .map((c) => (c.hidden ? '0' : '1'))
+        .join('') +
       '|' +
       (dot?.className ?? '') +
       '|' +

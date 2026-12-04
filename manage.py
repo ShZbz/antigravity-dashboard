@@ -278,6 +278,17 @@ def _remove_path(path: Path) -> None:
     else:
         path.unlink(missing_ok=True)
 
+def _copy_runtime_file(src: Path, dst: Path) -> None:
+    try:
+        shutil.copy2(src, dst)
+    except PermissionError:
+        if os.name != 'nt' or dst.suffix.lower() != '.node' or not dst.is_file():
+            raise
+        stale = dst.with_name(f'{dst.name}.old.{os.getpid()}')
+        os.replace(dst, stale)
+        shutil.copy2(src, dst)
+
+
 def _sync_runtime_tree(source, target, rel_prefix=''):
     if not source.is_dir():
         target_info = _path_lstat(target)
@@ -288,7 +299,7 @@ def _sync_runtime_tree(source, target, rel_prefix=''):
         ):
             _remove_path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        _copy_runtime_file(source, target)
         return
     target_info = _path_lstat(target)
     if target_info is not None and (
@@ -323,7 +334,7 @@ def _sync_runtime_tree(source, target, rel_prefix=''):
                 or _is_reparse_or_symlink(dst_child)
             ):
                 _remove_path(dst_child)
-            shutil.copy2(entry, dst_child)
+            _copy_runtime_file(entry, dst_child)
     for entry in list(target.iterdir()):
         entry_info = _path_lstat(entry)
         if entry_info is None:
@@ -334,7 +345,12 @@ def _sync_runtime_tree(source, target, rel_prefix=''):
             continue
         expected_kind = expected.get(_entry_compare_key(entry.name))
         if is_link or expected_kind is None or (expected_kind == 'dir') != is_dir:
-            _remove_path(entry)
+            try:
+                _remove_path(entry)
+            except PermissionError:
+                if os.name == 'nt' and '.node.old.' in entry.name:
+                    continue
+                raise
 
 
 @lifecycle_operation

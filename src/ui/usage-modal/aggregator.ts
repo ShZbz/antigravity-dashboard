@@ -172,7 +172,17 @@ export class UsageDayIndex {
   }
 
   aggregateHourlyRange(start: string, end: string): number[] {
+    return this.aggregateHourlyRangeStats(start, end).hours;
+  }
+
+  aggregateHourlyRangeStats(
+    start: string,
+    end: string,
+  ): { hours: number[]; requests: number[]; hasRequests: boolean } {
     const hours = Array<number>(24).fill(0);
+    const requests = Array<number>(24).fill(0);
+    let sawDayWithHours = false;
+    let missingRequestsOnActiveDay = false;
     if (start <= end && this.sortedDays.length) {
       let lo = 0;
       let hi = this.sortedDays.length;
@@ -185,11 +195,22 @@ export class UsageDayIndex {
         const day = this.sortedDays[i];
         if (day.date > end) break;
         if (Array.isArray(day.hours)) {
-          for (let h = 0; h < 24; h++) hours[h] += day.hours[h] || 0;
+          let dayHasTokens = false;
+          for (let h = 0; h < 24; h++) {
+            const val = day.hours[h] || 0;
+            hours[h] += val;
+            if (val > 0) dayHasTokens = true;
+          }
+          if (dayHasTokens) sawDayWithHours = true;
+          if (Array.isArray(day.hourRequests) && day.hourRequests.length >= 24) {
+            for (let h = 0; h < 24; h++) requests[h] += day.hourRequests[h] || 0;
+          } else if (dayHasTokens) {
+            missingRequestsOnActiveDay = true;
+          }
         }
       }
     }
-    return hours;
+    return { hours, requests, hasRequests: !sawDayWithHours || !missingRequestsOnActiveDay };
   }
 
   buildPeriodBuckets(

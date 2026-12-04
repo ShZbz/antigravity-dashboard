@@ -185,7 +185,7 @@ try{
   const makeRow=(u,c,o,r=1)=>({uncached:u,cacheRead:c,cacheWrite:0,output:o,total:u+c+o,requests:r});
   const dayModels={'Gemini 3.8 Flash (High)':makeRow(1000,2000,500,2),'gemini-3.8-flash-tiered':makeRow(400,600,200,1),'gemini-3.8-flash-n':makeRow(300,300,100,1),'gemini-3.8-flash-exp-a':makeRow(250,250,100,1),'gemini-3.8-flash':makeRow(200,200,100,1),'Claude Opus 5.5 (High)':makeRow(800,1200,400,1),'claude-opus-5-5-medium':makeRow(500,500,200,1),'Orchestrator (Argon)':makeRow(300,400,100,1)};
   const total=Object.values(dayModels).reduce((s,x)=>s+x.total,0);
-  testData={accountKey:'multi-suffix',viewScope:'all',accounts:[{id:'all',name:'all'},{id:'acc-1',email:'user1@example.com'}],today:'2026-10-11',timeZone:'Asia/Shanghai',models:ms,days:[{date:'2026-10-11',models:dayModels,users:{u1:{name:'user1',isLegacy:false,uncached:3750,cacheRead:5450,cacheWrite:0,output:1700,total,requests:9}}}],users:['u1'],userMeta:{u1:{name:'user1',email:'user1@example.com',isLegacy:false}},todayTokens:total,weekTokens:total,monthTokens:total,totalTokens:total,requests:9,firstDate:'2026-10-11',syncing:false,unknownRequests:0,partialRequests:0,unreadableFiles:0};
+  testData={accountKey:'multi-suffix',viewScope:'all',accounts:[{id:'all',name:'all'},{id:'acc-1',email:'user1@example.com'}],today:'2026-10-11',timeZone:'Asia/Shanghai',models:ms,todayHours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],todayHourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],days:[{date:'2026-10-11',models:dayModels,hours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],hourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],users:{u1:{name:'user1',isLegacy:false,uncached:3750,cacheRead:5450,cacheWrite:0,output:1700,total,requests:9}}}],users:['u1'],userMeta:{u1:{name:'user1',email:'user1@example.com',isLegacy:false}},todayTokens:total,weekTokens:total,monthTokens:total,totalTokens:total,requests:9,firstDate:'2026-10-11',syncing:false,unknownRequests:0,partialRequests:0,unreadableFiles:0};
  },multiModels);
  await page.locator('#details-tab').click();await page.locator('#usage-dashboard #refresh').click();
  await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelectorAll('tr.model-group-row').length===3);
@@ -242,6 +242,18 @@ try{
  await page.locator('#model-view-trigger').click();
  await page.locator('#model-view-menu [data-value="simple"]').click();
  assert.equal(await page.locator('#table-body tr.model-group-row').count(),3);
+
+ // Hourly spline tooltip displays real non-zero request counts in both combined and today modes
+ await page.locator('#hourly-toggle').click();
+ await page.locator('#hourly-chart .hourly-hover[data-h="12"]').waitFor({state:'visible'});
+ assert.equal(await page.locator('#hourly-chart .hourly-hover[data-h="12"]').getAttribute('data-req'),'9');
+ await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ assert.ok((await page.locator('#tip').textContent()).includes('9 次请求'),'Hourly combined tooltip shows actual request count instead of 0');
+ await page.locator('#hourly-mode-today').click();
+ await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ assert.ok((await page.locator('#tip').textContent()).includes('9 次请求'),'Hourly today tooltip shows actual request count instead of 0');
+ await page.mouse.move(80,80);
+ await page.locator('#hourly-toggle').click();
 
  // On-demand project stats: hides 24h hourly trend, does not fetch detail until selected, renders bar + donut with conversation names
  await page.locator('#dim-trigger').click();

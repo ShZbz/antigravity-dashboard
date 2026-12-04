@@ -141,10 +141,20 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     const { date, hour } = dateTimeParts(r.at, timeZone);
     let day = daily.get(date);
     if (!day) {
-      day = { date, models: {}, users: {}, hours: Array<number>(24).fill(0), legacyTokens: 0 };
+      day = {
+        date,
+        models: {},
+        users: {},
+        hours: Array<number>(24).fill(0),
+        hourRequests: Array<number>(24).fill(0),
+        legacyTokens: 0,
+      };
       daily.set(date, day);
     }
-    if (hour >= 0 && hour < 24) day.hours[hour] += tokenSum;
+    if (hour >= 0 && hour < 24) {
+      day.hours[hour] += tokenSum;
+      day.hourRequests![hour] += 1;
+    }
     if (r.isLegacy) day.legacyTokens += tokenSum;
 
     const bucket: UsageBucketCounts = (day.models[r.model] ||= { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, requests: 0 });
@@ -162,6 +172,7 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
   const dayTotal = (day: UsageDayBucket): number => Object.values(day.models).reduce((n, r) => n + r.total, 0);
   const todayDay = daily.get(today);
   const todayHours = todayDay ? [...todayDay.hours] : Array<number>(24).fill(0);
+  const todayHourRequests = todayDay?.hourRequests ? [...todayDay.hourRequests] : Array<number>(24).fill(0);
   const usersSummary: Record<string, UsageUserBucket> = {};
   for (const day of days) {
     for (const [uKey, uData] of Object.entries(day.users)) {
@@ -188,6 +199,7 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     timeZone,
     today,
     todayHours,
+    todayHourRequests,
     days,
     models: [...models].sort(),
     users: [...userKeys],

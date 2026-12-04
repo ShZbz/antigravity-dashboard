@@ -1264,6 +1264,7 @@ struct UsageDayBucketOut {
     models: BTreeMap<String, UsageBucketCountsOut>,
     users: BTreeMap<String, UsageUserBucketOut>,
     hours: [i64; 24],
+    hour_requests: [i64; 24],
     legacy_tokens: i64,
 }
 
@@ -1299,6 +1300,7 @@ struct UsageSummarySnapshotOut {
     time_zone: String,
     today: String,
     today_hours: [i64; 24],
+    today_hour_requests: [i64; 24],
     days: Vec<UsageDayBucketOut>,
     models: Vec<String>,
     users: Vec<String>,
@@ -2092,10 +2094,12 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             models: BTreeMap::new(),
             users: BTreeMap::new(),
             hours: [0; 24],
+            hour_requests: [0; 24],
             legacy_tokens: 0,
         });
         if hour < 24 {
             day.hours[hour] = day.hours[hour].saturating_add(token_sum);
+            day.hour_requests[hour] += 1;
         }
         if attr.is_legacy {
             day.legacy_tokens = day.legacy_tokens.saturating_add(token_sum);
@@ -2155,6 +2159,11 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         .iter()
         .find(|d| d.date == query.today)
         .map(|d| d.hours)
+        .unwrap_or([0; 24]);
+    let today_hour_requests = days
+        .iter()
+        .find(|d| d.date == query.today)
+        .map(|d| d.hour_requests)
         .unwrap_or([0; 24]);
 
     let mut users_summary: BTreeMap<String, UsageUserBucketOut> = BTreeMap::new();
@@ -2252,6 +2261,7 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         time_zone: query.time_zone,
         today: query.today,
         today_hours,
+        today_hour_requests,
         days,
         models,
         users: users_order,
@@ -2461,6 +2471,9 @@ mod tests {
         assert_eq!(out1["partialRequests"], 1);
         assert_eq!(out1["requests"], 2);
         assert_eq!(out1["todayHours"][10], 1100);
+        assert_eq!(out1["todayHourRequests"][10], 1);
+        assert_eq!(out1["days"][0]["hourRequests"][10], 1);
+        assert_eq!(out1["todayHourRequests"][0], 0);
         assert!(dir.join(LEDGER_CACHE_FILE).exists());
 
         // Corrupt binary sidecar -> rebuilds gracefully

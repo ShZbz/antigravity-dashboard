@@ -102,62 +102,62 @@ module.exports = function createAgPulseTheme(...args) {
       dark: {
         scheme: "dark",
         page: "#121315",
-        background: "#1c1d1f",
-        card: "#2a2c2f",
-        "card-end": "#303235",
-        foreground: "#e1e3e7",
-        chip: "#aaaeb6",
-        muted: "#adb2ba",
-        subtle: "#a3aab5",
-        label: "#b8bdc5",
-        hover: "#292b2e",
-        "hover-text": "#d9dce2",
+        background: "#18191b",
+        card: "#1f2023",
+        "card-end": "#1f2023",
+        foreground: "#eceef1",
+        chip: "#b0b5be",
+        muted: "#9ca2ad",
+        subtle: "#9399a5",
+        label: "#b4b9c2",
+        hover: "#2b2d32",
+        "hover-text": "#f0f2f5",
         accent: "#85a8ff",
         emphasis: "#dbe5ff",
-        border: "#41454d",
-        separator: "#ffffff15",
-        track: "#ffffff15",
-        control: "#383b3f",
-        "control-text": "#c2c7d1",
-        menu: "#303338",
-        selected: "#444950",
+        border: "#32353b",
+        separator: "#ffffff12",
+        track: "#ffffff16",
+        control: "#26282c",
+        "control-text": "#c5cad3",
+        menu: "#1f2023",
+        selected: "#31343a",
         ring: "#9fadc7",
-        "ring-track": "#565c67",
-        dot: "#777c84",
-        success: "#8bb19b",
-        warning: "#d7b079",
-        danger: "#e99b9b",
-        shadow: "#0005"
+        "ring-track": "#494e58",
+        dot: "#767b84",
+        success: "#85b89a",
+        warning: "#d9b173",
+        danger: "#e89393",
+        shadow: "#0007"
       },
       light: {
         scheme: "light",
-        page: "#f5f6f8",
-        background: "#ffffff",
+        page: "#f4f5f7",
+        background: "#f8f9fa",
         card: "#ffffff",
-        "card-end": "#f5f7fa",
-        foreground: "#202631",
-        chip: "#485261",
-        muted: "#596575",
-        subtle: "#626d7c",
-        label: "#515c6b",
-        hover: "#e9edf3",
-        "hover-text": "#172333",
+        "card-end": "#ffffff",
+        foreground: "#1c2028",
+        chip: "#49515f",
+        muted: "#58606f",
+        subtle: "#5e6776",
+        label: "#4d5563",
+        hover: "#e6e9ef",
+        "hover-text": "#141820",
         accent: "#315fc4",
         emphasis: "#284e9b",
-        border: "#ccd3df",
-        separator: "#18253b20",
-        track: "#dce2ec",
-        control: "#e8edf4",
-        "control-text": "#354255",
+        border: "#d6dbe3",
+        separator: "#141c2b16",
+        track: "#e2e6ed",
+        control: "#eef0f4",
+        "control-text": "#343c4a",
         menu: "#ffffff",
-        selected: "#e4ebf6",
+        selected: "#dfe4ec",
         ring: "#4667a0",
         "ring-track": "#c5cedd",
-        dot: "#707b8a",
+        dot: "#6e7787",
         success: "#347451",
         warning: "#8b601b",
         danger: "#b13c3c",
-        shadow: "#14234026"
+        shadow: "#14234020"
       }
     };
     function declarations(theme) {
@@ -205,10 +205,20 @@ module.exports = function createAgPulseTheme(...args) {
       "--color-foreground",
       "--primary",
       "--color-primary",
+      "--font-sans",
+      "--vscode-font-family",
       "background",
       "background-color",
       "color-scheme"
     ];
+    function sanitizeFontFamily(raw) {
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 260) return null;
+      if (/[;{}<>]|url\s*\(|expression\s*\(/i.test(trimmed)) return null;
+      if (/^(?:"?times new roman"?|serif|inherit|initial|unset)$/i.test(trimmed)) return null;
+      return trimmed;
+    }
     function parseAlphaByte(token) {
       if (token === void 0) return 255;
       const isPct = token.endsWith("%");
@@ -374,17 +384,17 @@ module.exports = function createAgPulseTheme(...args) {
           if (!bg) return {};
           const dark = luminance(bg) < 0.35;
           const end = dark ? [255, 255, 255] : [0, 0, 0];
-          let card = cardSeed || mixRgb(bg, end, dark ? 0.05 : 0.015);
+          let card = cardSeed || mixRgb(bg, end, dark ? 0.035 : 0.015);
           const commonContrast = (candidate) => Math.max(
             ...[
               [255, 255, 255],
               [0, 0, 0]
             ].map((fg) => Math.min(contrastRatio(fg, bg), contrastRatio(fg, candidate)))
           );
-          if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.05 : 0.015);
-          const hover = mixRgb(card, end, 0.06);
-          const control = mixRgb(card, end, 0.08);
-          const selected = mixRgb(card, end, 0.12);
+          if (commonContrast(card) < 4.5) card = mixRgb(bg, end, dark ? 0.035 : 0.015);
+          const hover = mixRgb(card, end, 0.055);
+          const control = mixRgb(card, end, 0.065);
+          const selected = mixRgb(card, end, 0.11);
           const surfaces = [bg, card, hover, control, selected];
           const foreground = foregroundSeed || rgb(PALETTES[dark ? "dark" : "light"].foreground);
           const text = foreground ? rgb(readableColor(foreground, surfaces)) : null;
@@ -399,17 +409,17 @@ module.exports = function createAgPulseTheme(...args) {
             control,
             selected,
             foreground: resolvedText,
-            chip: mixRgb(card, resolvedText, 0.8),
-            muted: mixRgb(card, resolvedText, 0.75),
-            subtle: mixRgb(card, resolvedText, 0.7),
+            chip: mixRgb(card, resolvedText, 0.78),
+            muted: mixRgb(card, resolvedText, 0.72),
+            subtle: mixRgb(card, resolvedText, 0.68),
             label: mixRgb(card, resolvedText, 0.8),
             "hover-text": resolvedText,
             "control-text": mixRgb(card, resolvedText, 0.85),
-            border: mixRgb(card, resolvedText, 0.24),
-            separator: mixRgb(card, resolvedText, 0.14),
-            track: mixRgb(card, resolvedText, 0.14),
-            "ring-track": mixRgb(card, resolvedText, 0.24),
-            dot: mixRgb(card, resolvedText, 0.6)
+            border: mixRgb(card, resolvedText, dark ? 0.16 : 0.18),
+            separator: mixRgb(card, resolvedText, dark ? 0.09 : 0.11),
+            track: mixRgb(card, resolvedText, 0.13),
+            "ring-track": mixRgb(card, resolvedText, 0.22),
+            dot: mixRgb(card, resolvedText, 0.58)
           };
           for (const key of ["chip", "muted", "subtle", "label", "control-text"]) {
             const readable = rgb(readableColor(values[key], surfaces));
@@ -442,6 +452,21 @@ module.exports = function createAgPulseTheme(...args) {
             });
           }
         }
+        function hostFont(styles) {
+          const ordered = embedded ? [styles.parent, styles.body, styles.root] : [styles.root, styles.body];
+          for (const style of ordered) {
+            if (!style) continue;
+            for (const token of ["--font-sans", "--vscode-font-family", "--font-family-sans"]) {
+              const candidate = sanitizeFontFamily(style.getPropertyValue(token));
+              if (candidate) return candidate;
+            }
+          }
+          if (embedded) {
+            const bodyFont = sanitizeFontFamily(styles.parent?.fontFamily || styles.body?.fontFamily);
+            if (bodyFont) return bodyFont;
+          }
+          return null;
+        }
         function update() {
           if (stopped) return void 0;
           cancelScheduled();
@@ -457,7 +482,8 @@ module.exports = function createAgPulseTheme(...args) {
           const cardSeed = bg ? hostColor(["--popover", "--card", "--color-card"], styles) : null;
           const fgSeed = bg ? hostColor(["--foreground", "--color-foreground"], styles) || rgb(hostTheme[theme]?.foregroundOverride) : null;
           const primary = hostColor(["--primary", "--color-primary"], styles) || rgb(hostTheme[theme]?.primary);
-          const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}`;
+          const fontFamily = hostFont(styles);
+          const signature = `${theme}|${rgbKey(bg)}|${rgbKey(cardSeed)}|${rgbKey(fgSeed)}|${rgbKey(primary)}|${fontFamily ?? ""}`;
           if (signature === lastSignature && target.dataset.pulseTheme === theme) {
             return theme;
           }
@@ -496,6 +522,15 @@ module.exports = function createAgPulseTheme(...args) {
               target.style.removeProperty(property);
               wroteStyle = true;
             }
+          }
+          if (fontFamily) {
+            if (target.style.getPropertyValue("--pulse-font") !== fontFamily) {
+              target.style.setProperty("--pulse-font", fontFamily);
+              wroteStyle = true;
+            }
+          } else if (target.style.getPropertyValue("--pulse-font")) {
+            target.style.removeProperty("--pulse-font");
+            wroteStyle = true;
           }
           if (wroteStyle) {
             lastTargetWatchedStyle = readWatchedInlineStyle(target);

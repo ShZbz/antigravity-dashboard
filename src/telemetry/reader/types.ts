@@ -64,6 +64,7 @@ export interface RawGeneratorMetadataLike {
 export interface ContextWindowUsageLike {
   estimatedTokensUsed?: number | string;
   maxContextTokens?: number | string;
+  breakdown?: unknown;
 }
 
 export interface RemoteUpdateLike {

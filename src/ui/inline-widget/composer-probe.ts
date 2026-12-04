@@ -170,5 +170,9 @@ export function reserveNativeSpace(node: HTMLElement, composer: ComposerMatch): 
   // A hidden ribbon must release its flex space as well as its hit targets.
   // The budget is independent of our own rectangle, so it recovers directly
   // when the sidebar is closed, without probing the native badge each frame.
-  node.classList.toggle('native-no-room', room < 76);
+  const visibleChips = node.shadowRoot
+    ? node.shadowRoot.querySelectorAll('.bar .chip:not([hidden])').length
+    : 3;
+  const minRoom = visibleChips > 0 ? visibleChips * 24 + Math.max(0, visibleChips - 1) * 2 : 0;
+  node.classList.toggle('native-no-room', minRoom > 0 && room < minRoom);
 }

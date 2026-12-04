@@ -61,7 +61,8 @@ const prefError = (error: unknown): string => {
   const msg = errorMessage(error);
   return msg === 'Invalid timeline preference' ||
     msg === 'Invalid font scale preference' ||
-    msg === 'Invalid debug launch preference'
+    msg === 'Invalid debug launch preference' ||
+    msg === 'Invalid inline card preference'
     ? msg
     : 'Language preference could not be saved';
 };

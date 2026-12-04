@@ -40,6 +40,12 @@ test('hourly aggregation computes 0-23 hours and todayHours based on timeZone', 
   });
 
   await ledger.addManualUsage(accountA, {
+    timestamp: t1 + 60_000,
+    model: 'gemini-2.5-pro',
+    tokens: { prompt: 30, candidates: 20, total: 50 }
+  });
+
+  await ledger.addManualUsage(accountA, {
     timestamp: t2,
     model: 'gemini-2.5-pro',
     tokens: { prompt: 200, candidates: 80, total: 280 }
@@ -49,16 +55,24 @@ test('hourly aggregation computes 0-23 hours and todayHours based on timeZone', 
   assert.ok(summary);
   assert.equal(summary.today, '2026-11-11');
   assert.equal(summary.todayHours.length, 24);
-  assert.equal(summary.todayHours[10], 150);
+  assert.equal(summary.todayHours[10], 200);
   assert.equal(summary.todayHours[14], 280);
   assert.equal(summary.todayHours[0], 0);
+  assert.equal(summary.todayHourRequests.length, 24);
+  assert.equal(summary.todayHourRequests[10], 2);
+  assert.equal(summary.todayHourRequests[14], 1);
+  assert.equal(summary.todayHourRequests[0], 0);
 
   const day = summary.days.find(d => d.date === '2026-11-11');
   assert.ok(day);
   assert.equal(day.hours.length, 24);
-  assert.equal(day.hours[10], 150);
+  assert.equal(day.hours[10], 200);
   assert.equal(day.hours[14], 280);
   assert.equal(day.hours[1], 0);
+  assert.equal(day.hourRequests.length, 24);
+  assert.equal(day.hourRequests[10], 2);
+  assert.equal(day.hourRequests[14], 1);
+  assert.equal(day.hourRequests[1], 0);
 });
 
 test('multi-account isolation maintains ownership-v1.json and skips foreign conversations', async t => {

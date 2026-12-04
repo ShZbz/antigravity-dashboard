@@ -140,6 +140,10 @@ test('orchestrator, flash worker, and gemini 4/claude 5.5 host placeholders form
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M417'),'Gemini 4 Argon (High)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M525'),'Gemini 4 Hydrogen (High)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M528'),'Gemini 4 Hydrogen (XHigh)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M530'),'Gemini 4 Hydrogen (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M532'),'Gemini 4 Neon (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M535'),'Gemini 4 Neon (XHigh)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M437'),'Gemini 4 Carbon (Medium)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M402'),'Claude Opus 5.5 (High)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M405'),'Claude Sonnet 5.5 (High)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M670'),'Gemini 4 Carbon');
@@ -148,4 +152,44 @@ test('orchestrator, flash worker, and gemini 4/claude 5.5 host placeholders form
  assert.equal(normalizeModelId('MODEL_PLACEHOLDER_M669'),'gemini-flash');
  assert.equal(isOrchestratorModel('MODEL_PLACEHOLDER_M668'),true);
  assert.equal(isOrchestratorModel('MODEL_PLACEHOLDER_M669'),false);
+});
+test('context breakdown strictly whitelists numeric categories and survives history round trips',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'ag-context-bd-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+ const history=new SessionHistory(directory);
+ const dirtyBreakdown={
+  instructionsAndToolsTokens:31000,
+  conversationTokens:215567,
+  totalTokens:246567,
+  secret:'DO_NOT_LEAK',
+  overheadSections:[
+   {key:'tools',tokens:18200,itemCount:24,name:'secret_tool'},
+   {key:'skills',tokens:8400,itemCount:42},
+   {key:'system_prompt',tokens:4400},
+   {key:'hacked_section',tokens:99999},
+  ],
+  conversation:{
+   userTokens:12400,assistantTokens:45200,toolTokens:148000,
+   systemTokens:3200,checkpointTokens:6767,errorTokens:0,
+   messageCount:42,checkpointCount:1,rawText:'NEVER_SAVE',
+  },
+ };
+ const payload=raw(246567,512000);
+ payload.trajectory.generatorMetadata[0].chatModel.modelDisplayName='MODEL_PLACEHOLDER_M535';
+ payload.trajectory.generatorMetadata[0].chatModel.chatStartMetadata.contextWindowMetadata.breakdown=dirtyBreakdown;
+ const metrics=trajectoryMetrics(payload);
+ assert.equal(metrics.context.model,'Gemini 4 Neon (XHigh)');
+ assert.equal(metrics.context.breakdown.instructionsAndToolsTokens,31000);
+ assert.equal(metrics.context.breakdown.conversationTokens,215567);
+ assert.equal(metrics.context.breakdown.overheadSections.length,3);
+ assert.equal(metrics.context.breakdown.conversation.checkpointCount,1);
+ assert.ok(!JSON.stringify(metrics).includes('DO_NOT_LEAK'));
+ assert.ok(!JSON.stringify(metrics).includes('secret_tool'));
+ assert.ok(!JSON.stringify(metrics).includes('hacked_section'));
+ assert.ok(!JSON.stringify(metrics).includes('NEVER_SAVE'));
+ await history.save(scope,id,metrics);
+ const restored=(await history.load(scope,id)).metrics.context;
+ assert.deepEqual(restored.breakdown,metrics.context.breakdown);
+ const savedText=await readFile(history.file(scope,id),'utf8');
+ assert.ok(!savedText.includes('DO_NOT_LEAK'));
+ assert.ok(!savedText.includes('NEVER_SAVE'));
 });

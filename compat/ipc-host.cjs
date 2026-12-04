@@ -49,13 +49,28 @@ module.exports = function installAgPulseIpc(...args) {
         }
       }
     }
+    var INLINE_CARD_KEYS = [
+      "inlineShowSpeed",
+      "inlineShowCache",
+      "inlineShowContext"
+    ];
+    function validateInlineCardInput(input) {
+      for (const key of INLINE_CARD_KEYS) {
+        if (!Object.hasOwn(input, key)) continue;
+        if (typeof input[key] !== "boolean") {
+          throw new Error("Invalid inline card preference");
+        }
+      }
+    }
     var PREFERENCE_KEYS = [
       "language",
       "languageGuideDismissed",
       "usageGuideDismissed",
       "modelTimelineEnabled",
       "debugLaunchEnabled",
-      ...FONT_SCALE_KEYS
+      ...FONT_SCALE_KEYS,
+      ...INLINE_CARD_KEYS,
+      "inlineShowHeaderQuota"
     ];
 
     // src/shared/logger.ts
@@ -614,6 +629,7 @@ module.exports = function installAgPulseIpc(...args) {
               throw new Error("Invalid timeline preference");
             }
             validateFontScaleInput(input);
+            validateInlineCardInput(input);
             if (!preferenceStore) {
               const file = path.join(
                 os.homedir(),

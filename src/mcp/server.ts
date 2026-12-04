@@ -27,7 +27,7 @@ import {
 export { DEFAULT_IDLE_DISPOSE_MS, USAGE_APP_MIME_TYPE, USAGE_APP_RESOURCE_URI } from './tools.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FALLBACK_VERSION = '0.12.8';
+const FALLBACK_VERSION = '0.12.9';
 
 export interface PulseMcpServerOptions extends PulseMcpBackendOptions {
   here?: string;

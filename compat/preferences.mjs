@@ -26,13 +26,47 @@ function validateFontScaleInput(input) {
     }
   }
 }
+var INLINE_CARD_KEYS = [
+  "inlineShowSpeed",
+  "inlineShowCache",
+  "inlineShowContext"
+];
+function resolveInlineCardVisible(value, fallback = true) {
+  return typeof value === "boolean" ? value : fallback;
+}
+function resolveInlineCardVisibility(prefs) {
+  return {
+    inlineShowSpeed: resolveInlineCardVisible(prefs?.inlineShowSpeed, true),
+    inlineShowCache: resolveInlineCardVisible(prefs?.inlineShowCache, true),
+    inlineShowContext: resolveInlineCardVisible(prefs?.inlineShowContext, true)
+  };
+}
+function validateInlineCardInput(input) {
+  for (const key of INLINE_CARD_KEYS) {
+    if (!Object.hasOwn(input, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      throw new Error("Invalid inline card preference");
+    }
+  }
+}
+function resolveHeaderQuotaVisible(value, fallback = true) {
+  return typeof value === "boolean" ? value : fallback;
+}
+function validateHeaderQuotaInput(input) {
+  if (!Object.hasOwn(input, "inlineShowHeaderQuota")) return;
+  if (typeof input.inlineShowHeaderQuota !== "boolean") {
+    throw new Error("Invalid header quota preference");
+  }
+}
 var PREFERENCE_KEYS = [
   "language",
   "languageGuideDismissed",
   "usageGuideDismissed",
   "modelTimelineEnabled",
   "debugLaunchEnabled",
-  ...FONT_SCALE_KEYS
+  ...FONT_SCALE_KEYS,
+  ...INLINE_CARD_KEYS,
+  "inlineShowHeaderQuota"
 ];
 
 // src/shared/atomic-fs.ts
@@ -328,6 +362,8 @@ var PreferencesStore = class {
         usageFontScale: resolveFontScale(value.usageFontScale),
         sidebarFontScale: resolveFontScale(value.sidebarFontScale),
         inlineFontScale: resolveFontScale(value.inlineFontScale),
+        ...resolveInlineCardVisibility(value),
+        inlineShowHeaderQuota: resolveHeaderQuotaVisible(value.inlineShowHeaderQuota, true),
         revision: typeof value.revision === "number" && Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0
       };
       this.cache = {
@@ -350,6 +386,10 @@ var PreferencesStore = class {
           usageFontScale: 1,
           sidebarFontScale: 1,
           inlineFontScale: 1,
+          inlineShowSpeed: true,
+          inlineShowCache: true,
+          inlineShowContext: true,
+          inlineShowHeaderQuota: true,
           revision: 0
         };
       }
@@ -384,6 +424,8 @@ var PreferencesStore = class {
       throw new Error("Invalid debug launch preference");
     }
     validateFontScaleInput(input);
+    validateInlineCardInput(input);
+    validateHeaderQuotaInput(input);
     const operation = this.queue.then(async () => {
       const existing = await readJsonSafe(this.file);
       const validRecord = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : null;
@@ -397,7 +439,9 @@ var PreferencesStore = class {
         debugLaunchEnabled: validRecord?.debugLaunchEnabled === true,
         usageFontScale: resolveFontScale(validRecord?.usageFontScale),
         sidebarFontScale: resolveFontScale(validRecord?.sidebarFontScale),
-        inlineFontScale: resolveFontScale(validRecord?.inlineFontScale)
+        inlineFontScale: resolveFontScale(validRecord?.inlineFontScale),
+        ...resolveInlineCardVisibility(validRecord),
+        inlineShowHeaderQuota: resolveHeaderQuotaVisible(validRecord?.inlineShowHeaderQuota, true)
       };
       const language = hasLanguage ? input.language : previous.language;
       const languageGuideDismissed = previous.languageGuideDismissed || hasLanguage || input.languageGuideDismissed === true;
@@ -410,6 +454,13 @@ var PreferencesStore = class {
           Object.hasOwn(input, key) ? resolveFontScale(input[key]) : previous[key]
         ])
       );
+      const inlineCards = Object.fromEntries(
+        INLINE_CARD_KEYS.map((key) => [
+          key,
+          Object.hasOwn(input, key) ? input[key] : previous[key]
+        ])
+      );
+      const inlineShowHeaderQuota = Object.hasOwn(input, "inlineShowHeaderQuota") ? input.inlineShowHeaderQuota : previous.inlineShowHeaderQuota;
       const revision = Math.max(Date.now(), prior + 1);
       const diskRecord = {
         schema: 1,
@@ -419,6 +470,8 @@ var PreferencesStore = class {
         modelTimelineEnabled,
         debugLaunchEnabled,
         ...scales,
+        ...inlineCards,
+        inlineShowHeaderQuota,
         revision
       };
       this.cache = null;
@@ -430,6 +483,8 @@ var PreferencesStore = class {
         modelTimelineEnabled,
         debugLaunchEnabled,
         ...scales,
+        ...inlineCards,
+        inlineShowHeaderQuota,
         revision
       };
       try {

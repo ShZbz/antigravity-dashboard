@@ -80,11 +80,14 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
     tipItem = activeItem;
     highlightItem(activeItem);
 
-    tip.replaceChildren(
+    const tipNodes: Node[] = [
       createDomNode('div', 'tip-title', bucket.from === bucket.to ? bucket.from : `${bucket.from} – ${bucket.to}`),
       createDomNode('strong', '', `${full(bucket.total)} Token`),
-      createDomNode('div', 'muted', w(`${bucket.requests} 次请求`, `${bucket.requests} requests`)),
-    );
+    ];
+    if (bucket.requestsKnown !== false) {
+      tipNodes.push(createDomNode('div', 'muted', w(`${bucket.requests} 次请求`, `${bucket.requests} requests`)));
+    }
+    tip.replaceChildren(...tipNodes);
 
     if (state.dimension === 'project') {
       const projName = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p.name]));

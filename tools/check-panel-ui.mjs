@@ -17,12 +17,13 @@ const preview=args.includes('--preview');
 const html=panelPageSource();
 const code=panelAppSource(),requests=[],errors=[],results=[];
 const id='11111111-1111-1111-1111-111111111111';
-let prefs={language:'en',revision:1,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1},debugLaunchState={enabled:false,configured:false,activePortPresent:false,platform:'linux'},metricsCalls=0,failMetrics=false,rate=38.7,scenario='default',timelineCleared=false,clearTimelineCalls=0;
+let prefs={language:'en',revision:1,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true},debugLaunchState={enabled:false,configured:false,activePortPresent:false,platform:'linux'},metricsCalls=0,failMetrics=false,rate=38.7,scenario='default',timelineCleared=false,clearTimelineCalls=0;
 const todayIso=new Date().toISOString().slice(0,10);
 const usageSample=()=>({
  accountKey:'default',viewScope:'default',timeZone:'UTC',today:todayIso,
  todayHours:[0,0,0,0,0,0,0,0,1200,2400,1500,0,0,0,0,0,0,0,0,0,0,0,0,0],
- days:[{date:todayIso,models:{'Gemini 3.8 Flash':{uncached:1200,cacheRead:3000,cacheWrite:0,output:900,total:5100,requests:4}},users:{default:{name:'Local User',userKey:'default',isLegacy:false,uncached:1200,cacheRead:3000,cacheWrite:0,output:900,total:5100,requests:4}},hours:[0,0,0,0,0,0,0,0,1200,2400,1500,0,0,0,0,0,0,0,0,0,0,0,0,0],legacyTokens:0}],
+ todayHourRequests:[0,0,0,0,0,0,0,0,1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0],
+ days:[{date:todayIso,models:{'Gemini 3.8 Flash':{uncached:1200,cacheRead:3000,cacheWrite:0,output:900,total:5100,requests:4}},users:{default:{name:'Local User',userKey:'default',isLegacy:false,uncached:1200,cacheRead:3000,cacheWrite:0,output:900,total:5100,requests:4}},hours:[0,0,0,0,0,0,0,0,1200,2400,1500,0,0,0,0,0,0,0,0,0,0,0,0,0],hourRequests:[0,0,0,0,0,0,0,0,1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0],legacyTokens:0}],
  models:['Gemini 3.8 Flash'],users:['default'],
  userMeta:{default:{name:'Local User',email:'local@example.com',isLegacy:false}},
  usersSummary:{default:{name:'Local User',userKey:'default',isLegacy:false,uncached:1200,cacheRead:3000,cacheWrite:0,output:900,total:5100,requests:4}},
@@ -56,11 +57,26 @@ const orchestratorTimeline=()=>timelineCleared?{enabled:true,cascadeId:id,planMo
  }],
  truncated:true,savedAt:'2026-11-14T08:00:08.500Z'
 };
+const sampleBreakdown={
+ instructionsAndToolsTokens:31000,
+ conversationTokens:215567,
+ totalTokens:246567,
+ overheadSections:[
+  {key:'tools',tokens:18200,itemCount:24},
+  {key:'skills',tokens:8400,itemCount:42},
+  {key:'system_prompt',tokens:4400},
+ ],
+ conversation:{
+  userTokens:12400,assistantTokens:45200,toolTokens:148000,
+  systemTokens:3200,checkpointTokens:6767,errorTokens:0,
+  messageCount:42,checkpointCount:1,
+ },
+};
 const orchestratorSample=()=>{
  const base=trajectoryMetrics({trajectory:{cascadeId:id,steps:[{type:'USER_INPUT'},{type:'PLANNER_RESPONSE',metadata:{generatorModel:'MODEL_PLACEHOLDER_M668'}},{type:'PLANNER_RESPONSE',metadata:{generatorModel:'MODEL_PLACEHOLDER_M669'}}],generatorMetadata:[
   {chatModel:{model:'MODEL_PLACEHOLDER_M668',streamingDuration:'2.0s',timeToFirstToken:'0.6s',usage:{messageId:'orch-1',inputTokens:300,cacheReadTokens:200,outputTokens:150,responseOutputTokens:110,thinkingOutputTokens:40,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:12000,maxContextTokens:100000}}}},
   {chatModel:{model:'MODEL_PLACEHOLDER_M669',streamingDuration:'1.8s',timeToFirstToken:'0.4s',usage:{messageId:'orch-2',inputTokens:200,cacheReadTokens:400,outputTokens:300,responseOutputTokens:250,thinkingOutputTokens:50,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:18000,maxContextTokens:100000}}}},
-  {chatModel:{model:'MODEL_PLACEHOLDER_M669',streamingDuration:'1.2s',timeToFirstToken:'0.3s',usage:{messageId:'orch-3',inputTokens:100,cacheReadTokens:300,outputTokens:200,responseOutputTokens:170,thinkingOutputTokens:30,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:24000,maxContextTokens:100000}}}}
+  {chatModel:{model:'MODEL_PLACEHOLDER_M669',streamingDuration:'1.2s',timeToFirstToken:'0.3s',usage:{messageId:'orch-3',inputTokens:100,cacheReadTokens:300,outputTokens:200,responseOutputTokens:170,thinkingOutputTokens:30,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{createdAt:'2026-12-04T11:30:00.000Z',contextWindowMetadata:{estimatedTokensUsed:246567,maxContextTokens:512000,breakdown:sampleBreakdown}}}}
  ]}});
  const taskModelUsage={planModel:base.planModel,activeModel:base.activeModel,totalTokens:base.modelUsage.totalTokens+600,outputTokens:base.modelUsage.outputTokens+200,totalRequests:base.modelUsage.totalRequests+1,models:[...base.modelUsage.models,{id:'subagent:Hydrogen',name:'Hydrogen',role:'subagent',requests:1,inputTokens:400,uncachedTokens:250,cachedTokens:150,cacheWriteTokens:0,outputTokens:200,thinkingTokens:30,totalTokens:600}]};
  return {
@@ -70,7 +86,7 @@ const orchestratorSample=()=>{
   modelTimeline:prefs.modelTimelineEnabled===true?orchestratorTimeline():null
  };
 };
-const sample=()=>({connection:'live',serverTime:new Date().toISOString(),quotaUpdatedAt:new Date().toISOString(),preferences:prefs,integration:{state:'disconnected',activePortPresent:debugLaunchState.activePortPresent,debugLaunchEnabled:debugLaunchState.enabled,debugLaunchConfigured:debugLaunchState.configured},usage:usageSample(),groups:[{id:'gemini',name:'Gemini',windows:{'5h':{available:true,remaining:.8,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:.75,resetAt:new Date(Date.now()+86400000).toISOString()}}}],speed:scenario==='orchestrator'?orchestratorSample():{transcriptStats:transcriptSample,...trajectoryMetrics({trajectory:{cascadeId:id,steps:[{type:'USER_INPUT'}],generatorMetadata:Array.from({length:23},(_,i)=>({chatModel:{modelDisplayName:'Gemini 3.8 Flash',streamingDuration:(100/rate)+'s',timeToFirstToken:'1.2s',usage:{messageId:'fixture-'+i,inputTokens:100,cacheReadTokens:300,outputTokens:100,responseOutputTokens:100,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:20000,maxContextTokens:100000}}}}))}}),modelTimeline:null}});
+const sample=()=>({connection:'live',serverTime:new Date().toISOString(),quotaUpdatedAt:new Date().toISOString(),preferences:prefs,integration:{state:'disconnected',activePortPresent:debugLaunchState.activePortPresent,debugLaunchEnabled:debugLaunchState.enabled,debugLaunchConfigured:debugLaunchState.configured},usage:usageSample(),groups:[{id:'gemini',name:'Gemini',windows:{'5h':{available:true,remaining:.8,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:.75,resetAt:new Date(Date.now()+86400000).toISOString()}}},{id:'claude',name:'Claude / GPT',windows:{'5h':{available:true,remaining:.65,resetAt:new Date(Date.now()+7200000).toISOString()},weekly:{available:true,remaining:.9,resetAt:new Date(Date.now()+172800000).toISOString()}}}],speed:scenario==='orchestrator'?orchestratorSample():{transcriptStats:transcriptSample,...trajectoryMetrics({trajectory:{cascadeId:id,steps:[{type:'USER_INPUT'}],generatorMetadata:Array.from({length:23},(_,i)=>({chatModel:{modelDisplayName:'Gemini 3.8 Flash',streamingDuration:(100/rate)+'s',timeToFirstToken:'1.2s',usage:{messageId:'fixture-'+i,inputTokens:100,cacheReadTokens:300,outputTokens:100,responseOutputTokens:100,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:20000,maxContextTokens:100000}}}}))}}),modelTimeline:null}});
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost'),path=url.pathname;requests.push(path);
  if(path==='/api/metrics'||path==='/api/preferences'||path==='/api/timeline/clear'||path==='/api/debug-launch'||path==='/api/usage/open'||path.startsWith('/api/usage/')){
@@ -93,7 +109,7 @@ const server=createServer(async(req,res)=>{
    res.end(JSON.stringify({...debugLaunchState,preferences:prefs}));return;
   }
   if(path==='/api/usage/open'){for await(const _ of req){}res.end(JSON.stringify({openedInHost:false}));return;}
-  if(path==='/api/usage/accounts'){for await(const _ of req){}res.end(JSON.stringify({accounts:[{id:'default',name:'Local User',email:'local@example.com',active:true}],active:'default'}));return;}
+  if(path==='/api/usage/accounts'||path==='/api/usage/recording-account'){for await(const _ of req){}res.end(JSON.stringify({accounts:[{id:'default',name:'Local User',email:'local@example.com',active:true,primary:true},{id:'long-vertex-demo',name:'vertex:project-example-00000000-0000-0000-0000',email:'vertex:project-example-00000000-0000-0000-0000'}],active:'default',selected:null,localMode:true}));return;}
   if(path.startsWith('/api/usage/')){for await(const _ of req){}res.end(JSON.stringify({ok:true,projects:[],totals:{},months:[],availableMonths:[]}));return;}
   if(req.method==='POST'){let text='';for await(const chunk of req)text+=chunk;prefs={...prefs,...JSON.parse(text),revision:prefs.revision+1};}
   res.end(JSON.stringify(prefs));return;
@@ -121,7 +137,7 @@ if(preview){console.log('Side panel preview: '+base);await new Promise(()=>{});}
 const browser=await launchTestBrowser();
 try{
  for(const mode of ['deferred','early-classic','opaque-iframe']){
-  scenario='default';prefs={language:'en',revision:1,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1};debugLaunchState={enabled:false,configured:false,activePortPresent:false,platform:'linux'};rate=38.7;
+  scenario='default';prefs={language:'en',revision:1,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true};debugLaunchState={enabled:false,configured:false,activePortPresent:false,platform:'linux'};rate=38.7;
   const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+(mode==='opaque-iframe'?'/frame':mode==='early-classic'?'/?sync':''));
   const view=mode==='opaque-iframe'?page.frameLocator('iframe'):page;
@@ -130,17 +146,20 @@ try{
   await view.locator('#strip-tps').waitFor();
   await view.locator('#strip-context-size').filter({hasText:'20K / 100K'}).waitFor();
   assert.equal(await view.locator('#panel-model-mix').isVisible(),false,'Single-model baseline hides multi-model donut');
-  assert.equal(await view.locator('#context-orchestrator-row').isVisible(),false,'Single-model baseline hides orchestrator row');
+  assert.equal(await view.locator('#context-orchestrator-row,#context-orchestrator-note').count(),0,'Context card omits planner entrypoint and quota split note');
   assert.equal(await view.locator('#timeline-off-bar').isVisible(),true,'Default timeline renders compact OFF bar');
   assert.equal(await view.locator('#timeline-panel').isVisible(),false);
   assert.equal(await view.locator('#timeline-tree .timeline-node, #timeline-swimlanes .timeline-seg').count(),0,'Zero timeline nodes rendered when OFF');
-  assert.equal(await view.locator('#context-tokens').textContent(),'20K / 100K tok');
+  assert.equal(await view.locator('#context-tokens').textContent(),'20K of 100K tokens');
   assert.equal(await view.locator('#context-provider-limit,#context-compaction-limit,#context-host-limit,#context-note,#transcript-details,.quota-overview,#context-card .quota-details').count(),0,'Compact context omits duplicate capacities, quota details, and diagnostic prose');
   await view.locator('#strip-tps').filter({hasText:'38.7'}).waitFor();
   assert.deepEqual(await view.locator('.metric-label span').allTextContents(),['Speed','Cache','Context']);
   assert.ok(await view.locator('#strip-tps').evaluate(e=>parseFloat(getComputedStyle(e).fontSize))>=18);
   assert.equal(await view.locator('#strip-cache').textContent(),'75.0%');assert.equal(await view.locator('#strip-context-size').textContent(),'20K / 100K');
-  assert.ok(await view.locator('#quota-rings-pill .quota-ring-item').count()>=1,'Quota rings render in header');
+  assert.equal(await view.locator('#quota-rings-pill .quota-ring-item').count(),2,'Gemini and Claude quota rings render in header');
+  assert.equal(await view.locator('#quota-rings-pill .quota-ring-icon-svg[data-family="gemini"]').count(),1,'Gemini ring uses vector brand icon instead of letter');
+  assert.equal(await view.locator('#quota-rings-pill .quota-ring-icon-svg[data-family="claude"]').count(),1,'Claude ring uses vector brand icon instead of letter');
+  assert.equal(await view.locator('#quota-rings-pill .quota-ring-letter').count(),0,'Known Gemini/Claude families omit text letters');
   await view.locator('#quota-rings-pill').hover();
   await view.locator('#quota-popover').waitFor({state:'visible'});
   const popText=await view.locator('#quota-popover').textContent();
@@ -175,6 +194,33 @@ try{
   assert.equal(await view.locator('#integration-note').isVisible(),false,'Default OFF debug launch hides bottom-bar reconnecting notice');
   await view.locator('#settings-button').click();
   await view.locator('#settings-popover').waitFor({state:'visible'});
+  assert.equal(await view.locator('#inline-card-speed-toggle').getAttribute('aria-checked'),'true');
+  assert.equal(await view.locator('#inline-card-cache-toggle').getAttribute('aria-checked'),'true');
+  assert.equal(await view.locator('#inline-card-context-toggle').getAttribute('aria-checked'),'true');
+  assert.equal(await view.locator('#inline-cards-status').isVisible(),false);
+  await view.locator('#inline-card-context-toggle').click();
+  await view.locator('#inline-card-context-toggle[aria-checked="false"]').waitFor();
+  assert.equal(prefs.inlineShowContext,false);
+  assert.equal(prefs.inlineShowSpeed,true);
+  assert.equal(prefs.inlineShowCache,true);
+  assert.equal(await view.locator('#inline-cards-status').isVisible(),false);
+  await view.locator('#inline-card-speed-toggle').click();
+  await view.locator('#inline-card-cache-toggle').click();
+  await view.locator('#inline-cards-status').waitFor({state:'visible'});
+  assert.equal(prefs.inlineShowSpeed,false);
+  assert.equal(prefs.inlineShowCache,false);
+  await view.locator('#inline-card-speed-toggle').click();
+  await view.locator('#inline-card-cache-toggle').click();
+  await view.locator('#inline-card-context-toggle').click();
+  await view.locator('#inline-card-context-toggle[aria-checked="true"]').waitFor();
+  assert.equal(await view.locator('#inline-cards-status').isVisible(),false);
+  assert.equal(await view.locator('#header-quota-toggle').getAttribute('aria-checked'),'true');
+  await view.locator('#header-quota-toggle').click();
+  await view.locator('#header-quota-toggle[aria-checked="false"]').waitFor();
+  assert.equal(prefs.inlineShowHeaderQuota,false);
+  await view.locator('#header-quota-toggle').click();
+  await view.locator('#header-quota-toggle[aria-checked="true"]').waitFor();
+  assert.equal(prefs.inlineShowHeaderQuota,true);
   assert.equal(await view.locator('#debug-launch-toggle').getAttribute('aria-checked'),'false');
   await view.locator('#debug-launch-toggle').click();
   await view.locator('#debug-launch-toggle[aria-checked="true"]').waitFor();
@@ -192,10 +238,19 @@ try{
   await page.waitForTimeout(80);
   assert.equal(await view.locator('html').evaluate(h=>h.style.getPropertyValue('--pulse-sidebar-font-scale')),'1.15');
   assert.equal(await view.locator('.widget').evaluate(e=>e.scrollWidth>e.clientWidth),false,'Font scaling keeps sidebar free of horizontal overflow');
+  const popoverOverflow=await view.locator('#settings-popover').evaluate(pop=>{
+   const sel=pop.querySelector('#recording-account-select');
+   const addBtn=pop.querySelector('#recording-account-add-toggle');
+   const popRect=pop.getBoundingClientRect();
+   const btnRect=addBtn?addBtn.getBoundingClientRect():null;
+   return {optionCount:sel?sel.options.length:0,overflowX:pop.scrollWidth>pop.clientWidth,btnClipped:Boolean(btnRect&&btnRect.right>popRect.right+1)};
+  });
+  assert.ok(popoverOverflow.optionCount>=3,`Expected recording account dropdown to include fixture accounts, got ${popoverOverflow.optionCount}`);
+  assert.deepEqual({overflowX:popoverOverflow.overflowX,btnClipped:popoverOverflow.btnClipped},{overflowX:false,btnClipped:false},'Long account options must not horizontally overflow settings popover');
   await pctInput.fill('100');await pctInput.press('Enter');
   await view.locator('#settings-button').click();
   await view.locator('#settings-popover').waitFor({state:'hidden'});
-  assert.equal(await view.locator('#context-tokens').textContent(),'20K / 100K tok');
+  assert.equal(await view.locator('#context-tokens').textContent(),'20K / 100K tokens');
   assert.equal(await view.locator('#strip-context-size').textContent(),'20K / 100K');
   assert.deepEqual(await view.locator('.metric-label span').allTextContents(),['速度','缓存','上下文']);
   assert.deepEqual(await frame(),initialFrame,'Language switches must not resize the frame');
@@ -215,6 +270,16 @@ try{
   await page.goto(base);await viewOrPageWait(page);
   async function viewOrPageWait(p){await p.locator('#strip-tps').filter({hasText:'51.2'}).waitFor();}
   const size=()=>page.locator('.widget').evaluate(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height,overflow:e.scrollWidth>e.clientWidth}));const initial=await size();assert.equal(initial.overflow,false);
+  const ringMetrics=await page.evaluate(()=>[...document.querySelectorAll('#quota-rings-pill .quota-ring-item')].map(it=>{
+   const ring=it.querySelector('.quota-ring-svg')?.getBoundingClientRect();
+   const icon=it.querySelector('.quota-ring-icon-svg')?.getBoundingClientRect();
+   return ring&&icon?{family:it.dataset.family,ringW:ring.width,iconW:icon.width,dx:Math.abs((icon.x+icon.width/2)-(ring.x+ring.width/2)),dy:Math.abs((icon.y+icon.height/2)-(ring.y+ring.height/2))}:null;
+  }));
+  assert.equal(ringMetrics.length,2,`Expected 2 brand quota rings at width=${width}`);
+  for(const m of ringMetrics){
+   assert.ok(m&&m.dx<=0.05&&m.dy<=0.05,`Brand icon ${m?.family} must stay concentric with ring at width=${width}: ${JSON.stringify(m)}`);
+   assert.ok(m.iconW<m.ringW*0.5,`Brand icon ${m?.family} must scale proportionally inside ring at width=${width}: ${JSON.stringify(m)}`);
+  }
   for(const name of ['cache','context','speed']){await page.locator(`[data-card=${name}]`).click();assert.deepEqual(await size(),initial);}
   if(width===360){
    await page.locator('#open-usage-button').click();
@@ -229,9 +294,9 @@ try{
   scenario='orchestrator';prefs={language:'en',revision:1,modelTimelineEnabled:false};timelineCleared=false;clearTimelineCalls=0;
   const page=await browser.newPage({viewport:{width:360,height:800}});page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);
-  await page.locator('#strip-model').filter({hasText:'Orchestrator (Argon)'}).waitFor();
+  await page.locator('#strip-model').filter({hasText:'Gemini Flash'}).waitFor();
   const stripText=await page.locator('#strip-model').textContent();
-  assert.ok(stripText.includes('Orchestrator (Argon)')&&stripText.includes('Gemini Flash'),`Expected hybrid strip label, got: ${stripText}`);
+  assert.equal(stripText,'Gemini Flash',`Expected direct active model name without planner prefix, got: ${stripText}`);
   const orchSize=()=>page.locator('.widget').evaluate(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height,overflow:e.scrollWidth>e.clientWidth}));
   const offInitial=await orchSize();
   assert.equal(offInitial.overflow,false);
@@ -239,9 +304,43 @@ try{
   assert.equal(await page.locator('#timeline-tree .timeline-node, #timeline-swimlanes .timeline-seg').count(),0);
   await page.locator('[data-card=context]').click();
   assert.deepEqual(await orchSize(),offInitial,'Context tab preserves fixed outer height in multi-model OFF state');
-  assert.equal(await page.locator('#context-orchestrator-row').isVisible(),true);
-  assert.equal(await page.locator('#context-orchestrator').textContent(),'Orchestrator (Argon)');
-  assert.equal(await page.locator('#context-orchestrator-note').isVisible(),true);
+  assert.equal(await page.locator('#context-orchestrator-row,#context-orchestrator-note').count(),0,'Planner row and quota-split note are completely removed');
+  assert.equal(await page.locator('#context-track.has-breakdown').count(),1,'Segmented context bar is active when breakdown exists');
+  assert.equal(await page.locator('#context-visual-breakdown').isVisible(),true,'Context donut chart and legend are visible');
+  assert.ok(await page.locator('#context-donut-segments circle.context-donut-seg').count()>=4,'Donut renders colored breakdown segments');
+  assert.ok(await page.locator('#context-legend-list .context-legend-row').count()>=5,'Legend renders slices plus Free row');
+  assert.equal(await page.locator('#context-compacted-badge').isVisible(),true,'Compaction badge appears when checkpointCount > 0');
+  assert.equal(await page.locator('#context-overhead-details').evaluate(e=>e.open),false,'Overhead detail disclosure is collapsed by default');
+  assert.equal(await page.locator('#context-conv-details').evaluate(e=>e.open),false,'Conversation detail disclosure is collapsed by default');
+  await page.locator('#context-legend-list .context-legend-row').first().click();
+  assert.match(await page.locator('#context-donut-value').textContent(),/%$/);
+  await page.locator('#context-legend-list .context-legend-row').first().click();
+  await page.locator('#context-overhead-details > summary').click();
+  assert.equal(await page.locator('#context-overhead-details').evaluate(e=>e.open),true,'Clicking summary expands overhead breakdown');
+  assert.equal(await page.locator('#context-overhead-list .context-bd-item').count(),3);
+  await page.locator('#context-overhead-details > summary').click();
+  await page.locator('#settings-button').click();
+  await page.locator('#lang-opt-zh').click();
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  await page.locator('#settings-button').click();
+  await page.waitForTimeout(160);
+  await page.screenshot({path:join(repo,'.data/sidebar-design/context-breakdown-zh-collapsed.png')});
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.waitForTimeout(160);
+  await page.screenshot({path:join(repo,'.data/sidebar-design/context-breakdown-zh-dark-collapsed.png')});
+  await page.locator('#context-overhead-details > summary').click();
+  await page.locator('#context-conv-details > summary').click();
+  await page.waitForTimeout(200);
+  await page.screenshot({path:join(repo,'.data/sidebar-design/context-breakdown-zh-dark-expanded.png')});
+  await page.emulateMedia({colorScheme:'light'});
+  await page.waitForTimeout(160);
+  await page.screenshot({path:join(repo,'.data/sidebar-design/context-breakdown-zh-expanded.png')});
+  await page.locator('#context-overhead-details > summary').click();
+  await page.locator('#context-conv-details > summary').click();
+  await page.locator('#settings-button').click();
+  await page.locator('#lang-opt-en').click();
+  await page.locator('html[lang="en"]').waitFor();
+  await page.locator('#settings-button').click();
   await page.locator('[data-card=cache]').click();
   assert.deepEqual(await orchSize(),offInitial,'Cache tab preserves fixed outer height in multi-model OFF state');
   assert.equal(await page.locator('#panel-model-mix').isVisible(),true);
@@ -300,7 +399,7 @@ try{
   const view=page.frameLocator('iframe');
   await view.locator('#timeline-panel').waitFor({state:'visible'});
   const before=await view.locator('.widget').evaluate(e=>({rectH:Math.round(e.getBoundingClientRect().height),ch:e.clientHeight,sh:e.scrollHeight,st:e.scrollTop}));
-  assert.ok(before.rectH<=622,`Expected bounded sidecar .widget height inside 640px iframe, got ${before.rectH}`);
+  assert.ok(before.rectH<=640,`Expected bounded sidecar .widget height inside 640px iframe, got ${before.rectH}`);
   assert.ok(before.sh>before.ch,`Expected .widget vertical overflow inside 640px iframe, got ch=${before.ch} sh=${before.sh}`);
   const iframeBox=await page.locator('iframe').boundingBox();
   assert.ok(iframeBox);

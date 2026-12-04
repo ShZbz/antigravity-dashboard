@@ -39,6 +39,69 @@ export function validateFontScaleInput(input: Record<string, unknown>): void {
   }
 }
 
+export const INLINE_CARD_KEYS = [
+  'inlineShowSpeed',
+  'inlineShowCache',
+  'inlineShowContext',
+] as const;
+
+export type InlineCardKey = (typeof INLINE_CARD_KEYS)[number];
+
+export interface InlineCardVisibility {
+  inlineShowSpeed: boolean;
+  inlineShowCache: boolean;
+  inlineShowContext: boolean;
+}
+
+/**
+ * Resolve an inline bottom-bar card visibility flag, defaulting to `true`.
+ */
+export function resolveInlineCardVisible(value: unknown, fallback = true): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/**
+ * Resolve all three bottom-bar card visibility flags from a partial preferences payload.
+ */
+export function resolveInlineCardVisibility(
+  prefs?: Partial<Record<InlineCardKey, unknown>> | null,
+): InlineCardVisibility {
+  return {
+    inlineShowSpeed: resolveInlineCardVisible(prefs?.inlineShowSpeed, true),
+    inlineShowCache: resolveInlineCardVisible(prefs?.inlineShowCache, true),
+    inlineShowContext: resolveInlineCardVisible(prefs?.inlineShowContext, true),
+  };
+}
+
+/**
+ * Validate any inline card visibility keys present on a partial preference payload.
+ */
+export function validateInlineCardInput(input: Record<string, unknown>): void {
+  for (const key of INLINE_CARD_KEYS) {
+    if (!Object.hasOwn(input, key)) continue;
+    if (typeof input[key] !== 'boolean') {
+      throw new Error('Invalid inline card preference');
+    }
+  }
+}
+
+/**
+ * Resolve the main-window top-right header quota display visibility flag, defaulting to `true`.
+ */
+export function resolveHeaderQuotaVisible(value: unknown, fallback = true): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/**
+ * Validate `inlineShowHeaderQuota` if present on a partial preference payload.
+ */
+export function validateHeaderQuotaInput(input: Record<string, unknown>): void {
+  if (!Object.hasOwn(input, 'inlineShowHeaderQuota')) return;
+  if (typeof input.inlineShowHeaderQuota !== 'boolean') {
+    throw new Error('Invalid header quota preference');
+  }
+}
+
 export const PREFERENCE_KEYS = [
   'language',
   'languageGuideDismissed',
@@ -46,6 +109,8 @@ export const PREFERENCE_KEYS = [
   'modelTimelineEnabled',
   'debugLaunchEnabled',
   ...FONT_SCALE_KEYS,
+  ...INLINE_CARD_KEYS,
+  'inlineShowHeaderQuota',
 ] as const;
 
 export type PreferenceKey = (typeof PREFERENCE_KEYS)[number];
@@ -62,6 +127,10 @@ export interface PreferencesState {
   usageFontScale?: number;
   sidebarFontScale?: number;
   inlineFontScale?: number;
+  inlineShowSpeed?: boolean;
+  inlineShowCache?: boolean;
+  inlineShowContext?: boolean;
+  inlineShowHeaderQuota?: boolean;
   revision: number;
 }
 
@@ -77,6 +146,10 @@ export interface PreferencesUpdateInput {
   usageFontScale?: number;
   sidebarFontScale?: number;
   inlineFontScale?: number;
+  inlineShowSpeed?: boolean;
+  inlineShowCache?: boolean;
+  inlineShowContext?: boolean;
+  inlineShowHeaderQuota?: boolean;
 }
 
 /**

@@ -7,6 +7,7 @@ import type {
 } from '../../contracts/index.ts';
 import type { DashboardI18n, PreferencesController } from '../i18n/index.ts';
 import type { MixMetricKind, PartitionedModelSlice } from '../shared/model-donut.ts';
+import type { QuotaRingsController } from '../shared/quota-rings.ts';
 import type { AgPulseThemeAttachment } from '../theme/index.ts';
 import type { SettingsPopoverHandle } from './settings-popover.ts';
 
@@ -57,6 +58,9 @@ export interface PanelState {
   mixHoverId: string | null;
   lastMixSig: string | null;
   mixDisplayModels: PartitionedModelSlice[];
+  ctxSliceActiveId: string | null;
+  ctxSliceHoverId: string | null;
+  lastCtxBreakdownSig: string | null;
   timelineEnabled: boolean;
   timelineEpoch: number;
   timelineBusy: boolean;
@@ -77,6 +81,7 @@ export interface PanelDomContext {
   state: PanelState;
   language: DashboardI18n;
   preferences: PreferencesController;
+  quotaRings?: QuotaRingsController | null;
   settingsPopover?: SettingsPopoverHandle | null;
   themeController: AgPulseThemeAttachment;
   setThemeController: (next: AgPulseThemeAttachment) => void;

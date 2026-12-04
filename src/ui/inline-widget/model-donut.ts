@@ -149,7 +149,7 @@ export function renderQuotaSection(
       'background',
       typeof remaining === 'number' && remaining < 0.05
         ? 'var(--pulse-danger)'
-        : typeof remaining === 'number' && remaining < 0.2
+        : typeof remaining === 'number' && remaining < 0.25
           ? 'var(--pulse-warning)'
           : '',
     );

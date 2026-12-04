@@ -20,13 +20,33 @@ function resolveFontScale(value, fallback = 1) {
   const clamped = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, value));
   return Math.round(clamped * 100) / 100;
 }
+var INLINE_CARD_KEYS = [
+  "inlineShowSpeed",
+  "inlineShowCache",
+  "inlineShowContext"
+];
+function resolveInlineCardVisible(value, fallback = true) {
+  return typeof value === "boolean" ? value : fallback;
+}
+function resolveInlineCardVisibility(prefs) {
+  return {
+    inlineShowSpeed: resolveInlineCardVisible(prefs?.inlineShowSpeed, true),
+    inlineShowCache: resolveInlineCardVisible(prefs?.inlineShowCache, true),
+    inlineShowContext: resolveInlineCardVisible(prefs?.inlineShowContext, true)
+  };
+}
+function resolveHeaderQuotaVisible(value, fallback = true) {
+  return typeof value === "boolean" ? value : fallback;
+}
 var PREFERENCE_KEYS = [
   "language",
   "languageGuideDismissed",
   "usageGuideDismissed",
   "modelTimelineEnabled",
   "debugLaunchEnabled",
-  ...FONT_SCALE_KEYS
+  ...FONT_SCALE_KEYS,
+  ...INLINE_CARD_KEYS,
+  "inlineShowHeaderQuota"
 ];
 
 // src/platform/paths.ts
@@ -2836,6 +2856,8 @@ function saveDebugLaunchPrefSync(home, enabled) {
     usageFontScale: resolveFontScale(raw.usageFontScale),
     sidebarFontScale: resolveFontScale(raw.sidebarFontScale),
     inlineFontScale: resolveFontScale(raw.inlineFontScale),
+    ...resolveInlineCardVisibility(raw),
+    inlineShowHeaderQuota: resolveHeaderQuotaVisible(raw.inlineShowHeaderQuota, true),
     revision: Math.max(Date.now(), prevRev + 1)
   });
 }

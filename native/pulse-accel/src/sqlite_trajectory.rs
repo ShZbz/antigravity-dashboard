@@ -53,9 +53,38 @@ pub struct DecodedTrajectoryMeta {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct DecodedContextSection {
+    pub key: &'static str,
+    pub tokens: i64,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DecodedConversationBreakdown {
+    pub user_tokens: i64,
+    pub assistant_tokens: i64,
+    pub tool_tokens: i64,
+    pub system_tokens: i64,
+    pub checkpoint_tokens: i64,
+    pub error_tokens: i64,
+    pub message_count: i64,
+    pub checkpoint_count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DecodedContextBreakdown {
+    pub instructions_and_tools_tokens: i64,
+    pub conversation_tokens: i64,
+    pub total_tokens: i64,
+    pub overhead_sections: Vec<DecodedContextSection>,
+    pub conversation: Option<DecodedConversationBreakdown>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct DecodedContextWindow {
     pub estimated_tokens_used: Option<i64>,
     pub max_context_tokens: Option<i64>,
+    pub breakdown: Option<DecodedContextBreakdown>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -345,6 +374,247 @@ pub fn decode_trajectory_metadata(buf: &[u8]) -> DecodedTrajectoryMeta {
     out
 }
 
+fn clamp_non_negative_tokens(v: Option<i64>) -> i64 {
+    match v {
+        Some(n) if n > 0 => n.min(MAX_SAFE_INT as i64),
+        _ => 0,
+    }
+}
+
+fn classify_context_section_key(category: Option<i32>, name: Option<&str>) -> &'static str {
+    if let Some(cat) = category {
+        match cat {
+            1 => return "system_prompt",
+            2 => return "tools",
+            3 => return "rules",
+            4 => return "mcp_tools",
+            5 => return "skills",
+            6 => return "subagents",
+            7 => return "chat_messages",
+            9 => return "plugins",
+            _ => {}
+        }
+    }
+    if let Some(raw) = name {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "system prompt" | "system_prompt" => return "system_prompt",
+            "tools" => return "tools",
+            "rules" => return "rules",
+            "mcp tools" | "mcp_tools" => return "mcp_tools",
+            "skills" => return "skills",
+            "subagents" => return "subagents",
+            "plugins" => return "plugins",
+            "chat messages" | "chat_messages" | "conversation" => return "chat_messages",
+            _ => {}
+        }
+    }
+    "other"
+}
+
+fn classify_chat_item_into_conv(label: Option<&str>, tokens: i64, conv: &mut DecodedConversationBreakdown) {
+    conv.message_count = conv.message_count.saturating_add(1);
+    let kind = label
+        .map(|raw| {
+            let trimmed = raw.trim();
+            match trimmed.rsplit_once(':') {
+                Some((_, suffix)) => suffix.trim(),
+                None => trimmed,
+            }
+        })
+        .unwrap_or("");
+    let upper = kind.to_ascii_uppercase();
+    match upper.as_str() {
+        "USER_INPUT" => {
+            conv.user_tokens = conv.user_tokens.saturating_add(tokens);
+        }
+        "PLANNER_RESPONSE" => {
+            conv.assistant_tokens = conv.assistant_tokens.saturating_add(tokens);
+        }
+        "CHECKPOINT" => {
+            conv.checkpoint_tokens = conv.checkpoint_tokens.saturating_add(tokens);
+            conv.checkpoint_count = conv.checkpoint_count.saturating_add(1);
+        }
+        "SYSTEM_MESSAGE" | "EPHEMERAL_MESSAGE" => {
+            conv.system_tokens = conv.system_tokens.saturating_add(tokens);
+        }
+        "ERROR_MESSAGE" => {
+            conv.error_tokens = conv.error_tokens.saturating_add(tokens);
+        }
+        _ => {
+            conv.tool_tokens = conv.tool_tokens.saturating_add(tokens);
+        }
+    }
+}
+
+fn decode_context_breakdown_item(buf: &[u8]) -> (Option<String>, i64) {
+    let mut pos = 0;
+    let mut label: Option<String> = None;
+    let mut tokens: i64 = 0;
+    while let Some((field_num, wire_type)) = read_tag(buf, &mut pos) {
+        match (field_num, wire_type) {
+            (1, WIRE_LEN) => {
+                label = read_string_lossy(buf, &mut pos);
+            }
+            (3, WIRE_VARINT) => {
+                tokens = clamp_non_negative_tokens(read_varint_i64(buf, &mut pos));
+            }
+            _ => {
+                if !skip_field(buf, &mut pos, wire_type) {
+                    break;
+                }
+            }
+        }
+    }
+    (label, tokens)
+}
+
+fn decode_context_breakdown(buf: &[u8]) -> Option<DecodedContextBreakdown> {
+    let mut pos = 0;
+    let mut total_tokens: i64 = 0;
+    let mut instructions_and_tools_tokens: i64 = 0;
+    let mut conversation_tokens: i64 = 0;
+    let mut overhead_map: HashMap<&'static str, (i64, i64)> = HashMap::new();
+    let mut conv = DecodedConversationBreakdown::default();
+
+    while let Some((field_num, wire_type)) = read_tag(buf, &mut pos) {
+        match (field_num, wire_type) {
+            (1, WIRE_LEN) => {
+                if let Some(sec_buf) = read_len_delimited(buf, &mut pos) {
+                    let mut spos = 0;
+                    let mut name: Option<String> = None;
+                    let mut category: Option<i32> = None;
+                    let mut is_fixed: Option<bool> = None;
+                    let mut sec_tokens: i64 = 0;
+                    let mut raw_items: Vec<(Option<String>, i64)> = Vec::new();
+                    while let Some((sf, swt)) = read_tag(sec_buf, &mut spos) {
+                        match (sf, swt) {
+                            (1, WIRE_LEN) => {
+                                name = read_string_lossy(sec_buf, &mut spos);
+                            }
+                            (2, WIRE_VARINT) => {
+                                category = read_varint_i32(sec_buf, &mut spos);
+                            }
+                            (3, WIRE_VARINT) => {
+                                if let Some(v) = read_varint(sec_buf, &mut spos) {
+                                    is_fixed = Some(v != 0);
+                                }
+                            }
+                            (4, WIRE_VARINT) => {
+                                sec_tokens = clamp_non_negative_tokens(read_varint_i64(sec_buf, &mut spos));
+                            }
+                            (5, WIRE_LEN) => {
+                                if let Some(item_buf) = read_len_delimited(sec_buf, &mut spos) {
+                                    raw_items.push(decode_context_breakdown_item(item_buf));
+                                }
+                            }
+                            _ => {
+                                if !skip_field(sec_buf, &mut spos, swt) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let key = classify_context_section_key(category, name.as_deref());
+                    let is_conversation = key == "chat_messages"
+                        || (is_fixed == Some(false) && category != Some(1) && category != Some(2) && category != Some(3) && category != Some(4) && category != Some(5) && category != Some(6) && category != Some(9));
+                    if is_conversation {
+                        conversation_tokens = conversation_tokens.saturating_add(sec_tokens);
+                        for (item_label, item_tokens) in &raw_items {
+                            classify_chat_item_into_conv(item_label.as_deref(), *item_tokens, &mut conv);
+                        }
+                    } else if sec_tokens > 0 || !raw_items.is_empty() {
+                        instructions_and_tools_tokens =
+                            instructions_and_tools_tokens.saturating_add(sec_tokens);
+                        let entry = overhead_map.entry(key).or_insert((0, 0));
+                        entry.0 = entry.0.saturating_add(sec_tokens);
+                        entry.1 = entry.1.saturating_add(raw_items.len() as i64);
+                    }
+                }
+            }
+            (2, WIRE_VARINT) => {
+                total_tokens = clamp_non_negative_tokens(read_varint_i64(buf, &mut pos));
+            }
+            _ => {
+                if !skip_field(buf, &mut pos, wire_type) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if total_tokens <= 0 {
+        total_tokens = instructions_and_tools_tokens.saturating_add(conversation_tokens);
+    }
+    if total_tokens <= 0 && instructions_and_tools_tokens <= 0 && conversation_tokens <= 0 {
+        return None;
+    }
+
+    let mut overhead_sections: Vec<DecodedContextSection> = overhead_map
+        .into_iter()
+        .filter(|(_, (tokens, _))| *tokens > 0)
+        .map(|(key, (tokens, item_count))| DecodedContextSection {
+            key,
+            tokens,
+            item_count,
+        })
+        .collect();
+    overhead_sections.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.key.cmp(b.key)));
+
+    let conversation = if conv.message_count > 0 {
+        Some(conv)
+    } else {
+        None
+    };
+
+    Some(DecodedContextBreakdown {
+        instructions_and_tools_tokens,
+        conversation_tokens,
+        total_tokens,
+        overhead_sections,
+        conversation,
+    })
+}
+
+fn context_breakdown_to_json(bd: &DecodedContextBreakdown) -> Value {
+    let sections: Vec<Value> = bd
+        .overhead_sections
+        .iter()
+        .map(|s| {
+            let mut obj = Map::new();
+            obj.insert("key".to_string(), json!(s.key));
+            obj.insert("tokens".to_string(), json!(s.tokens));
+            if s.item_count > 0 {
+                obj.insert("itemCount".to_string(), json!(s.item_count));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    let mut m = Map::new();
+    m.insert(
+        "instructionsAndToolsTokens".to_string(),
+        json!(bd.instructions_and_tools_tokens),
+    );
+    m.insert("conversationTokens".to_string(), json!(bd.conversation_tokens));
+    m.insert("totalTokens".to_string(), json!(bd.total_tokens));
+    if !sections.is_empty() {
+        m.insert("overheadSections".to_string(), Value::Array(sections));
+    }
+    if let Some(ref c) = bd.conversation {
+        let mut cm = Map::new();
+        cm.insert("userTokens".to_string(), json!(c.user_tokens));
+        cm.insert("assistantTokens".to_string(), json!(c.assistant_tokens));
+        cm.insert("toolTokens".to_string(), json!(c.tool_tokens));
+        cm.insert("systemTokens".to_string(), json!(c.system_tokens));
+        cm.insert("checkpointTokens".to_string(), json!(c.checkpoint_tokens));
+        cm.insert("errorTokens".to_string(), json!(c.error_tokens));
+        cm.insert("messageCount".to_string(), json!(c.message_count));
+        cm.insert("checkpointCount".to_string(), json!(c.checkpoint_count));
+        m.insert("conversation".to_string(), Value::Object(cm));
+    }
+    Value::Object(m)
+}
+
 fn decode_context_window(buf: &[u8]) -> DecodedContextWindow {
     let mut out = DecodedContextWindow::default();
     let mut pos = 0;
@@ -352,6 +622,11 @@ fn decode_context_window(buf: &[u8]) -> DecodedContextWindow {
         match (field_num, wire_type) {
             (1, WIRE_VARINT) => {
                 out.estimated_tokens_used = read_varint_i64(buf, &mut pos);
+            }
+            (3, WIRE_LEN) => {
+                if let Some(sub) = read_len_delimited(buf, &mut pos) {
+                    out.breakdown = decode_context_breakdown(sub);
+                }
             }
             (4, WIRE_VARINT) => {
                 out.max_context_tokens = read_varint_i64(buf, &mut pos);
@@ -1433,6 +1708,7 @@ fn synthesize_generators_from_steps(
                 synthesized_context = Some(DecodedContextWindow {
                     estimated_tokens_used: Some(used),
                     max_context_tokens: max_ctx,
+                    breakdown: None,
                 });
             }
         }
@@ -2056,8 +2332,17 @@ pub fn read_sqlite_trajectory_from_conn_budgeted(
         synthesize_generators_from_steps(&bare_steps, &raw_gens)
     };
 
+    let last_breakdown_gen_idx = effective_gens.iter().rposition(|g| {
+        g.chat_model
+            .as_ref()
+            .and_then(|c| c.chat_start_metadata.as_ref())
+            .and_then(|csm| csm.context_window_metadata.as_ref())
+            .and_then(|cw| cw.breakdown.as_ref())
+            .is_some()
+    });
+
     let mut projected_gens: Vec<Value> = Vec::with_capacity(effective_gens.len());
-    for g in &effective_gens {
+    for (gen_pos, g) in effective_gens.iter().enumerate() {
         let mut g_obj = Map::new();
         if !g.step_indices.is_empty() {
             g_obj.insert("stepIndices".to_string(), json!(g.step_indices));
@@ -2113,6 +2398,11 @@ pub fn read_sqlite_trajectory_from_conn_budgeted(
                     }
                     if let Some(max) = cw.max_context_tokens {
                         cw_obj.insert("maxContextTokens".to_string(), json!(max));
+                    }
+                    if Some(gen_pos) == last_breakdown_gen_idx {
+                        if let Some(ref bd) = cw.breakdown {
+                            cw_obj.insert("breakdown".to_string(), context_breakdown_to_json(bd));
+                        }
                     }
                     if !cw_obj.is_empty() {
                         csm_obj.insert(
@@ -2227,6 +2517,57 @@ pub fn read_sqlite_conversation_meta_json(
 ) -> Option<String> {
     let conn = open_readonly_db(db_path)?;
     let val = read_sqlite_conversation_meta_from_conn(&conn, conversation_id)?;
+    serde_json::to_string(&val).ok()
+}
+
+pub fn read_sqlite_context_breakdown_from_conn(conn: &Connection) -> Option<Value> {
+    let mut stmt = conn
+        .prepare("SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8")
+        .ok()?;
+    let rows = stmt
+        .query_map([], |row| {
+            let idx: i64 = row.get(0)?;
+            let data: Option<Vec<u8>> = row.get(1)?;
+            Ok((idx, data))
+        })
+        .ok()?;
+    for item in rows {
+        let Ok((idx, Some(data))) = item else {
+            continue;
+        };
+        let decoded = decode_generator_metadata(idx, &data);
+        let Some(csm) = decoded
+            .chat_model
+            .as_ref()
+            .and_then(|c| c.chat_start_metadata.as_ref())
+        else {
+            continue;
+        };
+        let Some(cw) = csm.context_window_metadata.as_ref() else {
+            continue;
+        };
+        let Some(bd) = cw.breakdown.as_ref() else {
+            continue;
+        };
+        let mut out = Map::new();
+        if let Some(est) = cw.estimated_tokens_used {
+            out.insert("estimatedTokensUsed".to_string(), json!(est));
+        }
+        if let Some(max) = cw.max_context_tokens {
+            out.insert("maxContextTokens".to_string(), json!(max));
+        }
+        if let Some(ref ca) = csm.created_at {
+            out.insert("createdAt".to_string(), json!(ca));
+        }
+        out.insert("breakdown".to_string(), context_breakdown_to_json(bd));
+        return Some(Value::Object(out));
+    }
+    None
+}
+
+pub fn read_sqlite_context_breakdown_json(db_path: &str) -> Option<String> {
+    let conn = open_readonly_db(db_path)?;
+    let val = read_sqlite_context_breakdown_from_conn(&conn)?;
     serde_json::to_string(&val).ok()
 }
 
@@ -2607,5 +2948,135 @@ mod tests {
             assert!(!is_valid_cache_provider(Some(invalid)), "expected {invalid} to be invalid");
         }
         assert!(!is_valid_cache_provider(None));
+    }
+
+    #[test]
+    fn test_context_window_breakdown_decoding() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "pulse_accel_ctx_breakdown_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_path);
+        let db_path_str = tmp_path.to_str().unwrap();
+
+        let conn = Connection::open(&tmp_path).expect("open temp db");
+        conn.execute_batch(
+            "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+             CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+        )
+        .expect("create tables");
+
+        // Build ContextBreakdown (field 3 of ContextWindowMetadata)
+        let mut bd_bytes = Vec::new();
+        // Section 1: Tools (cat=2, is_fixed=1, tokens=18200, 2 items)
+        let mut tool_item1 = Vec::new();
+        encode_str(1, "secret_tool_name_do_not_leak", &mut tool_item1);
+        encode_u64(3, 9000, &mut tool_item1);
+        let mut tool_item2 = Vec::new();
+        encode_str(1, "another_tool", &mut tool_item2);
+        encode_u64(3, 9200, &mut tool_item2);
+        let mut sec_tools = Vec::new();
+        encode_str(1, "Tools", &mut sec_tools);
+        encode_u64(2, 2, &mut sec_tools);
+        encode_u64(3, 1, &mut sec_tools);
+        encode_u64(4, 18200, &mut sec_tools);
+        encode_bytes(5, &tool_item1, &mut sec_tools);
+        encode_bytes(5, &tool_item2, &mut sec_tools);
+        encode_bytes(1, &sec_tools, &mut bd_bytes);
+
+        // Section 2: System Prompt (cat=1, is_fixed=1, tokens=12800)
+        let mut sec_sys = Vec::new();
+        encode_str(1, "System Prompt", &mut sec_sys);
+        encode_u64(2, 1, &mut sec_sys);
+        encode_u64(3, 1, &mut sec_sys);
+        encode_u64(4, 12800, &mut sec_sys);
+        encode_bytes(1, &sec_sys, &mut bd_bytes);
+
+        // Section 3: Chat Messages (cat=7, tokens=215567)
+        let mut sec_chat = Vec::new();
+        encode_str(1, "Chat Messages", &mut sec_chat);
+        encode_u64(2, 7, &mut sec_chat);
+        encode_u64(4, 215567, &mut sec_chat);
+        for (lbl, tok) in [
+            ("266: CHECKPOINT", 6767u64),
+            ("0: USER_INPUT", 12400),
+            ("267: PLANNER_RESPONSE", 45200),
+            ("268: GENERIC", 148000),
+            ("269: SYSTEM_MESSAGE", 2200),
+            ("270: ERROR_MESSAGE", 1000),
+        ] {
+            let mut item = Vec::new();
+            encode_str(1, lbl, &mut item);
+            encode_u64(3, tok, &mut item);
+            encode_bytes(5, &item, &mut sec_chat);
+        }
+        encode_bytes(1, &sec_chat, &mut bd_bytes);
+        encode_u64(2, 246567, &mut bd_bytes);
+
+        let mut cw_bytes = Vec::new();
+        encode_u64(1, 246567, &mut cw_bytes);
+        encode_bytes(3, &bd_bytes, &mut cw_bytes);
+        encode_u64(4, 512000, &mut cw_bytes);
+
+        let mut csm_bytes = Vec::new();
+        encode_bytes(4, &encode_timestamp(1776429002, 0), &mut csm_bytes);
+        encode_bytes(10, &cw_bytes, &mut csm_bytes);
+
+        let mut usage_bytes = Vec::new();
+        encode_u64(2, 1000, &mut usage_bytes);
+        encode_u64(3, 250, &mut usage_bytes);
+        let mut chat_model_bytes = Vec::new();
+        encode_bytes(4, &usage_bytes, &mut chat_model_bytes);
+        encode_bytes(9, &csm_bytes, &mut chat_model_bytes);
+        let mut gen_bytes = Vec::new();
+        encode_bytes(1, &chat_model_bytes, &mut gen_bytes);
+
+        // Insert two identical gen rows to verify trajectory only attaches breakdown to last row
+        conn.execute("INSERT INTO gen_metadata (idx, data) VALUES (0, ?1)", [&gen_bytes])
+            .unwrap();
+        conn.execute("INSERT INTO gen_metadata (idx, data) VALUES (1, ?1)", [&gen_bytes])
+            .unwrap();
+        drop(conn);
+
+        let side_json = read_sqlite_context_breakdown_json(db_path_str).expect("breakdown json");
+        assert!(!side_json.contains("secret_tool_name_do_not_leak"));
+        let side: Value = serde_json::from_str(&side_json).unwrap();
+        assert_eq!(side["estimatedTokensUsed"], 246567);
+        assert_eq!(side["maxContextTokens"], 512000);
+        let bd = &side["breakdown"];
+        assert_eq!(bd["instructionsAndToolsTokens"], 31000);
+        assert_eq!(bd["conversationTokens"], 215567);
+        assert_eq!(bd["totalTokens"], 246567);
+        let sections = bd["overheadSections"].as_array().unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0]["key"], "tools");
+        assert_eq!(sections[0]["tokens"], 18200);
+        assert_eq!(sections[0]["itemCount"], 2);
+        assert_eq!(sections[1]["key"], "system_prompt");
+        assert_eq!(sections[1]["tokens"], 12800);
+        let conv = &bd["conversation"];
+        assert_eq!(conv["userTokens"], 12400);
+        assert_eq!(conv["assistantTokens"], 45200);
+        assert_eq!(conv["toolTokens"], 148000);
+        assert_eq!(conv["systemTokens"], 2200);
+        assert_eq!(conv["checkpointTokens"], 6767);
+        assert_eq!(conv["errorTokens"], 1000);
+        assert_eq!(conv["messageCount"], 6);
+        assert_eq!(conv["checkpointCount"], 1);
+
+        let traj_json =
+            read_sqlite_trajectory_json(db_path_str, "11111111-2222-3333-4444-555555555555", false)
+                .expect("traj json");
+        let traj: Value = serde_json::from_str(&traj_json).unwrap();
+        let gens = traj["trajectory"]["generatorMetadata"].as_array().unwrap();
+        assert_eq!(gens.len(), 2);
+        assert!(gens[0]["chatModel"]["chatStartMetadata"]["contextWindowMetadata"]["breakdown"].is_null());
+        assert_eq!(
+            gens[1]["chatModel"]["chatStartMetadata"]["contextWindowMetadata"]["breakdown"]["totalTokens"],
+            246567
+        );
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

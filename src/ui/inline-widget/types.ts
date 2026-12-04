@@ -137,6 +137,7 @@ export interface WidgetWindow extends Window {
   agPulseHost?: RuntimeBridgeApi;
   __agPulseInlineInstalled?: boolean;
   __agPulseOpenUsage?: () => boolean;
+  __agPulseSyncPreferences?: (prefs: PreferencesSnapshot) => void;
   __agPulseDispose?: () => void;
   __agPulseI18nFactory?: (initialLanguage: string | null) => WidgetLanguage;
   __agPulseThemeFactory?: () => WidgetThemeFactory;

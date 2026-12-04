@@ -1,4 +1,10 @@
-import type { LanguageCode, PreferencesSnapshot, QuotaGroup, RuntimeBridgeApi } from '../../contracts/index.ts';
+import type {
+  InlineCardVisibility,
+  LanguageCode,
+  PreferencesSnapshot,
+  QuotaGroup,
+  RuntimeBridgeApi,
+} from '../../contracts/index.ts';
 import { setAttr, setText } from '../../shared/dom.ts';
 import { compact } from '../../shared/format.ts';
 import type { CardInteractionController } from './card-interactions.ts';
@@ -169,6 +175,7 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
 }
 
 export function renderWidgetTree(params: {
+  node?: HTMLElement | null;
   root: ShadowRoot;
   polling: WidgetPollingState;
   usageDashboard: UsageDashboardHandle | null;
@@ -177,10 +184,11 @@ export function renderWidgetTree(params: {
   composer: ComposerMatch | null;
   surface: WidgetSurface | undefined;
   language: WidgetLanguage;
+  cardVisibility?: InlineCardVisibility;
   onSelectGroup: (groupId: string, trigger: HTMLElement | null) => void;
   onAfterRender: (group: QuotaGroup | undefined) => void;
 }): QuotaGroup | undefined {
-  const { root, polling, usageDashboard, cards, chosen, composer, surface, language } = params;
+  const { node, root, polling, usageDashboard, cards, chosen, composer, surface, language, cardVisibility } = params;
   const data = polling.data;
   if (!data) return undefined;
   polling.syncConversation();
@@ -198,14 +206,16 @@ export function renderWidgetTree(params: {
   const activeGroup = selectQuotaGroup(groups, chosen, composer, data);
   renderGroupSelector(root, groups, activeGroup, language, params.onSelectGroup);
 
-  renderSpeedContextCacheCards({
+  const { visibleCount } = renderSpeedContextCacheCards({
     root,
     data,
     composer,
     lastConversation: polling.lastConversation,
     surface,
     language,
+    cardVisibility,
   });
+  node?.classList.toggle('cards-all-hidden', visibleCount === 0);
 
   const muModels = Array.isArray(data.speed?.modelUsage?.models) ? data.speed.modelUsage.models : [];
   renderModelDonut(root, muModels, language);
@@ -223,7 +233,7 @@ export function renderWidgetTree(params: {
 }
 
 const LAYOUT_RELEVANT_SELECTOR =
-  'button,[role="button"],a[href],input,select,[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[id="antigravity.agentSidePanelInputBox"]';
+  'button,[role="button"],a[href],input,select,[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[id="antigravity.agentSidePanelInputBox"],[data-testid="pane-titlebar-toolbar"],[data-testid="toggle-aux-sidebar"],[data-testid="sidecar-iframe-slot"],[data-testid="sidecar-iframe"],[data-testid="aux-pane-split"],[data-sidecar-id]';
 
 function isLayoutRelevantNode(candidate: Node): boolean {
   if (candidate.nodeType !== 1) return false;
@@ -231,51 +241,68 @@ function isLayoutRelevantNode(candidate: Node): boolean {
   return el.matches(LAYOUT_RELEVANT_SELECTOR) || Boolean(el.querySelector(LAYOUT_RELEVANT_SELECTOR));
 }
 
-function isRelevantMutation(record: MutationRecord, node: HTMLElement | null): boolean {
+function isRelevantMutation(
+  record: MutationRecord,
+  node: HTMLElement | null,
+  headerNode: HTMLElement | null,
+): boolean {
   const target = record.target;
   if (target === node || node?.contains(target)) return false;
-  if (!node?.isConnected) return true;
-  if (target.contains(node) || node.parentElement?.contains(target)) return true;
-    if (record.type === 'attributes') {
-      const attr = record.attributeName;
-      if (
-        attr === 'data-cascade-id' ||
-        attr === 'data-testid' ||
-        attr === 'hidden' ||
-        attr === 'inert' ||
-        attr === 'contenteditable'
-      ) {
-        return true;
-      }
-      if (attr === 'style' || attr === 'class') {
-        return target.nodeType === 1 && (target as Element).matches(LAYOUT_RELEVANT_SELECTOR);
-      }
-      return isLayoutRelevantNode(target);
+  if (target === headerNode || headerNode?.contains(target)) return false;
+  if (!node?.isConnected && !headerNode?.isConnected) return true;
+  if (node && (target.contains(node) || node.parentElement?.contains(target))) return true;
+  if (headerNode && (target.contains(headerNode) || headerNode.parentElement?.contains(target))) return true;
+  if (record.type === 'attributes') {
+    const attr = record.attributeName;
+    if (
+      attr === 'data-cascade-id' ||
+      attr === 'data-testid' ||
+      attr === 'data-sidecar-id' ||
+      attr === 'hidden' ||
+      attr === 'inert' ||
+      attr === 'contenteditable'
+    ) {
+      return true;
     }
-    for (const added of record.addedNodes) {
-      if (isLayoutRelevantNode(added)) return true;
+    if (attr === 'style' || attr === 'class') {
+      return target.nodeType === 1 && (target as Element).matches(LAYOUT_RELEVANT_SELECTOR);
     }
-    for (const removed of record.removedNodes) {
-      if (removed === node || (removed.nodeType === 1 && (removed as Element).contains(node))) return true;
-      if (isLayoutRelevantNode(removed)) return true;
-    }
-    return false;
+    return isLayoutRelevantNode(target);
   }
+  for (const added of record.addedNodes) {
+    if (isLayoutRelevantNode(added)) return true;
+  }
+  for (const removed of record.removedNodes) {
+    if (
+      removed === node ||
+      removed === headerNode ||
+      (removed.nodeType === 1 &&
+        ((node && (removed as Element).contains(node)) ||
+          (headerNode && (removed as Element).contains(headerNode))))
+    ) {
+      return true;
+    }
+    if (isLayoutRelevantNode(removed)) return true;
+  }
+  return false;
+}
 
 export function bindHostLifecycleListeners(params: {
   getNode: () => HTMLElement | null;
+  getHeaderNode?: () => HTMLElement | null;
   shouldTrackScroll?: () => boolean;
   scheduleLayout: () => void;
   hideCards: () => void;
 }): () => void {
-  const { getNode, shouldTrackScroll, scheduleLayout, hideCards } = params;
+  const { getNode, getHeaderNode, shouldTrackScroll, scheduleLayout, hideCards } = params;
   const observer = new MutationObserver((records) => {
     const node = getNode();
-    if (!node?.isConnected) {
+    const headerNode = getHeaderNode?.() ?? null;
+    if (!node?.isConnected && !headerNode?.isConnected) {
       if (records.length > 0) scheduleLayout();
       return;
     }
-    if (records.some((record) => isRelevantMutation(record, node))) {
+    if (records.some((record) => isRelevantMutation(record, node, headerNode))) {
       scheduleLayout();
     }
   });
@@ -290,6 +317,7 @@ export function bindHostLifecycleListeners(params: {
       'inert',
       'data-cascade-id',
       'data-testid',
+      'data-sidecar-id',
       'data-tooltip-id',
       'aria-label',
       'role',

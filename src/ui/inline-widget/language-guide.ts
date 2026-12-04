@@ -24,19 +24,22 @@ export function connectWidgetPreferences(params: {
   guide: LanguageGuideController;
   getPreferences: () => Promise<PreferencesSnapshot>;
   setPreferences: (input: PreferencesUpdateInput) => Promise<PreferencesSnapshot>;
+  onPreferences?: (value: PreferencesSnapshot) => void;
   onApplied: () => void;
   onReady: () => void;
 }): PreferencesConnection {
-  const { language, guide, getPreferences, setPreferences, onApplied, onReady } = params;
+  const { language, guide, getPreferences, setPreferences, onPreferences, onApplied, onReady } = params;
   const preferences = language.connectPreferences({
     read: async () => {
       const value = await getPreferences();
       guide.sync(value);
+      onPreferences?.(value);
       return value;
     },
     write: async (input) => {
       const value = await setPreferences(input);
       guide.sync(value);
+      onPreferences?.(value);
       return value;
     },
     cache: (value) => localSet('ag-pulse-language', value),
@@ -112,6 +115,7 @@ export class LanguageGuideController {
     const composer = this.deps.getComposer();
     const tip = root?.getElementById('language-guide') as HTMLElement | null;
     if (!tip || !root) return;
+    const button = root.querySelector<HTMLElement>('[data-card="context"]');
     const visible =
       !this.deps.isDisposed() &&
       this.guideReady &&
@@ -119,12 +123,13 @@ export class LanguageGuideController {
       !this.guideOpened &&
       !this.deps.getCardName() &&
       Boolean(node?.isConnected) &&
+      !node?.classList.contains('cards-all-hidden') &&
+      Boolean(button && !button.hidden) &&
       ['main', 'ide'].includes(composer?.kind ?? '') &&
       node?.dataset.layout === 'ready' &&
       node.style.visibility !== 'hidden';
     const entering = visible && tip.hidden;
     cardVisibility(tip, visible);
-    const button = root.querySelector<HTMLElement>('[data-card="context"]');
     if (button) {
       if (visible) button.setAttribute('aria-describedby', 'language-guide');
       else button.removeAttribute('aria-describedby');

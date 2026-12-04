@@ -68,7 +68,9 @@ async function checkSurfaces(page,scope,inline){
     for(const text of ['foreground','chip','muted','subtle','label','control-text','emphasis'])for(const surface of ['card','background','control']){
       result.ratios.push({text,surface,ratio:ratio(luminance(rgb(text)),luminance(rgb(surface)))});
     }
-    result.gradient=getComputedStyle(root.querySelector('#context-card')).backgroundImage;
+    const cardStyle=getComputedStyle(root.querySelector('#context-card'));
+    result.gradient=cardStyle.backgroundImage;
+    result.surface=cardStyle.backgroundColor;
     return result;
   });
   const wait=async expected=>{
@@ -87,7 +89,7 @@ async function checkSurfaces(page,scope,inline){
       ['light','#e8efff','oklch(95% 0.02 260)','#dce8ff','rgb(232, 239, 255)']
     ]){
       await set(...fixture.slice(0,4));const state=await wait(fixture[4]);
-      assert.ok(state.gradient.includes(state.card),'Actual hover-card gradient must use the host surface');
+      assert.ok(state.surface===state.card||state.gradient.includes(state.card),'Actual hover-card surface must use the host surface');
       assert.equal(state.menu,state.card,'Quota menu must follow the card surface');
       assert.ok(state.ratios.every(item=>item.ratio>=4.5),JSON.stringify(state));
       assert.equal(await scope.locator('#context-summary').textContent(),before);
@@ -106,8 +108,8 @@ async function checkSurfaces(page,scope,inline){
       document.querySelector('.rounded-composer').style.background='transparent';
       document.body.style.background='transparent';
     });
-    await wait('rgb(28, 29, 31)');
-    assert.equal((await inspect()).card,'rgb(42, 44, 47)');
+    await wait('rgb(24, 25, 27)');
+    assert.equal((await inspect()).card,'rgb(31, 32, 35)');
   }finally{
     previewHostTheme={};
     await page.evaluate(({saved,mode,inline})=>{
@@ -280,7 +282,7 @@ try {
       assert.equal(layering.popover,true);await page.mouse.move(layering.x,layering.y);await page.waitForTimeout(180);
       assert.equal(await host.locator(`#${card}-card`).isVisible(),true);
       const foreground=await host.locator(`#${card}-card`).evaluate(e=>getComputedStyle(e).color);
-      assert.equal(foreground,mode==='light'?'rgb(32, 38, 49)':'rgb(225, 227, 231)');
+      assert.equal(foreground,mode==='light'?'rgb(28, 32, 40)':'rgb(236, 238, 241)');
       await host.locator(`#${card}-card`).screenshot({path:join(output,`${mode}-${card}.png`)});
     }
     await contextChip.hover();await host.locator('#card-language-zh').click();
@@ -346,7 +348,7 @@ try {
     await page.waitForFunction(mode=>document.documentElement.dataset.pulseTheme===mode,mode);
     for(const card of ['speed','cache','context']) {
       await page.locator(`[data-card=${card}]`).click();await page.locator(`#${card}-card`).waitFor({state:'visible'});
-      assert.equal(await page.locator(`#${card}-card`).evaluate(e=>getComputedStyle(e).color),mode==='light'?'rgb(32, 38, 49)':'rgb(225, 227, 231)');
+      assert.equal(await page.locator(`#${card}-card`).evaluate(e=>getComputedStyle(e).color),mode==='light'?'rgb(28, 32, 40)':'rgb(236, 238, 241)');
     }
     await page.screenshot({path:join(output,`${mode}-panel.png`)});
   }

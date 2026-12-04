@@ -13,7 +13,10 @@ var aliases = /* @__PURE__ */ new Map([
   ["model_placeholder_m526", "Gemini 4 Hydrogen (Medium)"],
   ["model_placeholder_m527", "Gemini 4 Hydrogen (Low)"],
   ["model_placeholder_m528", "Gemini 4 Hydrogen (XHigh)"],
+  ["model_placeholder_m530", "Gemini 4 Hydrogen (High)"],
   ["model_placeholder_m532", "Gemini 4 Neon (High)"],
+  ["model_placeholder_m535", "Gemini 4 Neon (XHigh)"],
+  ["model_placeholder_m437", "Gemini 4 Carbon (Medium)"],
   ["model_placeholder_m400", "Claude Opus 5.5 (Low)"],
   ["model_placeholder_m401", "Claude Opus 5.5 (Medium)"],
   ["model_placeholder_m402", "Claude Opus 5.5 (High)"],
@@ -129,6 +132,86 @@ function modelContextCapacity(model) {
 function modelCompressionLimit(_model) {
   return null;
 }
+var ALLOWED_BREAKDOWN_SECTION_KEYS = /* @__PURE__ */ new Set([
+  "system_prompt",
+  "tools",
+  "rules",
+  "mcp_tools",
+  "skills",
+  "subagents",
+  "plugins",
+  "other"
+]);
+function safeContextBreakdown(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value;
+  const rawOverhead = count(raw.instructionsAndToolsTokens);
+  const rawConv = count(raw.conversationTokens);
+  if (rawOverhead === null && rawConv === null) return null;
+  const instructionsAndToolsTokens = rawOverhead ?? 0;
+  const conversationTokens = rawConv ?? 0;
+  const sum = instructionsAndToolsTokens + conversationTokens;
+  const rawTotal = count(raw.totalTokens);
+  const totalTokens = rawTotal !== null && rawTotal > 0 ? rawTotal : sum;
+  if (totalTokens <= 0 && instructionsAndToolsTokens <= 0 && conversationTokens <= 0) return null;
+  let overheadSections;
+  if (Array.isArray(raw.overheadSections)) {
+    const merged = /* @__PURE__ */ new Map();
+    for (const item of raw.overheadSections.slice(0, 16)) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item;
+      const key = typeof rec.key === "string" ? rec.key : null;
+      if (!key || !ALLOWED_BREAKDOWN_SECTION_KEYS.has(key)) continue;
+      const tokens = count(rec.tokens);
+      if (tokens === null || tokens <= 0) continue;
+      const itemCount = count(rec.itemCount) ?? 0;
+      const prev = merged.get(key);
+      if (prev) {
+        prev.tokens = Math.min(Number.MAX_SAFE_INTEGER, prev.tokens + tokens);
+        prev.itemCount = Math.min(Number.MAX_SAFE_INTEGER, prev.itemCount + itemCount);
+      } else {
+        merged.set(key, { tokens, itemCount });
+      }
+    }
+    if (merged.size > 0) {
+      overheadSections = [...merged.entries()].map(
+        ([key, val]) => val.itemCount > 0 ? { key, tokens: val.tokens, itemCount: val.itemCount } : { key, tokens: val.tokens }
+      ).sort((a, b) => b.tokens - a.tokens || a.key.localeCompare(b.key));
+    }
+  }
+  let conversation;
+  if (raw.conversation && typeof raw.conversation === "object" && !Array.isArray(raw.conversation)) {
+    const c = raw.conversation;
+    const userTokens = count(c.userTokens) ?? 0;
+    const assistantTokens = count(c.assistantTokens) ?? 0;
+    const toolTokens = count(c.toolTokens) ?? 0;
+    const systemTokens = count(c.systemTokens) ?? 0;
+    const checkpointTokens = count(c.checkpointTokens) ?? 0;
+    const errorTokens = count(c.errorTokens) ?? 0;
+    const messageCount = count(c.messageCount) ?? 0;
+    const checkpointCount = count(c.checkpointCount) ?? 0;
+    const convSum = userTokens + assistantTokens + toolTokens + systemTokens + checkpointTokens + errorTokens;
+    if (messageCount > 0 || convSum > 0) {
+      conversation = {
+        userTokens,
+        assistantTokens,
+        toolTokens,
+        systemTokens,
+        checkpointTokens,
+        errorTokens,
+        messageCount,
+        checkpointCount
+      };
+    }
+  }
+  return {
+    instructionsAndToolsTokens,
+    conversationTokens,
+    totalTokens,
+    ...overheadSections ? { overheadSections } : {},
+    ...conversation ? { conversation } : {}
+  };
+}
 function contextMetrics(metadata, { model = null, sampledAt = null } = {}) {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
   const meta = metadata;
@@ -137,6 +220,7 @@ function contextMetrics(metadata, { model = null, sampledAt = null } = {}) {
   if (usedTokens === null) return null;
   const maxTokens = rawMax !== null && rawMax > 0 ? rawMax : null;
   const reference = modelContextReference(model);
+  const breakdown = safeContextBreakdown(meta.breakdown);
   return {
     usedTokens,
     maxTokens,
@@ -155,14 +239,19 @@ function contextMetrics(metadata, { model = null, sampledAt = null } = {}) {
     model: formatModelName(model),
     sampledAt: typeof sampledAt === "string" && Number.isFinite(Date.parse(sampledAt)) ? new Date(sampledAt).toISOString() : null,
     source: "Antigravity context window metadata",
-    estimated: true
+    estimated: true,
+    ...breakdown ? { breakdown } : {}
   };
 }
 function safeContext(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value;
   return contextMetrics(
-    { estimatedTokensUsed: raw.usedTokens, maxContextTokens: raw.maxTokens },
+    {
+      estimatedTokensUsed: raw.usedTokens,
+      maxContextTokens: raw.maxTokens,
+      breakdown: raw.breakdown
+    },
     { model: raw.model, sampledAt: raw.sampledAt }
   );
 }
@@ -174,5 +263,6 @@ export {
   modelContextCapacity,
   modelContextReference,
   normalizeModelId,
-  safeContext
+  safeContext,
+  safeContextBreakdown
 };
