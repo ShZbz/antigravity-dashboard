@@ -2,6 +2,7 @@ import type { RuntimeBridgeApi } from '../../contracts/index.ts';
 import { openSidebarPanel, readDesktopConversationId } from '../host-adapter/index.ts';
 import {
   badgeTextRects,
+  composerLayout,
   findFallbackMatches,
   findPrimaryMatches,
   findSubagentMatches,
@@ -48,6 +49,7 @@ function isComposerStillValid(previous: ComposerMatch): boolean {
   if (previous.box && (!previous.box.isConnected || !isElementVisible(previous.box))) return false;
   if (previous.model && (!previous.model.isConnected || !isElementVisible(previous.model))) return false;
   if (previous.anchor && (!previous.anchor.isConnected || !isElementVisible(previous.anchor))) return false;
+  if (!composerLayout(previous)) return false;
   // Re-probe if focus moved to a different visible composer editor.
   const active = document.activeElement;
   if (
@@ -65,9 +67,10 @@ function isComposerStillValid(previous: ComposerMatch): boolean {
 export function findComposer(
   previous: ComposerMatch | null,
   surface: WidgetSurface | undefined,
+  allowFastPath = false,
 ): ComposerMatch | null {
   if (surface) return surface.findComposer(previous);
-  if (previous && isComposerStillValid(previous)) {
+  if (allowFastPath && previous && isComposerStillValid(previous)) {
     return previous;
   }
   const semanticEditors = Array.from(

@@ -278,7 +278,7 @@ const DISCOVERY_OBSERVE_OPTS: MutationObserverInit = {
   ],
 };
 
-// Once mounted, drop global style/class/aria-label/role/tooltip attribute churn;
+// Once mounted, drop global style/class/role attribute churn;
 // ResizeObserver on composer/aux-split + childList/structural attributes handle reflows.
 const MOUNTED_OBSERVE_OPTS: MutationObserverInit = {
   childList: true,
@@ -290,6 +290,8 @@ const MOUNTED_OBSERVE_OPTS: MutationObserverInit = {
     'data-cascade-id',
     'data-testid',
     'data-sidecar-id',
+    'data-tooltip-id',
+    'aria-label',
     'contenteditable',
   ],
 };

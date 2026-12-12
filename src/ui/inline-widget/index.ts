@@ -71,6 +71,7 @@ export default function installAgPulseInlineWidget(): void {
   let chosen = localGet('ag-pulse-group');
   let group: QuotaGroup | undefined;
   let composer: ComposerMatch | null = null;
+  let composerDirty = true;
   let layoutFrame: number | null = null;
   let usageDashboard: UsageDashboardHandle | null = null;
   let updateMenu: UpdateMenuHandle | null = null;
@@ -280,10 +281,11 @@ export default function installAgPulseInlineWidget(): void {
   }
 
   function scheduleLayout(): void {
+    composerDirty = true;
     if (layoutFrame !== null) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = null;
-      mount();
+      mount(false);
       fit();
       cards.position();
     });
@@ -296,6 +298,7 @@ export default function installAgPulseInlineWidget(): void {
   function unmountWidget(): void {
     density.reset(node);
     composer = null;
+    composerDirty = true;
     resizeObserver?.disconnect();
     pendingUsageOpen = null;
     if (!node) return;
@@ -410,7 +413,7 @@ export default function installAgPulseInlineWidget(): void {
     return true;
   }
 
-  function mount(): void {
+  function mount(allowFastPath = false): void {
     const hadHeader = Boolean(headerQuota?.isConnected);
     const hasHeader = Boolean(headerQuota?.mount());
     if (hasHeader && !hadHeader && !polling.data) {
@@ -421,8 +424,9 @@ export default function installAgPulseInlineWidget(): void {
     // during reflows and park the host if the app replaces the input subtree.
     if (parkUsageModalNode(node, usageDashboard)) return;
 
-    const found = findComposer(composer, surface);
+    const found = findComposer(composer, surface, allowFastPath && !composerDirty);
     if (!found) { unmountWidget(); return; }
+    composerDirty = false;
     composer = prepareComposerMatch(
       found, composer, (f) => captureNative(f, surface), surface ? (f) => surface.nativeReserve(f) : undefined,
     );
@@ -496,7 +500,7 @@ export default function installAgPulseInlineWidget(): void {
   });
   const runHeartbeat = (): void => {
     if (document.hidden) return;
-    mount();
+    mount(true);
     fit(false);
     polling.tick(group);
     headerQuota?.tick(false);
@@ -513,6 +517,10 @@ export default function installAgPulseInlineWidget(): void {
   win.__agPulseSyncPreferences = (prefs: PreferencesSnapshot) => {
     if (polling.isDisposed) return;
     syncWidgetPreferences(prefs, { renderIfChanged: true });
+  };
+
+  const onDomReady = (): void => {
+    mount();
   };
 
   win.__agPulseDispose = () => {
@@ -534,7 +542,7 @@ export default function installAgPulseInlineWidget(): void {
     updateMenu?.dispose();
     headerQuota?.dispose();
     node?.remove();
-    document.removeEventListener('DOMContentLoaded', mount);
+    document.removeEventListener('DOMContentLoaded', onDomReady);
     node = null;
     root = null;
     composer = null;
@@ -544,6 +552,9 @@ export default function installAgPulseInlineWidget(): void {
     delete win.__agPulseDispose;
   };
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
-  else mount();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+  } else {
+    mount();
+  }
 }
