@@ -705,7 +705,7 @@ test('installDesktop preserves Python update-lock inode without unlinking it and
     'accounts.push({id:"all",name:"\\u5168\\u90E8\\u8D26\\u53F7 (\\u6C47\\u603B)",email:"\\u5168\\u90E8\\u8D26\\u53F7 (\\u6C47\\u603B)",active:activeScope==="all"})}';
   assert.equal(
     sanitizeUsageMjs(minifiedNoSemi),
-    'accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" })}',
+    'accounts.push({id:"all",name:"All Accounts (Aggregated)",email:"All Accounts (Aggregated)",active:activeScope==="all"})}',
   );
 
   // 2. Python update-lock.py sentinel ('0') in plugins parent is probed non-destructively (never unlinked)

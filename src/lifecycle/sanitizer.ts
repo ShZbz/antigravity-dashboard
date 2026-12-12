@@ -44,7 +44,7 @@ const ALL_ACCOUNTS_LABEL_RE =
 export function sanitizeUsageMjs(text: string): string {
   return text.replace(
     ALL_ACCOUNTS_LABEL_RE,
-    'accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" })$5',
+    'accounts.push({id:"all",name:"All Accounts (Aggregated)",email:"All Accounts (Aggregated)",active:activeScope==="all"})$5',
   );
 }
 

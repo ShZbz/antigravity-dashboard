@@ -9,7 +9,7 @@ use pulse_core::common::parallel::try_parallel_map;
 use regex::{Captures, Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 
-const SANITIZE_USAGE_MJS_REPLACEMENT: &str = r#"accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" })"#;
+const SANITIZE_USAGE_MJS_REPLACEMENT: &str = r#"accounts.push({id:"all",name:"All Accounts (Aggregated)",email:"All Accounts (Aggregated)",active:activeScope==="all"})"#;
 const SANITIZE_ACCOUNTS_TS_REPLACEMENT: &str = "accounts.push({ id: 'all', name: 'All Accounts (Aggregated)', email: 'All Accounts (Aggregated)', active: activeScope === 'all' })";
 const SANITIZE_MULTI_TEST_SEARCH: &str = "assert.equal(accounts[0].name, '全部账号 (汇总)');";
 const SANITIZE_MULTI_TEST_REPLACE: &str =
