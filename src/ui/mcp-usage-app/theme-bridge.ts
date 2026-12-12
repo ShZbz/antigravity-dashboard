@@ -3,13 +3,15 @@ import {
   applyHostFonts,
   applyHostStyleVariables,
   type McpUiHostContext,
-} from '@modelcontextprotocol/ext-apps';
+} from './sep1865-client.ts';
 import type { HostThemeConfig } from '../../contracts/ipc.ts';
+import { DEFAULT_THEME_STYLE, resolveThemeStyle, type ThemeStyle } from '../../contracts/preferences.ts';
 import createAgPulseTheme, { type AgPulseThemeAttachment, type ThemeMode } from '../theme/index.ts';
 
 export interface McpThemeBridge {
   applyHostContext(ctx?: McpUiHostContext | null): void;
   setHostTheme(theme?: HostThemeConfig | null): void;
+  setThemeStyle(style?: ThemeStyle | null): void;
   dispose(): void;
 }
 
@@ -36,9 +38,10 @@ export function createMcpThemeBridge(targetHost: HTMLElement, shadowRoot: Shadow
   }
   ensureStyleElement(shadowRoot, 'ag-pulse-mcp-shadow-theme', themeController.shadowCss());
 
-  const attachment: AgPulseThemeAttachment = themeController.attach(targetHost);
+  const attachment: AgPulseThemeAttachment = themeController.attach(targetHost, { style: DEFAULT_THEME_STYLE });
   const mergedVars: Record<string, string | undefined> = {};
   let lastHostTheme: HostThemeConfig | null = null;
+  let currentStyle: ThemeStyle = DEFAULT_THEME_STYLE;
 
   const activeThemeMode = (): ThemeMode => {
     const attr = document.documentElement.getAttribute('data-theme');
@@ -51,11 +54,20 @@ export function createMcpThemeBridge(targetHost: HTMLElement, shadowRoot: Shadow
     if (mode === 'light' || mode === 'dark') {
       document.documentElement.dataset.pulseTheme = mode;
     }
+    document.documentElement.dataset.pulseStyle = currentStyle;
     const bg = targetHost.style.getPropertyValue('--pulse-background').trim();
     const fg = targetHost.style.getPropertyValue('--pulse-foreground').trim();
     if (document.body) {
-      document.body.style.background = bg || 'var(--color-background-primary, var(--pulse-background, #1c1d1f))';
-      document.body.style.color = fg || 'var(--color-text-primary, var(--pulse-foreground, #e1e3e7))';
+      document.body.style.background =
+        bg ||
+        (currentStyle === 'spectrum'
+          ? 'var(--pulse-background, #0e1218)'
+          : 'var(--color-background-primary, var(--pulse-background, #1c1d1f))');
+      document.body.style.color =
+        fg ||
+        (currentStyle === 'spectrum'
+          ? 'var(--pulse-foreground, #eef2f9)'
+          : 'var(--color-text-primary, var(--pulse-foreground, #e1e3e7))');
       document.body.style.fontFamily = 'var(--font-sans, system-ui, -apple-system, sans-serif)';
     }
   };
@@ -126,11 +138,18 @@ export function createMcpThemeBridge(targetHost: HTMLElement, shadowRoot: Shadow
     syncOuterDocument();
   };
 
+  const setThemeStyle = (style?: ThemeStyle | null): void => {
+    currentStyle = resolveThemeStyle(style, DEFAULT_THEME_STYLE);
+    attachment.setStyle(currentStyle);
+    syncOuterDocument();
+  };
+
   syncOuterDocument();
 
   return {
     applyHostContext,
     setHostTheme,
+    setThemeStyle,
     dispose() {
       attachment.dispose();
     },

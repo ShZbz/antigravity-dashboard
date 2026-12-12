@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import * as nativeBridge from '../platform/native-bridge.ts';
 import { linuxPorts, parseLsof, parseNetstat, type CommandRunner } from '../telemetry/discovery.ts';
 
 export interface IdeProcessRow {
@@ -24,6 +25,7 @@ export interface DiscoverIdeProcessesOptions {
   run?: CommandRunner;
   uid?: number;
   linuxPort?: (pid: number) => Promise<number[]>;
+  nativeDiscover?: () => string | null;
 }
 
 export interface DiscoverIdeLogOptions {
@@ -72,6 +74,57 @@ export function selectIdeServer(
   return { ...candidates[0], rootPid: root.ProcessId };
 }
 
+function parseNativeWin32IdeProcesses(
+  rawJson: string,
+): { rows: IdeProcessRow[]; ports: Map<number, number[]> } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson.replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { processes?: unknown }).processes)
+      ? (parsed as { processes: unknown[] }).processes
+      : null;
+  if (!list) return null;
+  const rows: IdeProcessRow[] = [];
+  const ports = new Map<number, number[]>();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') return null;
+    const rec = item as Record<string, unknown>;
+    const pid = typeof rec.ProcessId === 'number' ? rec.ProcessId : rec.pid;
+    const ppid = typeof rec.ParentProcessId === 'number' ? rec.ParentProcessId : rec.ppid;
+    const name = typeof rec.Name === 'string' ? rec.Name : rec.name;
+    const cmd = typeof rec.CommandLine === 'string' ? rec.CommandLine : rec.commandLine;
+    if (typeof pid !== 'number' || typeof ppid !== 'number' || typeof name !== 'string') {
+      return null;
+    }
+    rows.push({
+      ProcessId: pid,
+      ParentProcessId: ppid,
+      Name: name,
+      CommandLine: typeof cmd === 'string' ? cmd : '',
+    });
+    const rawPorts = Array.isArray(rec.listenPorts)
+      ? rec.listenPorts
+      : Array.isArray(rec.Ports)
+        ? rec.Ports
+        : null;
+    if (rawPorts) {
+      const valid: number[] = [];
+      for (const p of rawPorts) {
+        if (typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535 && !valid.includes(p)) {
+          valid.push(p);
+        }
+      }
+      if (valid.length) ports.set(pid, valid);
+    }
+  }
+  return { rows, ports };
+}
+
 /**
  * Discovers running Antigravity IDE processes, resolves listening ports, and selects the matching language server.
  */
@@ -82,27 +135,52 @@ export async function discoverIdeProcesses(
     run = exec,
     uid = (process as NodeJS.Process & { getuid?: () => number }).getuid?.(),
     linuxPort = linuxPorts,
+    nativeDiscover,
   }: DiscoverIdeProcessesOptions = {},
 ): Promise<DiscoveredIdeProcess> {
-  let rows: IdeProcessRow[];
-  let ports: Map<number, number[]>;
+  let rows: IdeProcessRow[] | null = null;
+  let ports: Map<number, number[]> | null = null;
 
   if (platform === 'win32') {
-    const script =
-      "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Antigravity IDE|language_server_windows_(x64|arm|arm64))\\.exe$' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
-    const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      windowsHide: true,
-      timeout: 8000,
-      maxBuffer: 2097152,
-    });
-    const parsed: unknown = r.stdout.trim() ? JSON.parse(r.stdout.replace(/^\uFEFF/, '')) : [];
-    rows = (Array.isArray(parsed) ? parsed : [parsed]) as IdeProcessRow[];
-    const netstat = await run('netstat.exe', ['-ano', '-p', 'tcp'], {
-      windowsHide: true,
-      timeout: 4000,
-      maxBuffer: 4194304,
-    });
-    ports = parseNetstat(netstat.stdout);
+    const discoverNative =
+      nativeDiscover ??
+      (run === exec
+        ? (nativeBridge as unknown as { discoverWindowsIdeProcessesJson?: () => string | null })
+            .discoverWindowsIdeProcessesJson
+        : undefined);
+    if (typeof discoverNative === 'function') {
+      try {
+        const raw = discoverNative();
+        if (typeof raw === 'string' && raw.trim()) {
+          const parsedNative = parseNativeWin32IdeProcesses(raw);
+          if (parsedNative && parsedNative.rows.length > 0 && parsedNative.ports.size > 0) {
+            rows = parsedNative.rows;
+            ports = parsedNative.ports;
+          }
+        }
+      } catch {
+        // Fall back to PowerShell + netstat below.
+      }
+    }
+    if (!rows || !ports) {
+      const script =
+        "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Antigravity IDE|language_server_windows_(x64|arm|arm64))\\.exe$' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
+      const [r, netstat] = await Promise.all([
+        run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+          windowsHide: true,
+          timeout: 8000,
+          maxBuffer: 2097152,
+        }),
+        run('netstat.exe', ['-ano', '-p', 'tcp'], {
+          windowsHide: true,
+          timeout: 4000,
+          maxBuffer: 4194304,
+        }),
+      ]);
+      const parsed: unknown = r.stdout.trim() ? JSON.parse(r.stdout.replace(/^\uFEFF/, '')) : [];
+      rows = (Array.isArray(parsed) ? parsed : [parsed]) as IdeProcessRow[];
+      ports = parseNetstat(netstat.stdout);
+    }
   } else {
     const { stdout } = await run('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,uid=,args='], {
       timeout: 8000,

@@ -183,11 +183,30 @@ dependencies = [
 name = "pulse-accel"
 version = "0.1.0"
 dependencies = [
+ "pulse-core",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "pulse-core"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sha2",
+]
+
+[[package]]
+name = "pulse-statusline"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

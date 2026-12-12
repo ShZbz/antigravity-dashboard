@@ -2,7 +2,7 @@ import type { LatestRateStatus, RateReason } from '../contracts/metrics.ts';
 
 // Summary-only timing checks: no chunk timestamps are exposed by this host.
 // These flags mean unmeasurable/suspect, not proof of upstream buffering.
-export const RATE_VERSION = 3;
+export const RATE_VERSION = 4;
 
 export const RATE_REASONS: readonly RateReason[] = [
   'token-scope',
@@ -46,6 +46,17 @@ const bufferedToolWindow = (sample: RateSample): boolean =>
   sample.ttft >= 1 &&
   sample.ttft / sample.duration >= 12;
 
+const bufferedShortNonToolWindow = (sample: RateSample): boolean =>
+  sample.duration !== null &&
+  sample.duration > 0 &&
+  sample.duration < 0.01 &&
+  sample.responseTokens !== null &&
+  sample.responseTokens > 0 &&
+  !(sample.hasTools || sample.toolOnly) &&
+  sample.ttft !== null &&
+  sample.ttft >= 1 &&
+  sample.ttft / sample.duration >= 100;
+
 export function classifyRates<T extends RateSample>(samples: T[]): T[] {
   const profiles = new Map<string, number[]>();
   for (const sample of samples) {
@@ -55,7 +66,8 @@ export function classifyRates<T extends RateSample>(samples: T[]): T[] {
       !(sample.duration >= 1) ||
       sample.tps === null ||
       !(sample.tps > 0) ||
-      bufferedToolWindow(sample)
+      bufferedToolWindow(sample) ||
+      bufferedShortNonToolWindow(sample)
     ) {
       continue;
     }
@@ -90,6 +102,11 @@ export function classifyRates<T extends RateSample>(samples: T[]): T[] {
     // in a short window after a much longer wait. Keep usage/TTFT, quarantine TPS.
     if (bufferedToolWindow(sample)) {
       sample.reasons.push('short-tool-window');
+    }
+    // Ultra-short (< 10ms) non-tool single-chunk flushes after a >= 1s wait
+    // produce extreme TPS spikes even when no same-model baseline exists yet.
+    if (bufferedShortNonToolWindow(sample)) {
+      sample.reasons.push('short-outlier');
     }
     const limit = limits.get(sample.profile);
     sample.outlier = limit !== undefined && sample.tps !== null && sample.tps > limit;

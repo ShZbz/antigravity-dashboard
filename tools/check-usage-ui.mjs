@@ -19,7 +19,7 @@ const fixture={accountKey:'fixture',today:'2026-10-11',timeZone:'Asia/Shanghai',
 const html=`<!doctype html><html><head><meta charset="utf-8">${ide?`<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'; style-src 'unsafe-inline'; require-trusted-types-for 'script'; trusted-types 'none'">`:''}<style>body{margin:0;background:#17181a;color:#ddd;font:13px 'Segoe UI';padding:50px}.rounded-composer{max-width:900px;margin:300px auto 0;background:#27282a;padding:12px;border-radius:18px}.editor{height:45px}.actions{display:flex;align-items:center;gap:5px}.left{display:flex;flex:1;min-width:0}.right{display:flex;gap:5px}button{background:transparent;border:0;color:inherit;height:28px}</style></head><body>${ide?'<div class="antigravity-agent-side-panel"><div id="conversation" role="region"><div data-testid="conversation-view" data-cascade-id="11111111-1111-1111-1111-111111111111"></div>':''}<div class="rounded-composer" ${ide?'id="antigravity.agentSidePanelInputBox"':''}><div class="editor" contenteditable="true" role="combobox" aria-label="Message input"></div><div class="actions"><div class="left"><button aria-label="Add context">＋</button><button data-testid="model-selector-trigger">Gemini 3.8 Flash</button></div><div class="right"><button aria-label="Record voice memo">♩</button><button aria-label="Send message">➜</button></div></div></div>${ide?'</div></div>':''}<script>
 history.replaceState({},'', '/c/11111111-1111-1111-1111-111111111111');window.testData=${JSON.stringify(fixture)};window.testPrefs={language:'zh-CN',languageGuideDismissed:true,revision:1};
 window.projectUsageCalls=0;window.projectDetailCalls=0;window.lastProjectUsageInput=null;window.lastProjectDetailInput=null;
-window.agPulseHost={getMetrics:async()=>({connection:'live',usage:testData,preferences:testPrefs,groups:[],speed:null}),getPreferences:async()=>testPrefs,setPreferences:async x=>{if(window.failGuideSave&&x.usageGuideDismissed)throw Error('Fixture save failure');return testPrefs={...testPrefs,...x,revision:testPrefs.revision+1};},switchAccount:async input=>{const next=input?.account||input?.id||'all';testData={...testData,accountKey:next,viewScope:next};return {success:true,active:next,activeAccount:next};},getProjectUsage:async input=>{window.projectUsageCalls++;window.lastProjectUsageInput=input;return {accountKey:input?.scope||'multi-suffix',from:'2026-10-11',to:'2026-10-11',scope:input?.scope||'current-account',unavailable:false,totalTokens:7500,requests:6,updatedAt:'2026-10-11T12:00:00Z',projects:[{projectKey:'ws:antigrative-dashboard',name:'antigrative-dashboard',kind:'project',conversationCount:2,uncached:3000,cacheRead:1500,cacheWrite:0,output:500,total:5000,requests:4},{projectKey:'cli',name:'cli',kind:'cli',conversationCount:1,uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1},{projectKey:'conversations',name:'conversations',kind:'conversations',conversationCount:1,uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1}],days:[{date:'2026-10-11',projects:{'ws:antigrative-dashboard':{uncached:3000,cacheRead:1500,cacheWrite:0,output:500,total:5000,requests:4},'cli':{uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1},'conversations':{uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1}}}]};},getProjectDetail:async input=>{window.projectDetailCalls++;window.lastProjectDetailInput=input;const extra=Array.from({length:11},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+3).padStart(12,'0'),title:'Extra main session '+(i+1)+' with an exceptionally long title that should ellipsis cleanly inside the donut legend',uncached:100,cacheRead:50,cacheWrite:0,output:20,total:170,requests:1,share:170/6870,lastActiveAt:'2026-10-11T09:00:00Z',isSubagent:false,isRemote:false}));return {projectKey:input.projectKey,projectName:'antigrative-dashboard',kind:'project',from:'2026-10-11',to:'2026-10-11',totalTokens:6870,requests:15,conversations:[{id:'11111111-1111-1111-1111-111111111111',title:'Fix navigation layout and overflow clipping for extraordinarily long conversation names',uncached:2000,cacheRead:1000,cacheWrite:0,output:300,total:3300,requests:3,share:3300/6870,lastActiveAt:'2026-10-11T10:00:00Z',isSubagent:false,isRemote:false,rootId:'11111111-1111-1111-1111-111111111111',rootTitle:'Fix navigation layout and overflow clipping for extraordinarily long conversation names'},{id:'22222222-2222-2222-2222-222222222222',title:'Fix navigation layout and overflow clipping for extraordinarily long conversation names · researcher',uncached:1000,cacheRead:500,cacheWrite:0,output:200,total:1700,requests:1,share:1700/6870,lastActiveAt:'2026-10-11T11:00:00Z',isSubagent:true,isRemote:false,parentId:'11111111-1111-1111-1111-111111111111',rootId:'11111111-1111-1111-1111-111111111111',rootTitle:'Fix navigation layout and overflow clipping for extraordinarily long conversation names',agentName:'researcher'},...extra]};}};
+window.agPulseHost={getMetrics:async()=>({connection:'live',usage:testData,preferences:testPrefs,groups:[],speed:null}),getPreferences:async()=>testPrefs,setPreferences:async x=>{if(window.failGuideSave&&x.usageGuideDismissed)throw Error('Fixture save failure');return testPrefs={...testPrefs,...x,revision:testPrefs.revision+1};},switchAccount:async input=>{const next=input?.account||input?.id||'all';testData={...testData,accountKey:next,viewScope:next};return {success:true,active:next,activeAccount:next};},getProjectUsage:async input=>{window.projectUsageCalls++;window.lastProjectUsageInput=input;return {accountKey:input?.scope||'multi-suffix',from:'2026-10-11',to:'2026-10-11',scope:input?.scope||'current-account',unavailable:false,totalTokens:7500,requests:6,updatedAt:'2026-10-11T12:00:00Z',projects:[{projectKey:'ws:antigrative-dashboard',name:'antigrative-dashboard',kind:'project',conversationCount:2,uncached:3000,cacheRead:1500,cacheWrite:0,output:500,total:5000,requests:4,models:{'Claude Opus 5.5 (High)':{uncached:2000,cacheRead:1000,cacheWrite:0,output:300,total:3300,requests:2},'Gemini 3.8 Flash (High)':{uncached:1000,cacheRead:500,cacheWrite:0,output:200,total:1700,requests:2}}},{projectKey:'cli',name:'cli',kind:'cli',conversationCount:1,uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1,models:{'Gemini 3.8 Flash':{uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1}}},{projectKey:'conversations',name:'conversations',kind:'conversations',conversationCount:1,uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1,models:{'Claude Opus 5.5 (High)':{uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1}}}],days:[{date:'2026-10-11',projects:{'ws:antigrative-dashboard':{uncached:3000,cacheRead:1500,cacheWrite:0,output:500,total:5000,requests:4,models:{'Claude Opus 5.5 (High)':{uncached:2000,cacheRead:1000,cacheWrite:0,output:300,total:3300,requests:2},'Gemini 3.8 Flash (High)':{uncached:1000,cacheRead:500,cacheWrite:0,output:200,total:1700,requests:2}}},'cli':{uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1,models:{'Gemini 3.8 Flash':{uncached:1000,cacheRead:300,cacheWrite:0,output:200,total:1500,requests:1}}},'conversations':{uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1,models:{'Claude Opus 5.5 (High)':{uncached:600,cacheRead:200,cacheWrite:0,output:200,total:1000,requests:1}}}}}]};},getProjectDetail:async input=>{window.projectDetailCalls++;window.lastProjectDetailInput=input;const extra=Array.from({length:11},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+3).padStart(12,'0'),title:'Extra main session '+(i+1)+' with an exceptionally long title that should ellipsis cleanly inside the donut legend',uncached:100,cacheRead:50,cacheWrite:0,output:20,total:170,requests:1,share:170/6870,lastActiveAt:'2026-10-11T09:00:00Z',isSubagent:false,isRemote:false}));return {projectKey:input.projectKey,projectName:'antigrative-dashboard',kind:'project',from:'2026-10-11',to:'2026-10-11',totalTokens:6870,requests:15,conversations:[{id:'11111111-1111-1111-1111-111111111111',title:'Fix navigation layout and overflow clipping for extraordinarily long conversation names',uncached:2000,cacheRead:1000,cacheWrite:0,output:300,total:3300,requests:3,share:3300/6870,lastActiveAt:'2026-10-11T10:00:00Z',isSubagent:false,isRemote:false,rootId:'11111111-1111-1111-1111-111111111111',rootTitle:'Fix navigation layout and overflow clipping for extraordinarily long conversation names'},{id:'22222222-2222-2222-2222-222222222222',title:'Fix navigation layout and overflow clipping for extraordinarily long conversation names · researcher',uncached:1000,cacheRead:500,cacheWrite:0,output:200,total:1700,requests:1,share:1700/6870,lastActiveAt:'2026-10-11T11:00:00Z',isSubagent:true,isRemote:false,parentId:'11111111-1111-1111-1111-111111111111',rootId:'11111111-1111-1111-1111-111111111111',rootTitle:'Fix navigation layout and overflow clipping for extraordinarily long conversation names',agentName:'researcher'},...extra]};}};
 ${ide?`window.__agPulseSurface=${invokeCjsFactory(surface,'surface')}`:''}${bindWindowFactory('__agPulseI18nFactory',sources[0],'i18n')}${bindWindowFactory('__agPulseThemeFactory',sources[1],'theme')}${bindWindowFactory('__agPulseUsageFactory',sources[3],'usage-ui')}${invokeCjsFactory(sources[2],'inline-widget')}
 </script></body></html>`;
 const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html;charset=utf-8');res.end(html);});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
@@ -31,16 +31,18 @@ try{
  await page.goto(`http://127.0.0.1:${server.address().port}`);
  // Navigation can briefly leave no discoverable composer while usage is
  // closed. Its restored entry must still own a functional, localized dialog.
- await page.locator('#usage-dashboard').waitFor({state:'attached'});
+ await page.locator('[data-card=cache]').waitFor({state:'visible'});
+ assert.equal(await page.locator('#open-usage').count(),1,'Initial composer mounts the lazy usage trigger');
  await page.evaluate(()=>document.querySelector('.rounded-composer').style.display='none');
  await page.locator('#ag-pulse-status-bar').waitFor({state:'detached'});
  await page.evaluate(()=>document.querySelector('.rounded-composer').style.display='');
  await page.locator('[data-card=cache]').waitFor({state:'visible'});
- assert.equal(await page.locator('#usage-dashboard').count(),1,'Restored composer must recreate the usage controller');
+ assert.equal(await page.locator('#open-usage').count(),1,'Restored composer must recreate the usage entry');
  for(const [choice,label,title] of [['en','View token usage','Token usage'],['zh','查看用量统计','用量统计']]){
   await page.locator('[data-card=context]').click();await page.locator(`#card-language-${choice}`).click();
   await page.waitForFunction(label=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-open-label').textContent===label,label);
   await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();
+  await page.locator('#usage-dashboard').waitFor({state:'attached'});
   assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
   assert.equal(await page.locator('#title').textContent(),title);
   await page.locator('#usage-dashboard #close').click();
@@ -88,15 +90,19 @@ try{
  await page.evaluate(()=>{document.querySelector('.editor').style.visibility='';document.getElementById('ag-pulse-status-bar').dataset.layout='ready';const original=agPulseHost.getMetrics;window.restoreUsageMetrics=original;agPulseHost.getMetrics=async input=>({...await original(input),usage:null});});
  await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-waiting').hidden);
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);assert.equal(await page.locator('#overview').isVisible(),false);assert.equal(await page.locator('#totals .value').first().textContent(),'—');
+ assert.equal(await page.locator('#totals .metric-cost').evaluateAll(ns=>ns.every(n=>n.hidden&&n.textContent==='')),true,'Waiting state clears and hides KPI metric-cost');
  await page.evaluate(()=>{agPulseHost.getMetrics=restoreUsageMetrics;});await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-waiting').hidden);
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
+ assert.equal(await page.locator('#totals .metric-cost').count(),4,'KPI strip renders 4 cost subtitles');
+ assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('$'),'KPI strip renders estimated USD cost');
  // A replaced composer must preserve the same account usage dialog and its
  // top-layer membership; closing it must restore the strip to the new input.
  await page.evaluate(()=>{const old=document.querySelector('.rounded-composer'),replacement=old.cloneNode(true);replacement.querySelector('#ag-pulse-status-bar')?.remove();window.savedUsageDialog=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard');old.replaceWith(replacement);});
  await page.waitForFunction(()=>savedUsageDialog.isConnected&&savedUsageDialog.matches(':popover-open'));
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n===savedUsageDialog&&n.open&&getComputedStyle(n).visibility==='visible'),true);
- const actionGeometry=await page.locator('#usage-dashboard .actions button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect(),c=b.querySelector('svg')||b.firstElementChild,i=c.getBoundingClientRect();return {width:r.width,height:r.height,y:r.y,hasSvg:Boolean(b.querySelector('svg')),iconWidth:i.width,iconHeight:i.height,offsetX:(i.left+i.width/2)-(r.left+r.width/2),offsetY:(i.top+i.height/2)-(r.top+r.height/2)};}));
- assert.equal(new Set(actionGeometry.map(b=>b.y)).size,1);for(const b of actionGeometry){assert.equal(b.width,32);assert.equal(b.height,32);if(b.hasSvg)assert.equal(b.iconHeight,16);assert.ok(Math.abs(b.offsetX)<=0.6);assert.ok(Math.abs(b.offsetY)<=0.6);}
+ const actionGeometry=await page.locator('#usage-dashboard .actions button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect(),c=b.querySelector('svg')||b.firstElementChild,i=c.getBoundingClientRect();return {id:b.id,isPill:b.classList.contains('action-pill'),width:r.width,height:r.height,y:r.y,hasSvg:Boolean(b.querySelector('svg')),iconWidth:i.width,iconHeight:i.height,offsetX:(i.left+i.width/2)-(r.left+r.width/2),offsetY:(i.top+i.height/2)-(r.top+r.height/2)};}));
+ assert.equal(await page.locator('#usage-dashboard #pricing-settings').isVisible(),true,'Pricing settings button is visible in header actions');
+ assert.equal(new Set(actionGeometry.map(b=>b.y)).size,1);for(const b of actionGeometry){assert.equal(b.height,32);if(!b.isPill){assert.equal(b.width,32);if(b.hasSvg)assert.equal(b.iconHeight,16);assert.ok(Math.abs(b.offsetX)<=0.6);assert.ok(Math.abs(b.offsetY)<=0.6);}else{assert.ok(b.width>=32,`Pill button ${b.id} must have >=32px width`);}}
  // Manual refresh must queue behind an automatic poll, then force a fresh
  // request. An instant success must still leave a visible rotation.
  await page.evaluate(()=>{const original=agPulseHost.getMetrics;window.refreshCalls=[];window.holdAuto=true;agPulseHost.getMetrics=async input=>{refreshCalls.push({force:input.force});if(holdAuto&&!input.force){holdAuto=false;await new Promise(resolve=>window.releaseAuto=resolve);}return original(input);};});
@@ -116,7 +122,110 @@ try{
  await page.locator('#year').click();await page.keyboard.press('Tab');assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
  assert.ok(await page.locator('#heat button').count()>360);assert.equal(await page.locator('#heat button[tabindex="0"]').count(),1);
  await page.locator('#heat button[tabindex="0"]').focus();await page.keyboard.press('ArrowUp');
+ await page.mouse.move(80,80);await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=0;});await page.locator('#title').click();
  await page.screenshot({path:join(repo,'.data/usage/fixture-overview.png')});
+ await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=p.scrollHeight;});
+ await page.screenshot({path:join(repo,'.data/usage/fixture-overview-bottom.png')});
+ await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=0;});
+ await page.locator('#style-opt-native').click();await page.waitForTimeout(180);
+ await page.screenshot({path:join(repo,'.data/usage/fixture-overview-native.png')});
+ await page.locator('#style-opt-spectrum').click();await page.waitForTimeout(180);
+
+ // Activity Overview high-density insights (#overview-insights): Cost Trend, Top Models, Cache Efficiency + Spectrum style
+ assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'spectrum','Usage dashboard defaults to spectrum theme style');
+ assert.equal(await page.locator('#style-opt-spectrum').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#totals .kpi-spark-svg').count(),3,'KPI strip renders 3 mini sparkline curves');
+ assert.equal(await page.locator('#totals .kpi-since').count(),1,'All-time KPI card displays first recorded date');
+ assert.equal(await page.locator('#pricing-code').textContent(),'USD','Pricing pill displays current currency code');
+ assert.equal(await page.locator('#ov-spark-bars .ov-spark-fill.is-peak').count(),1,'Highest-spend sparkline bar has spectrum peak highlight class');
+ const peakHeight=await page.locator('#ov-spark-bars .ov-spark-fill.is-peak').evaluate(n=>n.style.height);
+ assert.equal(peakHeight,'100%','Peak spectrum highlight marks the highest-spend bar (100% height) in the displayed range');
+ assert.equal(await page.locator('#ov-saved-pct-badge').isVisible(),true,'Cache savings displays green saved-percent badge');
+ assert.equal(await page.locator('#overview-insights').isVisible(),true,'Overview insights render above heatmap');
+ assert.ok((await page.locator('#ov-cost-total').textContent()).includes('$'),'Cost trend card displays USD total');
+ assert.ok((await page.locator('#ov-today-cost').textContent()).includes('$'),'Cost trend card displays today cost');
+ assert.equal(await page.locator('#ov-range-controls [data-ov-range="30d"]').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),30,'30d range renders 30 daily sparkline bars');
+ await page.locator('#ov-range-controls [data-ov-range="month"]').click();
+ assert.equal(await page.locator('#ov-range-controls [data-ov-range="month"]').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),11,'Month range renders 11 days for Oct 1..11');
+ await page.locator('#ov-range-controls [data-ov-range="all"]').click();
+ assert.equal(await page.locator('#ov-range-controls [data-ov-range="all"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#ov-spark-bars .ov-spark-bar').count())>=12,'All range aggregates into monthly sparkline bars');
+ await page.locator('#ov-range-controls [data-ov-range="30d"]').click();
+ assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),30);
+ const sparkTarget=page.locator('#ov-spark-bars .ov-spark-bar[data-from="2026-10-10"]');
+ await sparkTarget.hover();
+ assert.equal(await page.locator('#tip').isVisible(),true,'Sparkline hover opens tooltip');
+ assert.ok((await page.locator('#tip').textContent()).includes('2026-10-10')&&(await page.locator('#tip').textContent()).includes('$'),'Sparkline tooltip includes date and cost');
+ await page.mouse.move(80,80);
+ assert.ok((await page.locator('#ov-model-bar .ov-model-seg').count())>=1,'Top models stacked bar renders segments');
+ assert.ok((await page.locator('#ov-model-list .ov-model-row').count())>=1,'Top models list renders rows');
+ assert.equal(await page.locator('#ov-model-sort-controls [data-ov-model-sort="cost"]').getAttribute('aria-pressed'),'true');
+ await page.locator('#ov-model-sort-controls [data-ov-model-sort="tokens"]').click();
+ assert.equal(await page.locator('#ov-model-sort-controls [data-ov-model-sort="tokens"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#ov-model-list .ov-model-row').count())>=1);
+ await page.locator('#ov-model-sort-controls [data-ov-model-sort="cost"]').click();
+ assert.ok((await page.locator('#ov-cache-rate').textContent()).includes('%'),'Cache efficiency card shows hit rate %');
+ assert.ok((await page.locator('#ov-cache-saved').textContent()).includes('$'),'Cache efficiency card shows dollar savings');
+ assert.ok((await page.locator('#ov-active-days').textContent()).includes('/'),'Cache card shows active days ratio');
+ assert.ok((await page.locator('#ov-req-count').textContent()).includes('次'),'Cache card shows request count');
+
+ // Heatmap Token/Cost switch + upgraded selection bar with cost & model chips
+ assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#heat-summary').textContent()).includes('$'),'Heatmap summary appends annual estimated cost');
+ assert.ok((await page.locator('#selection-value').textContent()).includes('$'),'Selection bar includes estimated cost');
+ assert.equal(await page.locator('#selection-models').isVisible(),true,'Selection bar shows Top model chips');
+ assert.ok((await page.locator('#selection-models .selection-model-chip').count())>=1);
+ await page.locator('#heat-metric-controls [data-heat-metric="cost"]').click();
+ assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="cost"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#heat-sub').textContent()).includes('成本'),'Heatmap subtitle reflects cost coloring mode');
+ assert.ok((await page.locator('#heat button[data-level="4"]').count())>=1,'Cost heatmap renders scaled intensity cells');
+ await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').click();
+ assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').getAttribute('aria-pressed'),'true');
+
+ // Pricing Settings modal (<dialog id="pricing-modal">): open, Escape isolation, CNY+FX+price edit save, reset defaults
+ await page.locator('#usage-dashboard #pricing-settings').click();
+ assert.equal(await page.locator('#pricing-modal').evaluate(n=>n.tagName==='DIALOG'&&n.open),true,'Pricing modal opens as native dialog');
+ assert.equal(await page.locator('#pricing-unpriced-banner').isVisible(),true,'Unpriced fixture models show quick-add banner');
+ assert.equal(await page.locator('#pricing-table-head th[scope="col"]').count(),6,'Pricing table headers use scope=col');
+ await page.screenshot({path:join(repo,'.data/usage/fixture-pricing-modal.png')});
+ await page.keyboard.press('Escape');
+ assert.equal(await page.locator('#pricing-modal').evaluate(n=>n.open),false,'Escape closes pricing modal');
+ assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Escape on pricing modal must not close usage dashboard');
+ await page.locator('#ov-pricing-badge').click();
+ assert.equal(await page.locator('#pricing-modal').evaluate(n=>n.open),true,'Overview pricing badge opens pricing modal');
+ await page.locator('#pricing-currency-controls [data-pricing-currency="CNY"]').click();
+ assert.equal(await page.locator('#pricing-currency-controls [data-pricing-currency="CNY"]').getAttribute('aria-pressed'),'true');
+ await page.locator('#pricing-fx').fill('7.5');
+ const flashInputRate=page.locator('input[data-pricing-model="Gemini 3.8 Flash"][data-pricing-field="input"]');
+ await flashInputRate.fill('1.5');
+ assert.equal(await page.locator('button[data-pricing-reset="Gemini 3.8 Flash"]').isVisible(),true,'Edited built-in model shows per-row Reset button');
+ await page.locator('#pricing-save').click();
+ await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('pricing-modal').open);
+ assert.equal(await page.evaluate(()=>testPrefs.costCurrency),'CNY','Saved currency persisted to preferences');
+ assert.equal(await page.evaluate(()=>testPrefs.costExchangeRate),7.5,'Saved FX rate persisted to preferences');
+ assert.equal(await page.evaluate(()=>testPrefs.customModelPrices?.['Gemini 3.8 Flash']?.input),1.5,'Saved custom model rate persisted to preferences');
+ assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('¥'),'KPI cost reflects CNY currency');
+ assert.ok((await page.locator('#ov-cost-total').textContent()).includes('¥'),'Overview cost total reflects CNY currency');
+ assert.ok((await page.locator('#heat-summary').textContent()).includes('¥'),'Heatmap summary reflects CNY currency');
+ await page.locator('#usage-dashboard #pricing-settings').click();
+ await page.locator('#pricing-reset-all').click();
+ await page.locator('#pricing-save').click();
+ await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('pricing-modal').open);
+ assert.equal(await page.evaluate(()=>testPrefs.costCurrency),'USD','Reset all defaults restores USD currency');
+ assert.equal(await page.evaluate(()=>testPrefs.costExchangeRate),7.2,'Reset all defaults restores 7.2 FX rate');
+ assert.equal(await page.evaluate(()=>Object.keys(testPrefs.customModelPrices||{}).length),0,'Reset all defaults clears custom model prices');
+ assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('$'),'UI switches back to USD after reset');
+
+ // Sparkline bar click drills down into Details for that date
+ await page.locator('#ov-spark-bars .ov-spark-bar[data-from="2026-10-10"]').click();
+ assert.equal(await page.locator('#details-tab').getAttribute('aria-selected'),'true','Sparkline click drills into details tab');
+ assert.equal(await page.locator('#reset-drilldown').isVisible(),true,'Sparkline click selects bar drilldown');
+ assert.ok((await page.locator('#detail-summary-row').textContent()).includes('2026-10-10'),'Drilldown summary displays clicked date');
+ await page.locator('#reset-drilldown').click();
+ await page.locator('#overview-tab').click();
+
  await page.locator('[data-heat=week]').click();assert.ok((await page.locator('#heat button').count())>=52);const rows=await page.locator('#heat').evaluate(n=>new Set([...n.children].map(c=>Math.round(c.getBoundingClientRect().top))).size);assert.equal(rows,2);
  await page.locator('#details-tab').click();assert.equal(await page.locator('.bar-column').count(),31);assert.equal(await page.locator('#legend button').count(),5);
  assert.deepEqual(await frame(),initialFrame,'Overview and details share a stable modal frame');
@@ -156,24 +265,36 @@ try{
  await page.mouse.move(80,80);
  const stable=await page.evaluate(async()=>{const v=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;const bar=v.querySelector('.bar-column');testData.updatedAt=new Date().toISOString();await new Promise(r=>setTimeout(r,3500));return bar===v.querySelector('.bar-column');});assert.equal(stable,true,'Identical poll must preserve chart/focus DOM');
  await page.locator('#locale').click();await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('title').textContent==='Token usage');
+ assert.equal(await page.locator('#chart-x-title').textContent(),'Time','EN locale localizes X-axis title to Time');
+ assert.equal(await page.locator('#chart-metric-label').textContent(),'Tokens','EN locale localizes Y-axis toggle to Tokens');
  await page.evaluate(()=>{document.body.style.background='#f5f5f5';document.body.style.color='#222';document.documentElement.dataset.theme='light';});await page.waitForTimeout(700);
  const lightColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(lightColors,colors,'Theme changes regenerate model colors');assert.equal(new Set(lightColors).size,5);
  await page.screenshot({path:join(repo,'.data/usage/fixture-light.png')});
+ // Switch to Native style to verify host custom accent/surface override compatibility & monochrome KPI sparklines
+ await page.locator('#style-opt-native').click();await page.waitForTimeout(200);
+ assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'native','Clicking native style button switches to host-synced theme');
+ assert.equal(await page.evaluate(()=>testPrefs.themeStyle),'native','Native theme style persists to preferences');
+ assert.equal(await page.locator('#totals .kpi-spark').first().isVisible(),true,'Native style displays monochrome KPI sparkline curves');
+ const nativeLightColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));
  await page.evaluate(()=>document.documentElement.style.setProperty('--primary','#b85c36'));await page.waitForTimeout(300);
- const warmColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(warmColors,lightColors,'Changing a custom accent regenerates the palette');assert.equal(new Set(warmColors).size,5);
+ const warmColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(warmColors,nativeLightColors,'Changing a custom accent regenerates the native palette');assert.equal(new Set(warmColors).size,5);
  await page.screenshot({path:join(repo,'.data/usage/fixture-warm-light.png')});
  await page.evaluate(()=>document.documentElement.style.setProperty('--background','#30231b'));await page.waitForTimeout(300);
  const customColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(customColors,warmColors,'Actual background controls chart contrast even with a light theme label');
  const minContrast=await page.locator('#legend .dot').evaluateAll(ns=>{const lum=a=>a.reduce((s,v,i)=>{v/=255;return s+(v<=.04045?v/12.92:((v+.055)/1.055)**2.4)*[.2126,.7152,.0722][i];},0),bg=lum([48,35,27]);return Math.min(...ns.map(n=>{const fg=lum(getComputedStyle(n).backgroundColor.match(/[\d.]+/g).map(Number));return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);}));});assert.ok(minContrast>=3);
  await page.screenshot({path:join(repo,'.data/usage/fixture-warm-dark.png')});
  await page.evaluate(()=>{document.documentElement.style.removeProperty('--primary');document.documentElement.style.removeProperty('--background');});await page.waitForTimeout(300);
- await page.locator('#overview-tab').click();await page.locator('#year').click();assert.ok(await page.locator('#year-menu').evaluate(n=>n.getBoundingClientRect().right<=innerWidth));await page.waitForTimeout(180);await page.screenshot({path:join(repo,'.data/usage/fixture-year-light.png')});await page.keyboard.press('Escape');
+ await page.locator('#style-opt-spectrum').click();await page.waitForTimeout(200);
+ assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'spectrum','Switching back restores spectrum theme style');
+ assert.equal(await page.evaluate(()=>testPrefs.themeStyle),'spectrum','Spectrum theme style persists to preferences');
+ await page.locator('#overview-tab').click();await page.waitForTimeout(180);await page.screenshot({path:join(repo,'.data/usage/fixture-overview-light.png')});
+ await page.locator('#year').click();assert.ok(await page.locator('#year-menu').evaluate(n=>n.getBoundingClientRect().right<=innerWidth));await page.waitForTimeout(180);await page.screenshot({path:join(repo,'.data/usage/fixture-year-light.png')});await page.keyboard.press('Escape');
  await page.setViewportSize({width:430,height:800});await page.waitForTimeout(500);assert.ok(await page.locator('#usage-dashboard').evaluate(n=>n.getBoundingClientRect().right<=innerWidth));await page.screenshot({path:join(repo,'.data/usage/fixture-narrow.png')});
  assert.equal(await page.locator('#usage-intro').isVisible(),false,'Normal language/theme changes do not reset acknowledgment');
  await page.keyboard.press('Escape');assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),false);
  await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.parentElement===document.querySelector('.rounded-composer .actions'));
  await page.setViewportSize({width:1280,height:900});await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();
- await page.evaluate(()=>{testData={...testData,accountKey:'new-account',days:[],models:[],requests:0,totalTokens:0,todayTokens:0,weekTokens:0,monthTokens:0};});await page.waitForTimeout(3500);assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Account changes retain the frame with fresh, isolated data');assert.equal(await page.locator('#totals .value').first().textContent(),'0Token');
+ await page.evaluate(()=>{testData={...testData,accountKey:'new-account',days:[],models:[],requests:0,totalTokens:0,todayTokens:0,weekTokens:0,monthTokens:0};});await page.waitForTimeout(3500);assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Account changes retain the frame with fresh, isolated data');assert.equal(await page.locator('#totals .value').first().textContent(),'0Token');assert.ok((await page.locator('#totals .metric-cost').first().textContent()).includes('$0.00'),'Empty account shows $0.00 KPI cost');
  await page.evaluate(`window.__agPulseDispose();window.__agPulseUsageGuidePreview=true;${invokeCjsFactory(sources[2],'inline-widget')}`);await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local acceptance mode replays the introduction without clearing user data');
  await page.locator('#usage-intro-done').click();await page.waitForTimeout(100);assert.equal(await page.locator('#usage-intro').isVisible(),false);
  await page.locator('#locale').click();await page.waitForTimeout(150);assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local replay: changing language resets the introduction');
@@ -196,8 +317,25 @@ try{
  const tabBox=await page.locator('#details-tab').boundingBox();
  assert.ok(accBox&&tabBox&&accBox.x>tabBox.x+tabBox.width&&Math.abs((accBox.y+accBox.height/2)-(tabBox.y+tabBox.height/2))<12,'Account switcher aligns to the right on the tabs row');
  assert.equal(await page.locator('#model-view-picker').isVisible(),true,'Model view picker is visible in model dimension');
+ assert.equal(await page.locator('#model-view-menu').count(),0,'Task 3: #model-view-menu dropdown is completely removed');
+ assert.equal(await page.locator('#model-view-trigger').getAttribute('aria-pressed'),'false','Simple mode has aria-pressed=false');
+ assert.equal(await page.locator('#chart-metric-controls').count(),0,'Old 2-button #chart-metric-controls pill is replaced by Y-axis toggle');
+ assert.equal(await page.locator('#chart-metric-trigger').isVisible(),true,'Y-axis Token/Cost click-to-toggle button is visible');
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'false','Token mode has aria-pressed=false');
+ assert.equal(await page.locator('#chart-metric-label').textContent(),'Token','Y-axis toggle starts in Token mode');
+ assert.equal(await page.locator('#chart-x-title').isVisible(),true,'Chart X-axis time label is visible');
+ assert.equal(await page.locator('#chart-x-title').textContent(),'时间','Chart X-axis shows 时间 label in zh-CN');
+ const yBtnBox=await page.locator('#chart-metric-trigger').boundingBox();
+ const axisBox=await page.locator('#axis').boundingBox();
+ const xTitleBox=await page.locator('#chart-x-title').boundingBox();
+ const chartBox=await page.locator('.chart').boundingBox();
+ assert.ok(yBtnBox&&axisBox&&yBtnBox.y+yBtnBox.height<=axisBox.y+2&&Math.abs(yBtnBox.x-axisBox.x)<=4,'Y-axis toggle aligns directly above the Y-axis column');
+ assert.ok(xTitleBox&&chartBox&&xTitleBox.y>=chartBox.y+chartBox.height-2,'X-axis 时间 label sits neatly below the chart plot');
  assert.equal(await page.locator('#dim-label').textContent(),'按模型统计');
  assert.equal(await page.locator('#model-view-label').textContent(),'简易');
+ assert.ok((await page.locator('#detail-summary-row').textContent()).includes('$'),'Details summary displays estimated cost in model dimension');
+ assert.deepEqual(await page.locator('#table-head th[scope="col"]').allTextContents(),['模型','总 Token','估算成本','未缓存输入','缓存读取','缓存写入','输出'],'Model table headers include Est. cost with scope=col');
+ assert.equal(await page.locator('#table-body tr.model-group-row .cost-cell').evaluateAll(ns=>ns.length===3&&ns.every(n=>n.textContent.includes('$'))),true,'Simple group rows display estimated USD cost');
  assert.deepEqual((await page.locator('#legend button').allTextContents()).sort(),['Claude Opus 5.5','Gemini 3.8 Flash','Orchestrator (Argon)']);
  assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),3,'Chart bar segments merge variants into base groups');
  assert.equal(await page.locator('#table-body tr.model-group-row').count(),3);
@@ -214,6 +352,7 @@ try{
  const variantNames=await page.locator('#table-body tr.model-variant-row .variant-name').allTextContents();
  assert.ok(variantNames.some(v=>v.includes('(gemini-3.8-flash)'))&&variantNames.some(v=>v.includes('(gemini-3.8-flash-n)')),'Bare IDs remain distinguishable in expanded variants');
  assert.ok((await page.locator('#table-body tr.model-variant-row .variant-share').first().textContent()).includes('%'));
+ assert.equal(await page.locator('#table-body tr.model-variant-row .cost-cell').evaluateAll(ns=>ns.length===5&&ns.every(n=>n.textContent.includes('$'))),true,'Expanded variant rows display individual estimated cost');
  await flashRow.click();
  assert.equal(await flashRow.getAttribute('aria-expanded'),'false');
  assert.equal(await page.locator('#table-body tr.model-variant-row').count(),0);
@@ -224,23 +363,52 @@ try{
  await page.keyboard.press('Space');
  assert.equal(await opusRow.getAttribute('aria-expanded'),'false');
  assert.equal(await page.locator('#table-body tr.model-variant-row').count(),0);
+ // Details chart Y-axis Token <-> Cost single-button toggle
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#chart-metric-label').textContent(),'成本');
+ assert.equal(await page.locator('#axis span').evaluateAll(ns=>ns.some(n=>n.textContent.includes('$'))),true,'Cost chart Y-axis renders currency ticks');
+ assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),3,'Cost chart renders 3 grouped model segments');
+ await page.screenshot({path:join(repo,'.data/usage/fixture-details-cost.png')});
+ await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').first().hover();
+ assert.ok((await page.locator('#tip .tip-cost').textContent()).includes('$'),'Cost chart tooltip displays estimated cost');
+ await page.mouse.move(80,80);
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'false');
+ assert.equal(await page.locator('#chart-metric-label').textContent(),'Token');
+ assert.equal(await page.locator('#axis span').evaluateAll(ns=>ns.every(n=>!n.textContent.includes('$'))),true,'Token chart Y-axis restores numeric ticks');
+
+ // Task 3: direct click-to-toggle Simple <-> Detailed on #model-view-trigger (no dropdown menu)
  await page.locator('#model-view-trigger').click();
- assert.equal(await page.locator('#model-view-menu').isVisible(),true);
- await page.locator('#model-view-menu [data-value="detailed"]').click();
+ assert.equal(await page.locator('#model-view-menu').count(),0,'Direct click does not open any #model-view-menu');
+ assert.equal(await page.locator('#model-view-trigger').getAttribute('aria-pressed'),'true','Detailed mode flips aria-pressed to true');
  assert.equal(await page.locator('#model-view-label').textContent(),'详细');
  assert.equal(await page.locator('#legend button').count(),8);
  assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),8);
  assert.equal(await page.locator('#table-body tr.model-group-row').count(),0);
  assert.equal(await page.locator('#table-body tr').count(),8);
+ assert.equal(await page.locator('#table-body tr .cost-cell').evaluateAll(ns=>ns.length===8&&ns.every(n=>n.textContent.includes('$'))),true,'Detailed table rows display estimated cost');
  await page.locator('#dim-trigger').click();
  await page.locator('#dim-menu [data-value="user"]').click();
  assert.equal(await page.locator('#dim-label').textContent(),'按用户统计');
  assert.equal(await page.locator('#model-view-picker').isVisible(),false,'Switching to user dimension hides model view picker');
+ assert.equal(await page.locator('#chart-metric-trigger').isVisible(),true,'Y-axis Token/Cost toggle stays visible in user dimension');
+ assert.equal((await page.locator('#table-head').textContent()).includes('估算成本'),true,'User table includes Est. cost column');
+ assert.equal(await page.locator('#table-body tr .cost-cell').evaluateAll(ns=>ns.length===1&&ns[0].textContent.includes('$')),true,'User table renders estimated USD cost');
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#axis span').evaluateAll(ns=>ns.some(n=>n.textContent.includes('$'))),true,'User dimension cost mode renders currency Y-axis');
+ assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),1,'User dimension cost mode renders user cost bar');
+ await page.screenshot({path:join(repo,'.data/usage/fixture-details-user-cost.png')});
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'false');
  await page.locator('#dim-trigger').click();
  await page.locator('#dim-menu [data-value="model"]').click();
  assert.equal(await page.locator('#model-view-picker').isVisible(),true,'Returning to model dimension shows model view picker');
+ assert.equal(await page.locator('#chart-metric-trigger').isVisible(),true,'Returning to model dimension keeps Y-axis toggle visible');
  await page.locator('#model-view-trigger').click();
- await page.locator('#model-view-menu [data-value="simple"]').click();
+ assert.equal(await page.locator('#model-view-trigger').getAttribute('aria-pressed'),'false','Clicking again returns aria-pressed to false');
+ assert.equal(await page.locator('#model-view-label').textContent(),'简易');
  assert.equal(await page.locator('#table-body tr.model-group-row').count(),3);
 
  // Hourly spline tooltip displays real non-zero request counts in both combined and today modes
@@ -261,6 +429,16 @@ try{
  await page.waitForFunction(()=>window.projectUsageCalls>=1);
  assert.equal(await page.locator('#dim-label').textContent(),'项目统计');
  assert.equal(await page.locator('#model-view-picker').isVisible(),false);
+ assert.equal(await page.locator('#chart-metric-trigger').isVisible(),true,'Project dimension keeps Y-axis Token/Cost toggle visible');
+ assert.equal((await page.locator('#table-head').textContent()).includes('估算成本'),true,'Project table includes Est. cost column');
+ assert.equal(await page.locator('#table-body tr.project-row .cost-cell').evaluateAll(ns=>ns.length===3&&ns.every(n=>n.textContent.includes('$'))),true,'Project table renders estimated USD cost per project');
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#axis span').evaluateAll(ns=>ns.some(n=>n.textContent.includes('$'))),true,'Project dimension cost mode renders currency Y-axis');
+ assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),3,'Project dimension cost mode renders 3 project cost segments');
+ await page.screenshot({path:join(repo,'.data/usage/fixture-details-project-cost.png')});
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#chart-metric-trigger').getAttribute('aria-pressed'),'false');
  assert.equal(await page.locator('#project-scope-note').isVisible(),true);
  assert.equal(await page.locator('#project-scope-note').textContent(),'汇总全部已记录账号 · 依赖本机保留的项目元数据');
  assert.equal(await page.evaluate(()=>window.lastProjectUsageInput?.scope),'all','Project usage receives active viewScope all');

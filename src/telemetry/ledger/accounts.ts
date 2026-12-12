@@ -365,20 +365,20 @@ export async function inspectOtherAccountsHelper(
 ): Promise<OtherAccountsInspection> {
   const fileName = `${sha256(String(id).toLowerCase())}.json`;
   const scopes = await storage.scopeDirectories();
+  const otherScopes = scopes.filter((s) => s !== scope);
   const owners: string[] = [];
   const recordIds = new Set<string>();
   let maxAt = 0;
   let inOwn = false;
-  for (const s of scopes) {
+  if (otherScopes.length === 0) {
+    return { fileName, inOwn, owners, recordIds, maxAt };
+  }
+  for (const s of otherScopes) {
     try {
       const text = await storage.fs.readFile(join(storage.directory, s, fileName), 'utf8');
       if (text.length > MAX_RECORD_FILE_BYTES) continue;
       const doc = JSON.parse(text) as Partial<LedgerDocument>;
       if (doc.schema !== 1 || doc.account !== s || !Array.isArray(doc.records)) continue;
-      if (s === scope) {
-        inOwn = true;
-        continue;
-      }
       owners.push(s);
       for (const r of doc.records) {
         if (r?.id) recordIds.add(r.id);
@@ -386,6 +386,19 @@ export async function inspectOtherAccountsHelper(
       }
     } catch {
       // Ignore missing or unreadable files in other scopes.
+    }
+  }
+  if (owners.length > 0 && scopes.includes(scope)) {
+    try {
+      const text = await storage.fs.readFile(join(storage.directory, scope, fileName), 'utf8');
+      if (text.length <= MAX_RECORD_FILE_BYTES) {
+        const doc = JSON.parse(text) as Partial<LedgerDocument>;
+        if (doc.schema === 1 && doc.account === scope && Array.isArray(doc.records)) {
+          inOwn = true;
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable own file.
     }
   }
   return { fileName, inOwn, owners, recordIds, maxAt };

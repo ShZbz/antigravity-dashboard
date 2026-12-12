@@ -100,6 +100,8 @@ export interface UsageUserBucket extends UsageBucketCounts {
   name: string;
   userKey: string;
   isLegacy: boolean;
+  /** Per-model token breakdown (populated on multi-user days; single-user days match `day.models`). */
+  models?: Record<string, UsageBucketCounts>;
 }
 
 /**
@@ -171,6 +173,10 @@ export interface UsageSummarySnapshot {
 
 export type ProjectKind = 'project' | 'conversations' | 'cli' | 'remote';
 
+export interface ProjectUsageBucketCounts extends UsageBucketCounts {
+  models?: Record<string, UsageBucketCounts>;
+}
+
 export interface ProjectUsageItem {
   projectKey: string;
   name: string;
@@ -183,11 +189,12 @@ export interface ProjectUsageItem {
   output: number;
   total: number;
   requests: number;
+  models?: Record<string, UsageBucketCounts>;
 }
 
 export interface ProjectUsageDayBucket {
   date: string;
-  projects: Record<string, UsageBucketCounts>;
+  projects: Record<string, ProjectUsageBucketCounts>;
 }
 
 export interface ProjectUsageOverview {
@@ -198,6 +205,8 @@ export interface ProjectUsageOverview {
   days: ProjectUsageDayBucket[];
   totalTokens: number;
   requests: number;
+  unknownTokens?: number;
+  unknownRequests?: number;
   updatedAt: string;
 }
 
@@ -210,6 +219,7 @@ export interface ProjectConversationItem {
   output: number;
   total: number;
   requests: number;
+  models?: Record<string, UsageBucketCounts>;
   share: number;
   lastActiveAt: string | null;
   isSubagent: boolean;
@@ -229,6 +239,8 @@ export interface ProjectConversationDetail {
   to: string;
   totalTokens: number;
   requests: number;
+  unknownTokens?: number;
+  unknownRequests?: number;
   conversations: ProjectConversationItem[];
   updatedAt: string;
 }

@@ -18,6 +18,16 @@ export function renderWaitingState(ctx: UsageDomContext): void {
   for (const metric of $('totals')?.children || []) {
     (metric as HTMLElement).title = '';
     metric.querySelector('.value')?.replaceChildren(createDomNode('span', '', '—'));
+    const costEl = metric.querySelector<HTMLElement>('.metric-cost');
+    if (costEl) {
+      costEl.textContent = '';
+      costEl.hidden = true;
+    }
+    const rightEl = metric.querySelector<HTMLElement>('.metric-right');
+    if (rightEl) {
+      rightEl.dataset.sig = '';
+      rightEl.replaceChildren();
+    }
   }
 }
 
@@ -36,6 +46,56 @@ export function renderSubtitle(ctx: UsageDomContext, hostLabel = ctx.options.hos
   );
 }
 
+export function syncModelViewToggle(ctx: UsageDomContext): void {
+  const { $, state, text, w } = ctx;
+  const mvTrigger = $<HTMLButtonElement>('model-view-trigger');
+  const isDetailed = state.modelViewMode === 'detailed';
+  text('model-view-label', isDetailed ? w('详细', 'Detailed') : w('简易', 'Simple'));
+  if (!mvTrigger) return;
+  mvTrigger.setAttribute('aria-pressed', String(isDetailed));
+  const mvTip = isDetailed
+    ? w('当前：详细（展开后缀）· 点击切换为简易', 'Detailed (variants) · Click to switch to Simple')
+    : w('当前：简易（合并后缀）· 点击切换为详细', 'Simple (grouped) · Click to switch to Detailed');
+  mvTrigger.title = mvTip;
+  mvTrigger.setAttribute('aria-label', mvTip);
+}
+
+export function syncChartMetricToggle(ctx: UsageDomContext): void {
+  const { $, state, text, w } = ctx;
+  const chartMetricTrigger = $<HTMLButtonElement>('chart-metric-trigger');
+  const isCostChart = state.chartMetric === 'cost';
+  text('chart-metric-label', isCostChart ? w('成本', 'Cost') : w('Token', 'Tokens'));
+  if (!chartMetricTrigger) return;
+  chartMetricTrigger.setAttribute('aria-pressed', String(isCostChart));
+  const chartTip = isCostChart
+    ? w('当前纵轴：估算成本 · 点击切换为 Token', 'Y-axis: Est. cost · Click to switch to Tokens')
+    : w('当前纵轴：Token · 点击切换为估算成本', 'Y-axis: Tokens · Click to switch to Est. cost');
+  chartMetricTrigger.title = chartTip;
+  chartMetricTrigger.setAttribute('aria-label', chartTip);
+}
+
+export function syncStyleSwitcher(ctx: UsageDomContext): void {
+  const { $, state, w } = ctx;
+  const switcher = $('style-switcher');
+  if (!switcher) return;
+  switcher.setAttribute('aria-label', w('配色风格', 'Theme style'));
+  const nativeBtn = $<HTMLButtonElement>('style-opt-native');
+  const spectrumBtn = $<HTMLButtonElement>('style-opt-spectrum');
+  const isSpectrum = state.themeStyle === 'spectrum';
+  if (nativeBtn) {
+    const lbl = w('极简原生（跟随宿主配色）', 'Native (Follow host theme)');
+    nativeBtn.setAttribute('aria-pressed', String(!isSpectrum));
+    nativeBtn.setAttribute('aria-label', lbl);
+    nativeBtn.title = lbl;
+  }
+  if (spectrumBtn) {
+    const lbl = w('四色流光（Google 曜石配色）', 'Spectrum (Google 4-color)');
+    spectrumBtn.setAttribute('aria-pressed', String(isSpectrum));
+    spectrumBtn.setAttribute('aria-label', lbl);
+    spectrumBtn.title = lbl;
+  }
+}
+
 export function renderHeaderAndLabels(ctx: UsageDomContext, hostLabel: string): void {
   const { $, view, dialog, state, text, zh, w, full, compactNum } = ctx;
   const value = state.value;
@@ -47,17 +107,17 @@ export function renderHeaderAndLabels(ctx: UsageDomContext, hostLabel: string): 
   text('overview-tab', w('活动概览', 'Activity'));
   text('details-tab', w('用量详情', 'Usage details'));
   text('activity-title', w('Token 活动', 'Token activity'));
-  text('dim-model', w('按模型统计', 'By Model'));
-  text('dim-user', w('按用户统计', 'By User'));
-  const mvControls = $('model-view-controls');
-  if (mvControls) mvControls.hidden = state.dimension !== 'model';
-  $('model-view-simple')?.setAttribute('aria-pressed', String(state.modelViewMode === 'simple'));
-  $('model-view-detailed')?.setAttribute('aria-pressed', String(state.modelViewMode === 'detailed'));
-  text('model-view-simple', w('简易', 'Simple'));
-  text('model-view-detailed', w('详细', 'Detailed'));
-  text('locale-label', zh() ? 'EN' : '中');
+  syncModelViewToggle(ctx);
+  syncStyleSwitcher(ctx);
+  const localeBtn = $('locale');
+  if (localeBtn) {
+    localeBtn.dataset.activeLang = zh() ? 'zh' : 'en';
+  }
+  text('pricing-sym', state.costCurrency === 'CNY' ? '¥' : '$');
+  text('pricing-code', state.costCurrency === 'CNY' ? 'CNY' : 'USD');
 
   for (const [id, label] of [
+    ['pricing-settings', w('API 价格与币种设置', 'API pricing & currency settings')],
     ['locale', w('切换到英文', 'Switch to Chinese')],
     ['refresh', w('刷新用量', 'Refresh usage')],
     ['font-settings', w('字体大小设置', 'Font size settings')],
@@ -72,7 +132,12 @@ export function renderHeaderAndLabels(ctx: UsageDomContext, hostLabel: string): 
 
   text('less', w('少', 'Less'));
   text('more', w('多', 'More'));
-  text('selection-details', w('查看这段用量 →', 'View usage →'));
+  text(
+    'selection-details',
+    state.heatMode === 'week'
+      ? w('查看这周用量 →', 'View week usage →')
+      : w('查看这天用量 →', 'View day usage →'),
+  );
   text('add-manual-label', w('录入远程用量', 'Remote Usage'));
   text('manual-modal-title', w('录入远程项目用量', 'Record Remote Usage'));
   text('lbl-account', w('归属账号', 'Account'));
@@ -86,6 +151,13 @@ export function renderHeaderAndLabels(ctx: UsageDomContext, hostLabel: string): 
   text('manual-cancel', w('取消', 'Cancel'));
   text('manual-submit', w('确认录入', 'Submit'));
 
+  for (const b of view.querySelectorAll<HTMLElement>('[data-heat-metric]')) {
+    const mode = b.dataset.heatMetric;
+    b.textContent = mode === 'cost' ? w('成本', 'Cost') : w('Token', 'Tokens');
+    b.setAttribute('aria-pressed', String(mode === state.heatMetric));
+  }
+  syncChartMetricToggle(ctx);
+  text('chart-x-title', w('时间', 'Time'));
   for (const b of view.querySelectorAll<HTMLElement>('[data-heat]')) {
     b.textContent = b.dataset.heat === 'day' ? w('每天', 'Daily') : w('每周', 'Weekly');
   }
@@ -132,5 +204,5 @@ export function renderHeaderAndLabels(ctx: UsageDomContext, hostLabel: string): 
   }
   const alertBox = $('alert');
   if (alertBox) alertBox.hidden = !alerts.length;
-  text('alert', alerts.join(' · '));
+  text('alert-text', alerts.join(' · '));
 }

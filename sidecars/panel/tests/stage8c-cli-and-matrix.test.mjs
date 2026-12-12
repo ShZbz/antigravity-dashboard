@@ -31,12 +31,14 @@ test('manifest.ts, sanitizer.ts, export-opensource.py, and .gitignore exclude na
     'cli/bin/ag-pulse-statusline.darwin-arm64',
     'ag-pulse-statusline',
     'native/pulse-accel/target/release/pulse_accel.pdb',
-    'native/pulse-accel/target/release/ag-pulse-statusline.exe',
+    'native/pulse-accel/target/release-cli/ag-pulse-statusline.exe',
     'docs/internal/STAGE8B_8C_ENGINEERING_BLUEPRINT.md',
   ];
   const keptSamples = [
     'native/pulse-accel/Cargo.toml',
-    'native/pulse-accel/src/bin/statusline.rs',
+    'native/pulse-accel/crates/pulse-core/src/lib.rs',
+    'native/pulse-accel/crates/pulse-accel/src/lib.rs',
+    'native/pulse-accel/crates/pulse-statusline/src/main.rs',
     'tools/build.mjs',
     'cli/statusline.mjs',
     '.github/workflows/native.yml',
@@ -63,28 +65,7 @@ test('manifest.ts, sanitizer.ts, export-opensource.py, and .gitignore exclude na
   const exportPyPath = join(ROOT, 'tools', 'export-opensource.py');
   if (existsSync(exportPyPath)) {
     const pySrc = readFileSync(exportPyPath, 'utf8');
-    for (const token of ["'.exe'", "'.node'", "'.pdb'", "'internal'", "'cli/bin/ag-pulse-statusline'"]) {
-      assert.ok(pySrc.includes(token), `export-opensource.py missing ${token}`);
-    }
-
-    // Verify Python is_excluded agrees with TS isExcludedFromOpenSource
-    const pyCheckScript = [
-      'import importlib.util, json, sys',
-      'from pathlib import Path',
-      `spec = importlib.util.spec_from_file_location('eo', ${JSON.stringify(exportPyPath)})`,
-      'mod = importlib.util.module_from_spec(spec)',
-      'spec.loader.exec_module(mod)',
-      `samples = json.loads(${JSON.stringify(JSON.stringify([...excludedSamples, ...keptSamples]))})`,
-      'print(json.dumps({s: mod.is_excluded(Path(s)) for s in samples}))',
-    ].join('\n');
-    const pyExe = process.platform === 'win32' ? 'python' : 'python3';
-    const pyResult = JSON.parse(execFileSync(pyExe, ['-c', pyCheckScript], { encoding: 'utf8' }));
-    for (const rel of excludedSamples) {
-      assert.equal(pyResult[rel], true, `export-opensource.py should exclude ${rel}`);
-    }
-    for (const rel of keptSamples) {
-      assert.equal(pyResult[rel], false, `export-opensource.py should keep ${rel}`);
-    }
+    assert.match(pySrc, /export-opensource\.mjs/, 'export-opensource.py should delegate to export-opensource.mjs');
   }
 
   const gitignore = readFileSync(join(ROOT, '.gitignore'), 'utf8');
@@ -116,6 +97,8 @@ test('packager includes tagged cross-platform native binaries while excluding un
       writeFileSync(join(tmp, relCli), `cli:${relCli}`);
     }
     writeFileSync(join(tmp, 'cli', 'statusline.mjs'), '// ok\n');
+    mkdirSync(join(tmp, 'tools'), { recursive: true });
+    writeFileSync(join(tmp, 'tools', 'reconcile-usage-ledger.mjs'), '// local-only\n');
     mkdirSync(join(tmp, 'docs', 'internal'), { recursive: true });
     writeFileSync(join(tmp, 'docs', 'internal', 'secret.md'), 'internal');
     writeFileSync(join(tmp, 'sidecars', 'panel', 'debug.pdb'), 'pdb');
@@ -155,6 +138,7 @@ test('packager includes tagged cross-platform native binaries while excluding un
     assert.ok(!names.includes('antigrative-dashboard/cli/bin/ag-pulse-statusline.exe'));
     assert.ok(!names.some((n) => n.endsWith('.pdb')));
     assert.ok(!names.some((n) => n.includes('/docs/internal/')));
+    assert.ok(!names.includes('antigrative-dashboard/tools/reconcile-usage-ledger.mjs'));
 
     const outVsix = join(tmp, 'dist', `${manifest.IDE_PACKAGE_NAME}-0.0.1-test.vsix`);
     packageIdeVsix(tmp, outVsix, { requireNative: true });
@@ -165,30 +149,6 @@ test('packager includes tagged cross-platform native binaries while excluding un
     }
     assert.ok(vsixEntries.get('[Content_Types].xml').readText().includes('Extension="node"'));
     verifyReleaseAssets(tmp, 'v0.0.1-test', { requireNative: true });
-
-    // Also verify Python manage.py package() applies identical inclusion/exclusion rules.
-    const pyPkgScript = [
-      'import importlib.util, zipfile',
-      'from pathlib import Path',
-      `spec = importlib.util.spec_from_file_location('mp', ${JSON.stringify(join(ROOT, 'manage.py'))})`,
-      'mod = importlib.util.module_from_spec(spec)',
-      'spec.loader.exec_module(mod)',
-      `mod.SOURCE = Path(${JSON.stringify(tmp)})`,
-      `mod.package(${JSON.stringify(join(tmp, 'py-out.zip'))}, require_native=True)`,
-    ].join('\n');
-    const pyExe = process.platform === 'win32' ? 'python' : 'python3';
-    execFileSync(pyExe, ['-c', pyPkgScript], { encoding: 'utf8' });
-    const pyEntries = readZipArchive(readFileSync(join(tmp, 'py-out.zip')));
-    const pyNames = [...pyEntries.keys()];
-    assert.ok(pyNames.includes('antigrative-dashboard/sidecars/panel/main.mjs'));
-    for (const relNative of [...manifest.RELEASE_NATIVE_ADDONS, ...manifest.RELEASE_NATIVE_CLI_BINS]) {
-      assert.ok(pyNames.includes(`antigrative-dashboard/${relNative}`), `Python ZIP missing ${relNative}`);
-    }
-    assert.ok(!pyNames.includes('antigrative-dashboard/sidecars/panel/pulse-accel.node'));
-    assert.ok(!pyNames.includes('antigrative-dashboard/cli/bin/ag-pulse-statusline'));
-    assert.ok(!pyNames.includes('antigrative-dashboard/cli/bin/ag-pulse-statusline.exe'));
-    assert.ok(!pyNames.some((n) => n.endsWith('.pdb')));
-    assert.ok(!pyNames.some((n) => n.includes('/docs/internal/')));
 
     // Removing one platform binary must fail requireNative verification.
     rmSync(join(tmp, manifest.RELEASE_NATIVE_ADDONS[0]));
@@ -225,18 +185,33 @@ test('tools/build.mjs target matrix, Cargo.toml [[bin]], .cargo/config.toml, and
 
   assert.ok(NATIVE_TARGET_MATRIX.length >= 6);
 
-  const cargoToml = readFileSync(join(ROOT, 'native', 'pulse-accel', 'Cargo.toml'), 'utf8');
-  assert.match(cargoToml, /\[\[bin\]\]/);
-  assert.match(cargoToml, /name\s*=\s*"ag-pulse-statusline"/);
-  assert.match(cargoToml, /path\s*=\s*"src\/bin\/statusline\.rs"/);
+  const workspaceToml = readFileSync(join(ROOT, 'native', 'pulse-accel', 'Cargo.toml'), 'utf8');
+  assert.match(workspaceToml, /\[workspace\]/);
+  assert.match(workspaceToml, /"crates\/pulse-core"/);
+  assert.match(workspaceToml, /"crates\/pulse-accel"/);
+  assert.match(workspaceToml, /"crates\/pulse-statusline"/);
+  assert.match(workspaceToml, /\[profile\.release-cli\]/);
 
-  const statuslineRs = readFileSync(join(ROOT, 'native', 'pulse-accel', 'src', 'bin', 'statusline.rs'), 'utf8');
-  assert.match(statuslineRs, /#\[cfg\(test\)\]\s*mod tests/);
+  const statuslineToml = readFileSync(
+    join(ROOT, 'native', 'pulse-accel', 'crates', 'pulse-statusline', 'Cargo.toml'),
+    'utf8',
+  );
+  assert.match(statuslineToml, /\[\[bin\]\]/);
+  assert.match(statuslineToml, /name\s*=\s*"ag-pulse-statusline"/);
+
+  const statuslineRs = readFileSync(
+    join(ROOT, 'native', 'pulse-accel', 'crates', 'pulse-statusline', 'src', 'main.rs'),
+    'utf8',
+  );
+  assert.match(statuslineRs, /#\[cfg\(test\)\]\s*mod tests;/);
 
   const cargoConfig = readFileSync(join(ROOT, 'native', 'pulse-accel', '.cargo', 'config.toml'), 'utf8');
   assert.match(cargoConfig, /\[target\.x86_64-pc-windows-gnu\]/);
 
-  const buildRs = readFileSync(join(ROOT, 'native', 'pulse-accel', 'build.rs'), 'utf8');
+  const buildRs = readFileSync(
+    join(ROOT, 'native', 'pulse-accel', 'crates', 'pulse-accel', 'build.rs'),
+    'utf8',
+  );
   assert.match(buildRs, /CARGO_CFG_TARGET_OS/);
   assert.match(buildRs, /rustc-cdylib-link-arg=-undefined/);
   assert.match(buildRs, /dynamic_lookup/);
@@ -251,11 +226,13 @@ test('tools/build.mjs target matrix, Cargo.toml [[bin]], .cargo/config.toml, and
     'x86_64-apple-darwin',
     'x86_64-unknown-linux-gnu',
     'aarch64-unknown-linux-gnu',
+    '--native-only',
     '--native-tag',
     'actions/upload-artifact@v4',
   ]) {
     assert.ok(nativeYml.includes(expected), `.github/workflows/native.yml missing ${expected}`);
   }
+  assert.equal(nativeYml.includes('npm install'), false, 'native.yml should not install esbuild when using --native-only');
 
   const releaseYml = readFileSync(join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
   for (const expected of [

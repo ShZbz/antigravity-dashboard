@@ -5,3 +5,5 @@ export * from './atomic-fs.ts';
 export * from './file-lock.ts';
 export * from './logger.ts';
 export * from './zip.ts';
+export * from './runtime-utils.ts';
+export * from './versioned-json-store.ts';

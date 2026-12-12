@@ -128,7 +128,11 @@ export function extractRequestIdentity(
   } else if (messageId) {
     key = `message:${apiProvider}:${messageId}`;
   } else if (fallback === 'conversation' || (fallback !== 'index' && conversationId !== undefined)) {
-    const indicesPart = JSON.stringify(generator?.stepIndices || [index]);
+    const indicesPart = JSON.stringify(
+      Array.isArray(generator?.stepIndices) && generator.stepIndices.length > 0
+        ? generator.stepIndices
+        : [index],
+    );
     key = `fallback:${conversationId}:${indicesPart}:${at ?? 'undated'}`;
   } else {
     key = `index:${index}`;

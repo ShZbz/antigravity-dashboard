@@ -1,12 +1,12 @@
-import { App } from '@modelcontextprotocol/ext-apps';
+import { App } from './sep1865-client.ts';
 import type {
   HostThemeConfig,
   LanguageCode,
   PreferencesSnapshot,
   UsageSummarySnapshot,
 } from '../../contracts/index.ts';
+import { resolveThemeStyle } from '../../contracts/preferences.ts';
 import { setMarkup } from '../../shared/dom.ts';
-import createDashboardI18n from '../i18n/index.ts';
 import createUsageDashboard, { type UsageDashboardHandle } from '../usage-modal/index.ts';
 import {
   createMcpUsageBridge,
@@ -15,6 +15,9 @@ import {
   type McpOpenDashboardResult,
 } from './bridge.ts';
 import { createMcpThemeBridge } from './theme-bridge.ts';
+
+declare const __AG_PULSE_VERSION__: string | undefined;
+const APP_VERSION = typeof __AG_PULSE_VERSION__ === 'string' ? __AG_PULSE_VERSION__ : '0.0.0';
 
 function detectLocaleLanguage(locale?: string | null): LanguageCode {
   const candidate = (locale || (typeof navigator !== 'undefined' ? navigator.language : '') || '').toLowerCase();
@@ -68,8 +71,16 @@ function initMcpUsageApp(): void {
   statusWrap.append(statusCard);
   shadowRoot.append(statusStyle, statusWrap);
 
-  const i18n = createDashboardI18n(detectLocaleLanguage());
-  const app = new App({ name: 'Antigrative Dashboard', version: '0.12.9' }, {});
+  let currentLanguage: LanguageCode = detectLocaleLanguage();
+  const i18n = {
+    get language(): LanguageCode {
+      return currentLanguage;
+    },
+    setLanguage(next: LanguageCode): void {
+      currentLanguage = next;
+    },
+  };
+  const app = new App({ name: 'Antigrative Dashboard', version: APP_VERSION }, {});
   const bridge = createMcpUsageBridge(app);
 
   let dashboard: UsageDashboardHandle | null = null;
@@ -105,6 +116,9 @@ function initMcpUsageApp(): void {
   const syncPreferences = (prefs?: PreferencesSnapshot | null, hostLocale?: string | null): void => {
     if (!prefs || 'error' in prefs) return;
     currentPrefs = prefs;
+    if ('themeStyle' in prefs) {
+      themeBridge.setThemeStyle(resolveThemeStyle(prefs.themeStyle));
+    }
     if (prefs.language === 'zh-CN' || prefs.language === 'en') {
       i18n.setLanguage(prefs.language);
     } else if (!explicitLanguageSet && hostLocale) {
@@ -257,11 +271,21 @@ function initMcpUsageApp(): void {
     }
   };
 
-  window.addEventListener('pagehide', () => {
+  const cleanup = (): void => {
     clearFallbackTimer();
     dashboard?.dispose();
     dashboard = null;
     themeBridge.dispose();
+  };
+
+  app.onteardown = () => {
+    cleanup();
+    return {};
+  };
+
+  window.addEventListener('pagehide', () => {
+    cleanup();
+    void app.close();
   });
 
   renderStatus('loading');

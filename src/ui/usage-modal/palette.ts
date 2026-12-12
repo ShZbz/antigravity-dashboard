@@ -1,4 +1,4 @@
-import type { UsageSummarySnapshot } from '../../contracts/index.ts';
+import type { ModelPriceRate, ThemeStyle, UsageSummarySnapshot } from '../../contracts/index.ts';
 import {
   buildAccentColor,
   contrastRatio,
@@ -6,7 +6,31 @@ import {
   rgbToHsl,
   type RgbTuple,
 } from '../../shared/color.ts';
+import { calculateBucketCost } from '../../shared/pricing.ts';
+import { createCssColorResolver } from '../theme/color-parser.ts';
 import type { ModelViewMode } from './types.ts';
+
+const SPECTRUM_MODEL_COLORS_DARK = [
+  '#4285f4', // Google Blue
+  '#34a853', // Google Green
+  '#fbbc04', // Google Yellow
+  '#ea4335', // Google Red
+  '#24c1e0', // Cyan
+  '#a162f7', // Purple
+  '#fa903e', // Orange
+  '#2dd4bf', // Teal
+] as const;
+
+const SPECTRUM_MODEL_COLORS_LIGHT = [
+  '#1a73e8', // Google Blue
+  '#1e8e3e', // Google Green
+  '#e39b00', // Google Amber
+  '#d93025', // Google Red
+  '#0097a7', // Cyan
+  '#8430ce', // Purple
+  '#e8710a', // Orange
+  '#0f9d8a', // Teal
+] as const;
 
 const MODEL_TOKEN_CASE: Record<string, string> = {
   claude: 'Claude',
@@ -19,6 +43,7 @@ const MODEL_TOKEN_CASE: Record<string, string> = {
   argon: 'Argon',
   hydrogen: 'Hydrogen',
   carbon: 'Carbon',
+  neon: 'Neon',
   gpt: 'GPT',
   oss: 'OSS',
 };
@@ -80,52 +105,112 @@ export function variantLabel(rawModel: string, groupKey: string): string {
 export class UsagePalette {
   private readonly targetEl: () => Element;
   private paletteKey = '';
+  private activeStyle: ThemeStyle = 'spectrum';
+  private activeDark = true;
   private readonly modelColors = new Map<string, string>();
   private readonly groupColors = new Map<string, string>();
   private readonly userColors = new Map<string, string>();
-  private readonly colorContext: CanvasRenderingContext2D | null;
+  private readonly parseRgb: (color: string | undefined) => RgbTuple | null;
 
   constructor(targetEl: () => Element) {
     this.targetEl = targetEl;
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = 1;
-    this.colorContext = canvas.getContext('2d', { willReadFrequently: true });
+    this.parseRgb = createCssColorResolver(document);
   }
 
-  themeSignature(host: Element | null | undefined): string {
+  private resolveThemeStyle(host: Element | null | undefined, explicit?: ThemeStyle): ThemeStyle {
+    if (explicit === 'spectrum' || explicit === 'native') return explicit;
+    const targetStyle = (this.targetEl() as HTMLElement | null)?.dataset?.pulseStyle;
+    if (targetStyle === 'spectrum' || targetStyle === 'native') return targetStyle;
+    const hostStyle = (host as HTMLElement | null | undefined)?.dataset?.pulseStyle;
+    if (hostStyle === 'spectrum' || hostStyle === 'native') return hostStyle;
+    return 'native';
+  }
+
+  themeSignature(host: Element | null | undefined, themeStyle?: ThemeStyle): string {
     const style = getComputedStyle(host || this.targetEl());
+    const resolvedStyle = this.resolveThemeStyle(host, themeStyle);
+    const resolvedTheme =
+      (this.targetEl() as HTMLElement | null)?.dataset?.pulseTheme ||
+      (host as HTMLElement | null | undefined)?.dataset?.pulseTheme ||
+      '';
     return [
+      resolvedStyle,
+      resolvedTheme,
       style.getPropertyValue('--pulse-accent'),
       style.getPropertyValue('--pulse-background'),
-      (host as HTMLElement | null | undefined)?.dataset.pulseTheme,
     ].join('|');
   }
 
   private resolveRgb(cssColor: string): RgbTuple {
-    if (!this.colorContext) return [133, 168, 255];
-    this.colorContext.clearRect(0, 0, 1, 1);
-    this.colorContext.fillStyle = '#000';
-    this.colorContext.fillStyle = cssColor;
-    this.colorContext.fillRect(0, 0, 1, 1);
-    const data = this.colorContext.getImageData(0, 0, 1, 1).data;
-    return [data[0], data[1], data[2]];
+    return this.parseRgb(cssColor) ?? [133, 168, 255];
   }
 
   sync(
     value: UsageSummarySnapshot | null,
     modelViewMode: ModelViewMode,
     host: Element | null | undefined,
+    themeStyle?: ThemeStyle,
+    customModelPrices?: Record<string, ModelPriceRate> | null,
   ): void {
-    const rawSet = new Set(value?.models || []);
-    for (const day of value?.days || []) {
-      for (const model of Object.keys(day?.models || {})) rawSet.add(model);
+    const rawTotals = new Map<
+      string,
+      { uncached: number; cacheRead: number; cacheWrite: number; output: number; total: number }
+    >();
+    const groupTotals = new Map<string, number>();
+    const groupCosts = new Map<string, number>();
+    for (const m of value?.models || []) {
+      if (!rawTotals.has(m)) {
+        rawTotals.set(m, { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 });
+      }
+      const grp = baseModelName(m);
+      if (!groupTotals.has(grp)) groupTotals.set(grp, 0);
+      if (!groupCosts.has(grp)) groupCosts.set(grp, 0);
     }
-    const models = [...rawSet].sort();
-    const groupModels = [...new Set(models.map(baseModelName))].sort();
+    for (const day of value?.days || []) {
+      for (const [model, counts] of Object.entries(day?.models || {})) {
+        let bucket = rawTotals.get(model);
+        if (!bucket) {
+          bucket = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
+          rawTotals.set(model, bucket);
+        }
+        bucket.uncached += counts?.uncached || 0;
+        bucket.cacheRead += counts?.cacheRead || 0;
+        bucket.cacheWrite += counts?.cacheWrite || 0;
+        bucket.output += counts?.output || 0;
+        bucket.total += counts?.total || 0;
+        const grp = baseModelName(model);
+        groupTotals.set(grp, (groupTotals.get(grp) || 0) + (counts?.total || 0));
+      }
+    }
+    const rawCosts = new Map<string, number>();
+    for (const [model, bucket] of rawTotals.entries()) {
+      const { costUsd } = calculateBucketCost(model, bucket, customModelPrices);
+      rawCosts.set(model, costUsd);
+      const grp = baseModelName(model);
+      groupCosts.set(grp, (groupCosts.get(grp) || 0) + costUsd);
+    }
+    const resolvedStyle = this.resolveThemeStyle(host, themeStyle);
+    const models =
+      resolvedStyle === 'spectrum'
+        ? [...rawTotals.keys()].sort(
+            (a, b) =>
+              (rawCosts.get(b) || 0) - (rawCosts.get(a) || 0) ||
+              (rawTotals.get(b)?.total || 0) - (rawTotals.get(a)?.total || 0) ||
+              a.localeCompare(b),
+          )
+        : [...rawTotals.keys()].sort();
+    const groupModels =
+      resolvedStyle === 'spectrum'
+        ? [...groupTotals.keys()].sort(
+            (a, b) =>
+              (groupCosts.get(b) || 0) - (groupCosts.get(a) || 0) ||
+              (groupTotals.get(b) || 0) - (groupTotals.get(a) || 0) ||
+              a.localeCompare(b),
+          )
+        : [...groupTotals.keys()].sort();
     const users = [...(value?.users || [])].sort();
     const key = [
-      this.themeSignature(host),
+      this.themeSignature(host, resolvedStyle),
       modelViewMode,
       models.join('|'),
       groupModels.join('|'),
@@ -133,15 +218,40 @@ export class UsagePalette {
     ].join('|');
     if (key === this.paletteKey) return;
     this.paletteKey = key;
+    this.activeStyle = resolvedStyle;
     this.modelColors.clear();
     this.groupColors.clear();
     this.userColors.clear();
 
-    const style = getComputedStyle(host || this.targetEl());
-    const base = this.resolveRgb(style.getPropertyValue('--pulse-accent').trim() || '#85a8ff');
+    const targetNode = this.targetEl() as HTMLElement | null;
+    const styleEl = resolvedStyle === 'spectrum' && targetNode ? targetNode : host || this.targetEl();
+    const style = getComputedStyle(styleEl);
     const background = this.resolveRgb(style.getPropertyValue('--pulse-background').trim() || '#1c1d1f');
-    const [hue, rawSat] = rgbToHsl(base);
     const dark = luminance(background) < 0.35;
+    this.activeDark = dark;
+
+    if (resolvedStyle === 'spectrum') {
+      const paletteSet = dark ? SPECTRUM_MODEL_COLORS_DARK : SPECTRUM_MODEL_COLORS_LIGHT;
+      groupModels.forEach((group, i) => {
+        this.groupColors.set(group, paletteSet[i % paletteSet.length]);
+      });
+      models.forEach((model, i) => {
+        const grp = baseModelName(model);
+        const grpIdx = groupModels.indexOf(grp);
+        // Keep variants visually coherent when distinct, or rank-ordered in detailed mode
+        this.modelColors.set(model, paletteSet[(grpIdx >= 0 && models.length <= paletteSet.length ? i : i) % paletteSet.length]);
+      });
+      users
+        .filter((u) => u !== 'legacy')
+        .forEach((u, i) => {
+          this.userColors.set(u, paletteSet[i % paletteSet.length]);
+        });
+      this.userColors.set('legacy', 'var(--pulse-muted)');
+      return;
+    }
+
+    const base = this.resolveRgb(style.getPropertyValue('--pulse-accent').trim() || '#85a8ff');
+    const [hue, rawSat] = rgbToHsl(base);
     const offsets = [0, -18, 18, -36, 36, -9, 9, -27, 27];
     const tones = dark ? [0.64, 0.52, 0.73, 0.59, 0.68] : [0.43, 0.33, 0.51, 0.38, 0.47];
     const towardLight = contrastRatio([255, 255, 255], background) > contrastRatio([0, 0, 0], background);
@@ -184,9 +294,14 @@ export class UsagePalette {
 
   projectColor(projectKey: string): string {
     if (projectKey === 'conversations') return '#6d7b93';
-    if (projectKey === 'cli') return '#4ea8de';
-    if (projectKey.startsWith('remote:')) return '#945fb9';
-    const colors = ['#5b8ff9', '#5ad8a6', '#f6bd16', '#e86452', '#6dc8ec', '#ff9845', '#1e9493', '#7f8ff4'];
+    if (projectKey === 'cli') return this.activeStyle === 'spectrum' ? (this.activeDark ? '#24c1e0' : '#0097a7') : '#4ea8de';
+    if (projectKey.startsWith('remote:')) return this.activeStyle === 'spectrum' ? (this.activeDark ? '#a162f7' : '#8430ce') : '#945fb9';
+    const colors =
+      this.activeStyle === 'spectrum'
+        ? this.activeDark
+          ? SPECTRUM_MODEL_COLORS_DARK
+          : SPECTRUM_MODEL_COLORS_LIGHT
+        : (['#5b8ff9', '#5ad8a6', '#f6bd16', '#e86452', '#6dc8ec', '#ff9845', '#1e9493', '#7f8ff4'] as const);
     let h = 2166136261;
     for (let i = 0; i < projectKey.length; i++) {
       h ^= projectKey.charCodeAt(i);

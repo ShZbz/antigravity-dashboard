@@ -2,8 +2,20 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../contracts/preferences.ts';
+import {
+  DEFAULT_COST_CURRENCY,
+  DEFAULT_COST_EXCHANGE_RATE,
+  DEFAULT_THEME_STYLE,
+  resolveCostCurrency,
+  resolveCostExchangeRate,
+  resolveCustomModelPrices,
+  resolveFontScale,
+  resolveHeaderQuotaVisible,
+  resolveInlineCardVisibility,
+  resolveThemeStyle,
+} from '../contracts/preferences.ts';
 import { platformPaths } from '../platform/paths.ts';
+import { takeFlagValue } from './cli-args.ts';
 import { installCli, statusCli, uninstallCli } from './cli-installer.ts';
 import {
   applyDebugLaunch,
@@ -37,16 +49,12 @@ function saveDebugLaunchPrefSync(home: string, enabled: boolean): void {
     inlineFontScale: resolveFontScale(raw.inlineFontScale),
     ...resolveInlineCardVisibility(raw),
     inlineShowHeaderQuota: resolveHeaderQuotaVisible(raw.inlineShowHeaderQuota, true),
+    costCurrency: resolveCostCurrency(raw.costCurrency, DEFAULT_COST_CURRENCY),
+    costExchangeRate: resolveCostExchangeRate(raw.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE),
+    customModelPrices: resolveCustomModelPrices(raw.customModelPrices),
+    themeStyle: resolveThemeStyle(raw.themeStyle, DEFAULT_THEME_STYLE),
     revision: Math.max(Date.now(), prevRev + 1),
   });
-}
-
-function takeFlagValue(argv: string[], index: number, flag: string): string {
-  const next = argv[index + 1];
-  if (!next || next.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return next;
 }
 
 export function runManageCli(argv = process.argv.slice(2)): number {

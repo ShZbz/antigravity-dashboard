@@ -46,6 +46,8 @@ export interface DelegatedRequestOptions {
   knownIds?: unknown[];
   force?: boolean;
   isCurrent?: () => boolean;
+  planModel?: string | null;
+  activeModel?: string | null;
 }
 
 export interface ChildTimelineSummary {

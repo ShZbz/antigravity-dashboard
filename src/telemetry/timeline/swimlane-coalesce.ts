@@ -316,7 +316,9 @@ export function coalesceSwimlanesFallback(
     const outTrack = coalescedTracks[ti];
     const lastByKey = new Map<string, number>();
     for (const entry of track) {
-      const key = JSON.stringify([entry.item.model, entry.item.phase ?? null]);
+      const m = entry.item.model;
+      const p = entry.item.phase;
+      const key = `${m === null ? '0:' : `1:${m.length}:${m}`}|${p === undefined ? '0' : `1:${p}`}`;
       const prevIdx = lastByKey.get(key);
       const canMerge =
         prevIdx !== undefined &&

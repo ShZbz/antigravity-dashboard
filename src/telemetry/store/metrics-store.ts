@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { AccountsResponse, MetricsRequestInput, SwitchAccountResponse } from '../../contracts/ipc.ts';
 import type {
@@ -12,9 +11,9 @@ import type {
 import type { ClearTimelineResult } from '../../contracts/timeline.ts';
 import {
   isNativeAccelAvailable,
-  type SessionDescriptorInput,
   type SnapshotDiffOutput,
 } from '../../platform/native-bridge.ts';
+import { errorMessage, sha256Hex } from '../../shared/runtime-utils.ts';
 import { AntigravityClient, isNoLocalCredentialsError } from '../client/index.ts';
 import { DelegatedUsage, type DelegatedClientLike } from '../delegation/delegated-usage.ts';
 import {
@@ -22,10 +21,10 @@ import {
   resolveLocalAntigravityDir,
 } from '../reader/local-summaries.ts';
 import { TranscriptReader } from '../reader/transcript.ts';
-import { diffSessionSnapshotsWithFallback, parseSummaryMtimeMs } from '../snapshot-diff.ts';
 import { TimelineStore } from '../timeline/store.ts';
 import { SessionHistory } from './history.ts';
-import { executeQuotaRefresh, handleDelegatedUpdate, loadCachedSession, runSessionPoll } from './session-runner.ts';
+import { computeQuotaRefreshPlan, scheduleQuotaRefresh } from './quota-scheduler.ts';
+import { handleDelegatedUpdate, loadCachedSession, runSessionPoll } from './session-runner.ts';
 import {
   findSessionEntryIn,
   mapConversationSummaries,
@@ -35,6 +34,7 @@ import {
   selectRootConversationFrom,
   summaryMetaFrom,
 } from './session-state.ts';
+import { applySummaryDiff, clearSummaryDiffState } from './summary-tracker.ts';
 import {
   GUID,
   HASH,
@@ -52,30 +52,9 @@ import {
 
 export type { MetricsStoreOptions } from './types.ts';
 
-const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-const QUOTA_IDLE_TTL_MS = 30_000;
-const QUOTA_IDLE_FORCE_TTL_MS = 90_000;
-const QUOTA_ACTIVE_TTL_MS = 12_000;
-const QUOTA_SETTLE_COOLDOWN_MS = 5_000;
-const QUOTA_EXPIRED_RETRY_MS = 10_000;
 const MAX_SESSIONS = 16;
 const MAX_RECENT_BASE_METRICS = 2;
 export const LOCAL_SQLITE_MODE_NOTICE = '当前版本已切换为本地 SQLite 直读模式（云端额度暂不可用）';
-
-function hasExpiredQuotaWindow(groups: QuotaGroup[] | null, now: number): boolean {
-  if (!Array.isArray(groups)) return false;
-  for (const group of groups) {
-    const windows = group?.windows;
-    if (!windows || typeof windows !== 'object') continue;
-    for (const win of Object.values(windows)) {
-      if (!win || !win.available || typeof win.resetAt !== 'string') continue;
-      const resetMs = Date.parse(win.resetAt);
-      if (Number.isFinite(resetMs) && resetMs <= now) return true;
-    }
-  }
-  return false;
-}
 
 export class MetricsStore {
   client: StoreClientLike;
@@ -240,50 +219,8 @@ export class MetricsStore {
     return loadCachedSession(this, id, GUID);
   }
 
-  private quotaRefreshPlan(force: boolean, now = Date.now()): { refresh: boolean; forceUpstream: boolean } {
-    if (force) return { refresh: true, forceUpstream: true };
-    if (!this.quota) return { refresh: true, forceUpstream: true };
-
-    const age = now - this.quotaAt;
-    const forceAge = now - this.quotaForceAt;
-    if (hasExpiredQuotaWindow(this.quota, now) && age >= QUOTA_EXPIRED_RETRY_MS) {
-      return { refresh: true, forceUpstream: true };
-    }
-    if (this.quotaSettledAt > this.quotaForceAt && forceAge >= QUOTA_SETTLE_COOLDOWN_MS) {
-      return { refresh: true, forceUpstream: true };
-    }
-    const active = this.runningSessionIds.size > 0 || this.quotaDirtyAt > this.quotaForceAt;
-    if (active && forceAge >= QUOTA_ACTIVE_TTL_MS) {
-      return { refresh: true, forceUpstream: true };
-    }
-    if (forceAge >= QUOTA_IDLE_FORCE_TTL_MS) {
-      return { refresh: true, forceUpstream: true };
-    }
-    if (age >= QUOTA_IDLE_TTL_MS) {
-      return { refresh: true, forceUpstream: false };
-    }
-    return { refresh: false, forceUpstream: false };
-  }
-
   async refreshQuota(force = false): Promise<void> {
-    const plan = this.quotaRefreshPlan(force);
-    if (!plan.refresh) return;
-    if (this.quotaPending) {
-      if (!plan.forceUpstream || this.quotaPendingForce) return this.quotaPending;
-    }
-    const seq = ++this.quotaRequestSeq;
-    const pending = executeQuotaRefresh(this, {
-      forceRefresh: plan.forceUpstream,
-      requestSeq: seq,
-    }).finally(() => {
-      if (this.quotaPending === pending) {
-        this.quotaPending = null;
-        this.quotaPendingForce = false;
-      }
-    });
-    this.quotaPending = pending;
-    this.quotaPendingForce = plan.forceUpstream;
-    return pending;
+    return scheduleQuotaRefresh(this, force);
   }
 
   getSummaryDiff(): SnapshotDiffOutput | null {
@@ -291,11 +228,7 @@ export class MetricsStore {
   }
 
   private clearSummaryDiffState(): void {
-    this.summaryStates.clear();
-    this.dirtySessionIds.clear();
-    this.newlySettledSessionIds.clear();
-    this.runningSessionIds.clear();
-    this.lastSummaryDiff = null;
+    clearSummaryDiffState(this);
   }
 
   private resetForServerPid(pid: number): void {
@@ -345,7 +278,7 @@ export class MetricsStore {
       const pathInfo = this.client.paths?.();
       const profileKey = pathInfo?.profile || localDir.rootDir;
       const prefix = /antigravity-vertex/i.test(profileKey) ? 'vertex:' : 'local:';
-      resolved = createHash('sha256').update(`${prefix}${profileKey}`).digest('hex');
+      resolved = sha256Hex(`${prefix}${profileKey}`);
     }
     this.identity = resolved;
     return resolved;
@@ -357,55 +290,7 @@ export class MetricsStore {
     this.client?.reader?.seedSummaries?.(rawSummaries, now, this.client?.server);
     this.summaries = mapped ?? mapConversationSummaries(rawSummaries);
     this.summariesAt = now;
-
-    const descriptors: SessionDescriptorInput[] = new Array(this.summaries.length);
-    for (let i = 0; i < this.summaries.length; i++) {
-      const item = this.summaries[i];
-      const prev = this.summaryStates.get(item.id);
-      descriptors[i] = {
-        cascadeId: item.id,
-        mtimeMs: parseSummaryMtimeMs(item.modifiedAt),
-        sizeBytes: 0,
-        stepCount: typeof item.stepCount === 'number' && Number.isFinite(item.stepCount) ? Math.trunc(item.stepCount) : 0,
-        lastUserInputStepIndex:
-          typeof item.lastUserInputStepIndex === 'number' && Number.isFinite(item.lastUserInputStepIndex)
-            ? Math.trunc(item.lastUserInputStepIndex)
-            : -1,
-        status: item.status || '',
-        prevFingerprint: prev?.fingerprint ?? null,
-        prevSettled: prev ? prev.settled : null,
-      };
-    }
-    const diff = diffSessionSnapshotsWithFallback(descriptors);
-    this.lastSummaryDiff = diff;
-    this.dirtySessionIds = new Set(diff.dirtyIds);
-    this.newlySettledSessionIds = new Set(diff.newlySettledIds);
-    this.runningSessionIds = new Set(diff.runningIds);
-    if (this.runningSessionIds.size > 0 || this.dirtySessionIds.size > 0) {
-      this.quotaDirtyAt = now;
-    }
-    if (this.newlySettledSessionIds.size > 0) {
-      this.quotaDirtyAt = now;
-      this.quotaSettledAt = now;
-    }
-    const nextStates = new Map<string, SummarySnapshotState>();
-    for (const item of diff.items) {
-      const settled = item.statusKind === 'settled';
-      nextStates.set(item.cascadeId, {
-        fingerprint: item.fingerprint,
-        settled,
-        statusKind: item.statusKind,
-        preferSqlite: item.preferSqlite,
-      });
-      const entry = this.sessions.get(item.cascadeId);
-      if (entry) {
-        entry.summaryFingerprint = item.fingerprint;
-        entry.summaryStatusKind = item.statusKind;
-        entry.summarySettled = settled;
-      }
-    }
-    this.summaryStates = nextStates;
-
+    applySummaryDiff(this, this.summaries, now);
     return this.summaries;
   }
 
@@ -644,7 +529,7 @@ export class MetricsStore {
         if (fallbackToSqlite && localDir) {
           const localResult = await this.runLocalSqliteSnapshot(localDir, server!.pid, conversationId, force);
           ({ connection, error, speed, sessionError, source } = localResult);
-        } else if (!force && connection === 'live' && this.quotaRefreshPlan(false).refresh) {
+        } else if (!force && connection === 'live' && computeQuotaRefreshPlan(this, false).refresh) {
           void this.refreshQuota(false).catch(() => {});
         }
       }
@@ -699,8 +584,18 @@ export class MetricsStore {
     this.quotaPendingForce = false;
     this.quotaDirtyAt = 0;
     this.quotaSettledAt = 0;
+    this.quota = null;
+    this.quotaAt = 0;
+    this.quotaForceAt = 0;
+    this.rawSummaries = null;
+    this.summaries = [];
+    this.summariesAt = 0;
+    this.registeredAccount = null;
+    this.lastActiveConversationId = null;
     this.delegated?.dispose?.();
     this.transcripts?.dispose?.();
+    this.client.resetTrajectories?.();
+    (this.history as { writeCache?: Map<unknown, unknown> } | null)?.writeCache?.clear?.();
     this.sessions.clear();
     this.clearSummaryDiffState();
     this.ancestorPending.clear();

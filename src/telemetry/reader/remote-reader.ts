@@ -1,4 +1,5 @@
 import { mergeGeneratorMetadata, normalizeRemoteSnapshot, settled } from './remote-snapshot.ts';
+import { estimateJsonBytes } from './size-estimate.ts';
 import type {
   ContextWindowUsageLike,
   ProjectedStep,
@@ -152,7 +153,7 @@ export async function readRemoteTrajectory(
 
   const cascadeId = normalized.cascadeId || old?.trajectory?.cascadeId || id;
   const planModel = normalized.planModel || (canIncremental ? old?.trajectory?.planModel : undefined) || undefined;
-  const bytes = Buffer.byteLength(JSON.stringify({ steps, generatorMetadata }));
+  const bytes = 30 + estimateJsonBytes(steps) + estimateJsonBytes(generatorMetadata);
   if (bytes > host.budgetBytes) throw new Error('会话统计数据超过内存预算');
 
   const status = update.status || 'CASCADE_RUN_STATUS_IDLE';
@@ -224,8 +225,8 @@ export function scheduleRemoteBackfill(host: RemoteReaderHost, id: string, entry
           );
           entry.data!.numTotalGeneratorMetadata = entry.data!.trajectory.generatorMetadata.length;
           const delta =
-            Math.max(0, Buffer.byteLength(JSON.stringify(normalized.steps)) - normalized.steps.length * 5) +
-            Buffer.byteLength(JSON.stringify(normalized.generatorMetadata));
+            Math.max(0, estimateJsonBytes(normalized.steps) - normalized.steps.length * 5) +
+            estimateJsonBytes(normalized.generatorMetadata);
           entry.bytes = (entry.bytes || 0) + delta;
           host.cachedBytes += delta;
           entry.rev = (entry.rev || 0) + 1;

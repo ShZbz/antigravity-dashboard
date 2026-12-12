@@ -62,7 +62,7 @@ function normalizeModelRecord(value: unknown): TaskModelRecord | null {
   };
 }
 
-function richerModelRow(previous: TaskModelRecord, next: TaskModelRecord): TaskModelRecord {
+export function richerModelRow(previous: TaskModelRecord, next: TaskModelRecord): TaskModelRecord {
   const a = modelCoverage(previous);
   const b = modelCoverage(next);
   if (a !== b) return b > a ? next : previous;

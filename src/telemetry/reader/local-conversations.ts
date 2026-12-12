@@ -1,11 +1,11 @@
 // Discover IDs and local SQLite paths; SQLite bodies are read on demand via native-bridge.
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { isErrnoCode, sha256Hex, STRICT_GUID_RE } from '../../shared/runtime-utils.ts';
 
-export const conversationId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const conversationId = STRICT_GUID_RE;
 
 export type ConversationHost = 'app' | 'ide';
 
@@ -44,6 +44,69 @@ export function resolveLocalConversationDbPath(
   return null;
 }
 
+/**
+ * Resolve the host's local `.gemini/antigravity` root directory from a client instance.
+ * Returns `null` for synthetic mock clients (`Object.hasOwn(client, 'call')`) unless an explicit
+ * `conversationsDir` was provided, preventing tests from ever touching the developer's home directory.
+ */
+export function resolveLocalAntigravityDir(
+  client: unknown,
+  explicitDirOverride?: string | null,
+): { rootDir: string; conversationsDir: string } | null {
+  if (typeof explicitDirOverride === 'string' && explicitDirOverride.length > 0) {
+    return { rootDir: dirname(explicitDirOverride), conversationsDir: explicitDirOverride };
+  }
+  if (!client || typeof client !== 'object') return null;
+  const c = client as {
+    conversationsDir?: string | null;
+    reader?: { conversationsDir?: string | null } | null;
+    paths?: () => { home?: string; conversationsDir?: string };
+    profile?: unknown;
+  };
+  const explicitDir = c.conversationsDir ?? c.reader?.conversationsDir ?? null;
+  if (typeof explicitDir === 'string' && explicitDir.length > 0) {
+    return { rootDir: dirname(explicitDir), conversationsDir: explicitDir };
+  }
+  if (Object.hasOwn(c, 'call') || typeof c.paths !== 'function') {
+    return null;
+  }
+  try {
+    const p = c.paths();
+    if (typeof p?.conversationsDir === 'string' && p.conversationsDir.length > 0) {
+      return { rootDir: dirname(p.conversationsDir), conversationsDir: p.conversationsDir };
+    }
+    if (typeof p?.home === 'string' && p.home.length > 0) {
+      const host: ConversationHost = typeof c.profile === 'string' && c.profile.length > 0 ? 'ide' : 'app';
+      const conversationsDir = defaultConversationsDir(host, p.home);
+      return { rootDir: dirname(conversationsDir), conversationsDir };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Resolves a conversation's local `.db` path from a client instance (optionally delegating to
+ * `client.reader.resolveDbPath` when `delegateReader` is set), preserving mock client isolation.
+ */
+export function resolveClientConversationDbPath(
+  client: unknown,
+  id: string,
+  options?: { explicitDir?: string | null; delegateReader?: boolean },
+): string | null {
+  if (options?.delegateReader) {
+    const reader = (
+      client as { reader?: { resolveDbPath?: (cid: string) => string | null } | null } | null
+    )?.reader;
+    if (typeof reader?.resolveDbPath === 'function') {
+      return reader.resolveDbPath(id);
+    }
+  }
+  const resolved = resolveLocalAntigravityDir(client, options?.explicitDir);
+  return resolved ? resolveLocalConversationDbPath(id, resolved.conversationsDir) : null;
+}
+
 export interface DiscoverLocalConversationsOptions {
   host?: string;
   home?: string;
@@ -72,12 +135,7 @@ interface BigIntStatLike {
   isFile(): boolean;
 }
 
-const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
-
-function isMissingCode(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
+const isMissingCode = (error: unknown): boolean => isErrnoCode(error, 'ENOENT', 'ENOTDIR');
 
 async function stamp(file: string, directory = false): Promise<string | null> {
   try {
@@ -172,7 +230,7 @@ export async function discoverLocalConversations({
           if (row === null) return null;
           values.push(...row);
         }
-        return digest(JSON.stringify(values));
+        return sha256Hex(JSON.stringify(values));
       };
       try {
         const signature = await readSignature();

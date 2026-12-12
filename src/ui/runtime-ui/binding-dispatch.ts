@@ -19,7 +19,10 @@ import type {
 } from '../../contracts/index.ts';
 import {
   PREFERENCE_KEYS,
+  formatPreferenceError,
+  validateCostPreferencesInput,
   validateFontScaleInput,
+  validateHeaderQuotaInput,
   validateInlineCardInput,
 } from '../../contracts/preferences.ts';
 import { platformPaths } from '../../platform/paths.ts';
@@ -40,6 +43,7 @@ const USAGE_OPERATIONS = new Set([
   'getProjectUsage',
   'getProjectDetail',
   'clearTimeline',
+  'loadUsageUi',
 ]);
 
 export function offlineSnapshot(message: string): MetricsSnapshot {
@@ -75,6 +79,7 @@ export interface RuntimeDispatchHost {
   getProjectUsage?: RuntimeUiOptions['getProjectUsage'];
   getProjectDetail?: RuntimeUiOptions['getProjectDetail'];
   clearTimeline?: RuntimeUiOptions['clearTimeline'];
+  ensureUsageUi?: (connection: RuntimeSessionConnection, contextId?: number) => Promise<boolean>;
 }
 
 const MAX_BRIDGE_RESULT_BYTES = 1048576;
@@ -89,6 +94,7 @@ export async function dispatchBindingCall(
   host: RuntimeDispatchHost,
   connection: RuntimeSessionConnection,
   input: BindingPayload,
+  contextId?: number,
 ): Promise<{ handled: boolean; result?: unknown; serializedResult?: string }> {
   let result: unknown = {};
   if (input.type === 'metrics') {
@@ -124,6 +130,8 @@ export async function dispatchBindingCall(
     }
     validateFontScaleInput(value);
     validateInlineCardInput(value);
+    validateHeaderQuotaInput(value);
+    validateCostPreferencesInput(value);
     result = Object.keys(value).length
       ? await host.preferences.set(value as PreferencesUpdateInput)
       : await host.preferences.get();
@@ -292,6 +300,13 @@ export async function dispatchBindingCall(
     } else {
       result = { cleared: false } satisfies ClearTimelineResult;
     }
+  } else if (input.type === 'loadUsageUi') {
+    if (!(await host.enabled())) throw Error('Plugin disabled');
+    const loaded =
+      typeof host.ensureUsageUi === 'function'
+        ? await host.ensureUsageUi(connection, contextId)
+        : false;
+    result = { ok: loaded };
   } else {
     return { handled: false };
   }
@@ -305,17 +320,12 @@ export async function dispatchBindingCall(
 }
 
 export function formatBindingError(type: string, error: unknown): unknown {
-  const message = error instanceof Error ? error.message : String(error ?? '');
   if (type === 'preferences') {
     return {
-      error:
-        message === 'Invalid timeline preference' ||
-        message === 'Invalid font scale preference' ||
-        message === 'Invalid inline card preference'
-          ? message
-          : 'Language preference could not be saved or read',
+      error: formatPreferenceError(error, 'Language preference could not be saved or read'),
     };
   }
+  const message = error instanceof Error ? error.message : String(error ?? '');
   if (USAGE_OPERATIONS.has(type)) {
     return { error: message || 'Operation failed' };
   }

@@ -2,18 +2,18 @@
 
 | 系统 | 安装 / 后台发现 | 验证范围 |
 | --- | --- | --- |
-| Windows | Node.js / Python / PowerShell，CIM 筛选 standalone + 单次 netstat / Get-NetTCPConnection PID 监听端口 | Windows 11 / 桌面 App 2.21.1、2.22.0、2.33.0、2.34.0；真实对话上下文、合并悬浮卡、多模型环形图、子代理/Swarm 状态树、调用时间线、侧边栏齿轮设置、环境变量 RPC 额度与多账号账本已实机验证；CI 生命周期与数据测试 |
+| Windows | Node.js / Python / PowerShell，CIM 筛选 standalone + 单次 netstat / Get-NetTCPConnection PID 监听端口 | Windows 11 / 桌面 App 2.21.1、2.22.0、2.33.0、2.34.0、2.39.0（其中 2.39.0 已实机验证插件/Sidecar/MCP App 注册、`state: "mounted"` 运行时挂载与 `agy plugin validate --strict` 零告警）；真实对话上下文、合并悬浮卡、多模型环形图、子代理/Swarm 状态树、调用时间线、侧边栏齿轮设置、环境变量 RPC 额度与多账号账本已实机验证；CI 生命周期与数据测试 |
 | Linux | Node.js / Python3 / POSIX shell，当前用户 `/proc` + TCP/TCP6 socket inode | Ubuntu CI 原生端口测试、安装生命周期、官方 2.21.1 资源与 SDK 检查；完整登录 App GUI 待用户实机验证 |
 | macOS | Node.js / Python3 / POSIX shell，当前用户 `ps` + `lsof` PID 所属端口 | macOS CI 原生端口测试、安装生命周期、官方 2.21.1 资源与 SDK 检查；完整登录 App GUI 待用户实机验证 |
 
-上表面向 **Antigravity 桌面 App 2.21.1 / 2.22.0 / 2.33.0 / 2.34.0**（含 2.33.0 默认关闭调试端口下的纯侧边栏用法统计入口与可选桌面快捷方式调试开关，以及 2.34.0 环境变量本地 RPC 凭据恢复与无凭据时本地 SQLite 直读兜底）。CLI 使用独立 `statusLine` 适配；独立 Antigravity IDE 使用专用 VSIX。VS Code、Visual Studio、JetBrains、Zed、Xcode 中的 Antigravity 扩展以及 iOS 尚未兼容。Linux/macOS 官方资源检查固定为桌面 App 2.21.1，不等同于验证 IDE 或其 2.22.0 登录界面。
+上表面向 **Antigravity 桌面 App 2.21.1 – 2.39.0**（含 2.33.0 默认关闭调试端口下的纯侧边栏用法统计入口与可选桌面快捷方式调试开关、2.34.0 环境变量本地 RPC 凭据恢复 / 无凭据本地 SQLite 直读兜底 / MCP Apps 全页 **Token Usage** 大盘，以及 2.39.0 新版左侧栏可折叠 **Plugins → Token Usage** 分区入口与面向 **Gemini Enterprise / Pay As You Go** 计划开放的 MCP Apps，受组织 MCP 策略控制）。尽管 2.39.0 已支持 Agent Plugins 1.1.0（当前上游仍为 Working Draft），本插件刻意保留 Antigravity 原生清单（`$schema: "https://antigravity.google/schemas/v1/plugin.json"` + `mcp_config.json` + `sidecars/panel/sidecar.json`），以避免旧版 App 与 CLI（如 `agy 1.5.20`）直接跳过 `1.1.0` 清单。CLI 使用独立 `statusLine` 适配；独立 Antigravity IDE 使用专用 VSIX。VS Code、Visual Studio、JetBrains、Zed、Xcode 中的 Antigravity 扩展以及 iOS 尚未兼容。Linux/macOS 官方资源检查固定为桌面 App 2.21.1，不等同于验证 IDE 或其 2.22.0 登录界面。
 
-自 **v0.11.0** 起，生命周期管理支持原生 Node.js（`node manage.mjs <action>`，或通过 `./install.ps1` / `sh install.sh` 自动调用本机 Node.js 20+ 或宿主内置 `ELECTRON_RUN_AS_NODE=1`）以及 Python 3.10+ 兼容入口（`python manage.py <action>`），零第三方 npm / pip 运行时依赖。自 **v0.12.0** 起，可选原生 Rust 加速模块（`sidecars/panel/pulse-accel*.node` 与独立 CLI 二进制 `ag-pulse-statusline`）在可用时自动启用；未编译原生模块或设置 `PULSE_DISABLE_NATIVE_ACCEL=1` 时自动无缝回退至纯 TypeScript 实现。后台使用宿主 Node，内嵌桥接需原生 WebSocket，建议 Node 20+ / 24。官方系统要求见 [Antigravity 下载页](https://antigravity.google/download)。
+自 **v0.11.0** 起，生命周期管理统一采用原生 Node.js（`node manage.mjs <action>`，或通过 `./install.ps1` / `sh install.sh` / `python manage.py <action>` 薄转发脚本自动调用本机 Node.js 20+ 或宿主内置 `ELECTRON_RUN_AS_NODE=1`；离线自更新事务仍保留原生 Python `compat/update-worker.py`），零第三方 npm / pip 运行时依赖。自 **v0.12.0** 起，可选原生 Rust 加速模块（`sidecars/panel/pulse-accel*.node` 与独立 CLI 二进制 `ag-pulse-statusline`）在可用时自动启用；未编译原生模块或设置 `PULSE_DISABLE_NATIVE_ACCEL=1` 时自动无缝回退至纯 TypeScript 实现。后台使用宿主 Node，内嵌桥接需原生 WebSocket，建议 Node 20+ / 24。官方系统要求见 [Antigravity 下载页](https://antigravity.google/download)。
 
 ## Antigravity 自带 IDE
 
-专用包为 `antigrative-dashboard-ide-0.12.9.vsix`，安装入口与桌面 App 独立。
-Windows 11 / IDE 2.5.5（VS Code base 1.107.0）已用真实对话验证速率、缓存、上下文、重启历史恢复和窄宽布局。
+专用包为 `antigrative-dashboard-ide-0.12.10.vsix`，安装入口与桌面 App 独立。
+Windows 11 / IDE 2.5.5（VS Code base 1.107.0）已用真实对话验证速率、缓存、上下文、重启历史恢复和窄宽布局（官方独立 IDE 已更新至 2.10.0，2.5.5 之后版本待进一步实机验证）。
 Linux/macOS 的 IDE 进程筛选、端口归属、安装打包（含解包 Node 入口冒烟测试）和 Trusted Types 浏览器 fixture 纳入 CI；登录后的 IDE GUI 仍待实机验收。
 当前仅支持默认用户 profile；私有 Preact/DOM 或 RPC 变化可能需要适配，不能保证未来 IDE 版本无需维护。
 插件需通过 loopback renderer 端口挂载：完整退出后带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数启动。普通启动不会自动打开此端口。
@@ -48,7 +48,7 @@ Linux/macOS 的 IDE 进程筛选、端口归属、安装打包（含解包 Node 
 - `usage-v1/`：按账号严格隔离（`ownership-v1.json`、`accounts-v1.json`、`backfill-v1.json`）的本地 Token 历史用量账本，以及可选加速缓存与元数据索引（`ledger-compact-v1.bin`、`project-ledger-v1.bin`、`project-meta-v1.json`）。
 - `timeline-v1/<account-hash>/<conversation-id>.json`：仅在用户显式开启 `modelTimelineEnabled`（默认关闭）时写入的有界结构化调用时间线树（`<= 400` 节点 / `<= 192 KiB`）。
 
-更新、重装、卸载保留统计数据，不保留已卸载的运行代码。设置开关保留其他插件和自定义字段。
+更新、重装、卸载保留统计数据，不保留已卸载的运行代码（因此 MCP Server 与 Sidecar 继续共享 `sidecar_data` 而非切换至卸载时可能被宿主清理的 `${PLUGIN_DATA}`）。设置开关保留其他插件和自定义字段。
 
 ## 上下文数值的含义
 

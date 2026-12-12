@@ -1,26 +1,51 @@
-import type { InlineCardKey, PreferencesSnapshot, RuntimeBridgeApi } from '../../contracts/index.ts';
-import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
-import { setAttr, setHidden, setMarkup, setText } from '../../shared/dom.ts';
+import { DEFAULT_THEME_STYLE, resolveFontScale, resolveThemeStyle, type ThemeStyle } from '../../contracts/preferences.ts';
+import { setAttr, setHidden, setText } from '../../shared/dom.ts';
 import createDashboardI18n from '../i18n/index.ts';
 import { FONT_CONTROL_CSS } from '../shared/font-popover.ts';
+import quotaRingsCss from '../shared/quota-rings.css';
 import { createQuotaRingsController } from '../shared/quota-rings.ts';
-import createAgPulseTheme from '../theme/index.ts';
-import type { UsageDashboardHandle, UsageDashboardOptions } from '../usage-modal/types.ts';
-import { createCardSwitcher, createDomLookup, setExpandedState, syncPinBottom } from './dom-motion.ts';
+import { attachAgPulseTheme } from '../theme/index.ts';
 import { bindContextCardEvents } from './context-card.ts';
+import { createCardSwitcher, createDomLookup, setExpandedState, syncPinBottom } from './dom-motion.ts';
 import { bindModelMixEvents, renderModelMix } from './model-mix.ts';
 import { createPanelController } from './polling.ts';
 import { renderQuotaAndSpeedSections, updateCountdowns } from './quota-section.ts';
-import { createSettingsPopover } from './settings-popover.ts';
+import { initPanelSettingsPopover } from './settings-binding.ts';
 import { bindSubagentEvents, renderSubagentsSection } from './subagent-tree.ts';
 import { focusTimelineNodeByStep, renderTimeline, showSwimlaneTip } from './swimlane-timeline.ts';
 import { formatClock } from './timeline-helpers.ts';
 import type { PanelDomContext, PanelState, PanelWindow } from './types.ts';
+import { createPanelUsageBridge } from './usage-bridge.ts';
+
+function injectStyleBeforeLinks(id: string, cssText: string): void {
+  if (document.getElementById(id)) return;
+  const styleEl = document.createElement('style');
+  styleEl.id = id;
+  styleEl.textContent = cssText;
+  const firstStyleLink = document.head.querySelector?.('link[rel="stylesheet"]') ?? null;
+  if (firstStyleLink && typeof document.head.insertBefore === 'function') {
+    document.head.insertBefore(styleEl, firstStyleLink);
+  } else {
+    document.head.append(styleEl);
+  }
+}
 
 function initPanel(): void {
   const panelWin = window as PanelWindow;
   if (!document.querySelector('.widget') || panelWin.__agPulsePanelInstalled) return;
   panelWin.__agPulsePanelInstalled = true;
+
+  // CSP-safe logo fallback (replaces inline onerror in index.html).
+  const brandLogo = document.querySelector<HTMLImageElement>('.brand-logo');
+  if (brandLogo) {
+    const showLogoFallback = (): void => {
+      brandLogo.style.display = 'none';
+      const fallback = brandLogo.nextElementSibling as HTMLElement | null;
+      if (fallback) fallback.style.display = 'block';
+    };
+    brandLogo.addEventListener('error', showLogoFallback, { once: true });
+    if (brandLogo.complete && brandLogo.naturalWidth === 0) showLogoFallback();
+  }
 
   const localGet = (key: string): string | null => {
     try {
@@ -43,9 +68,13 @@ function initPanel(): void {
       document.documentElement.style.setProperty('--pulse-sidebar-font-scale', resolved);
     }
   };
-  // Apply initial font scale and static popover stylesheet BEFORE attaching the theme
-  // MutationObserver so cold start avoids an extra style/head recalc pass.
+
+  // Apply initial font scale and shared stylesheets BEFORE attaching the theme
+  // MutationObserver so cold start avoids extra style/head recalc passes.
   applySidebarFontScale(localGet('ag-pulse-sidebar-font-scale'));
+  // Insert shared quota-rings CSS before <link rel="stylesheet"> so @container and
+  // .motion-reduced overrides in styles.css remain higher in cascade order.
+  injectStyleBeforeLinks('ag-pulse-quota-rings-style', quotaRingsCss);
   if (!document.getElementById('ag-pulse-font-popover-style')) {
     const styleEl = document.createElement('style');
     styleEl.id = 'ag-pulse-font-popover-style';
@@ -53,8 +82,9 @@ function initPanel(): void {
     document.head.append(styleEl);
   }
 
-  const theme = createAgPulseTheme();
-  let themeController = theme.attach(document.documentElement);
+  const theme = { attach: attachAgPulseTheme };
+  const initialThemeStyle = resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  let themeController = theme.attach(document.documentElement, { style: initialThemeStyle });
 
   const language = createDashboardI18n(localGet('ag-pulse-language'));
   const t = language.t;
@@ -70,7 +100,6 @@ function initPanel(): void {
     serverOffset: 0,
     lastExpiredRefresh: 0,
     selectedCard: 'speed',
-    lastQuotaSig: null,
     refreshRequest: null,
     manualRequest: null,
     syncingFromRefresh: false,
@@ -104,73 +133,16 @@ function initPanel(): void {
 
   let ctx!: PanelDomContext;
   let controller!: ReturnType<typeof createPanelController>;
-  let localUsage: UsageDashboardHandle | null = null;
-  let usageThemeController: ReturnType<typeof theme.attach> | null = null;
-  type UsageDashboardFactory = (options: UsageDashboardOptions) => UsageDashboardHandle;
-  type PanelWindowWithUsage = PanelWindow & {
-    __agPulseUsageFactory?: UsageDashboardFactory;
-  };
-  let usageFactoryPromise: Promise<UsageDashboardFactory> | null = null;
+  let usageBridge!: ReturnType<typeof createPanelUsageBridge>;
   let pageDisposed = false;
 
-  const resolveUsageUiUrl = (): string => {
-    const version = document.querySelector('meta[name="ag-pulse-panel-assets"]')?.getAttribute('content');
-    return version ? `/usage-ui.js?v=${encodeURIComponent(version)}` : '/usage-ui.js';
-  };
-
-  const loadUsageFactory = (): Promise<UsageDashboardFactory> => {
-    const winWithUsage = panelWin as PanelWindowWithUsage;
-    if (typeof winWithUsage.__agPulseUsageFactory === 'function') {
-      return Promise.resolve(winWithUsage.__agPulseUsageFactory);
-    }
-    if (usageFactoryPromise) return usageFactoryPromise;
-
-    usageFactoryPromise = new Promise<UsageDashboardFactory>((resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>('script[data-ag-pulse-usage-ui="1"]');
-      const attachTarget = document.head || document.documentElement || document.body;
-      if (!attachTarget) {
-        reject(new Error('Document unavailable for usage dashboard script'));
-        return;
-      }
-      const script = existing || document.createElement('script');
-      let settled = false;
-      const cleanup = (): void => {
-        script.removeEventListener('load', onLoad);
-        script.removeEventListener('error', onError);
-      };
-      const onLoad = (): void => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        const factory = winWithUsage.__agPulseUsageFactory;
-        if (typeof factory === 'function') {
-          resolve(factory);
-        } else {
-          script.remove();
-          reject(new Error('Usage dashboard factory did not initialize'));
-        }
-      };
-      const onError = (): void => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        script.remove();
-        reject(new Error('Failed to load /usage-ui.js'));
-      };
-      script.addEventListener('load', onLoad);
-      script.addEventListener('error', onError);
-      if (!existing) {
-        script.dataset.agPulseUsageUi = '1';
-        script.async = true;
-        script.src = resolveUsageUiUrl();
-        attachTarget.append(script);
-      }
-    }).catch((err) => {
-      usageFactoryPromise = null;
-      throw err;
-    });
-
-    return usageFactoryPromise;
+  const applySidebarThemeStyle = (style: unknown): ThemeStyle => {
+    const resolved = resolveThemeStyle(style, DEFAULT_THEME_STYLE);
+    themeController.setStyle(resolved);
+    localSet('ag-pulse-theme-style', resolved);
+    controller?.syncThemeStyleCache(resolved);
+    usageBridge?.syncStyle(resolved);
+    return resolved;
   };
 
   const render = (): void => {
@@ -266,16 +238,26 @@ function initPanel(): void {
     localSet,
   };
 
+  usageBridge = createPanelUsageBridge({
+    ctx,
+    panelWin,
+    theme,
+    getController: () => controller,
+    applySidebarFontScale,
+    applySidebarThemeStyle,
+    isPageDisposed: () => pageDisposed,
+  });
+
   controller = createPanelController(ctx, {
     render,
     updateCountdowns: () => handleUpdateCountdowns(),
-    isUsageOpen: () => Boolean(localUsage?.isOpen),
-    onTheme: (hostTheme) => {
-      usageThemeController?.setHostTheme(hostTheme ?? null);
+    isUsageOpen: usageBridge.isOpen,
+    onTheme: usageBridge.syncTheme,
+    onThemeStyle: (style) => {
+      themeController.setStyle(style);
+      usageBridge.syncStyle(style);
     },
-    onUsage: (usage) => {
-      if (localUsage?.isOpen) localUsage.update(usage);
-    },
+    onUsage: usageBridge.updateIfOpen,
   });
   ctx.preferences = controller.connectPreferences();
 
@@ -297,6 +279,11 @@ function initPanel(): void {
   };
   initQuotaRings();
 
+  const initSettings = (): void => {
+    initPanelSettingsPopover({ ctx, controller, usageBridge, applySidebarFontScale, applySidebarThemeStyle, render });
+  };
+  initSettings();
+
   ctx.$('timeline-enable-btn')?.addEventListener('click', () => { void controller.setTimelineEnabled(true); });
   ctx.$('timeline-disable-btn')?.addEventListener('click', () => {
     state.pinnedSwimlaneIdx = -1;
@@ -309,22 +296,19 @@ function initPanel(): void {
 
   const swimlanesEl = ctx.$('timeline-swimlanes');
   swimlanesEl?.addEventListener('pointerover', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    const seg = target?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
+    const seg = (event.target instanceof Element ? event.target : null)?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
     if (seg) showSwimlaneTip(ctx, Number(seg.dataset.segIdx));
   });
   swimlanesEl?.addEventListener('pointerleave', () => showSwimlaneTip(ctx, state.pinnedSwimlaneIdx));
   swimlanesEl?.addEventListener('focusin', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    const seg = target?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
+    const seg = (event.target instanceof Element ? event.target : null)?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
     if (seg) showSwimlaneTip(ctx, Number(seg.dataset.segIdx));
   });
   swimlanesEl?.addEventListener('focusout', (event) => {
     if (!swimlanesEl.contains(event.relatedTarget as Node | null)) showSwimlaneTip(ctx, state.pinnedSwimlaneIdx);
   });
   swimlanesEl?.addEventListener('click', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    const segEl = target?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
+    const segEl = (event.target instanceof Element ? event.target : null)?.closest<HTMLElement>('.timeline-seg[data-seg-idx]');
     if (!segEl) return;
     const idx = Number(segEl.dataset.segIdx);
     state.pinnedSwimlaneIdx = state.pinnedSwimlaneIdx === idx ? -1 : idx;
@@ -333,8 +317,7 @@ function initPanel(): void {
     if (segData?.stepStart != null) focusTimelineNodeByStep(ctx, segData.stepStart);
   });
   ctx.$('timeline-tree')?.addEventListener('click', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    const row = target?.closest<HTMLElement>('.timeline-node-row');
+    const row = (event.target instanceof Element ? event.target : null)?.closest<HTMLElement>('.timeline-node-row');
     const nodeEl = row?.closest<HTMLElement>('.timeline-node');
     const btn = row?.querySelector<HTMLElement>(':scope > .timeline-toggle-btn');
     const kids = nodeEl?.querySelector<HTMLElement>(':scope > .timeline-children');
@@ -346,272 +329,6 @@ function initPanel(): void {
   });
 
   ctx.$('refresh-button')?.addEventListener('click', controller.refreshManually);
-  const settingsTrigger = ctx.$<HTMLButtonElement>('settings-button');
-  if (settingsTrigger) {
-    let cachedInlineCards: Partial<Record<InlineCardKey, unknown>> | null = null;
-    try {
-      const rawCards = localGet('ag-pulse-inline-cards');
-      if (rawCards) cachedInlineCards = JSON.parse(rawCards) as Partial<Record<InlineCardKey, unknown>>;
-    } catch {
-      cachedInlineCards = null;
-    }
-    const rawHeaderQuota = localGet('ag-pulse-header-quota');
-    const cachedHeaderQuota = rawHeaderQuota === 'false' ? false : rawHeaderQuota === 'true' ? true : true;
-    ctx.settingsPopover = createSettingsPopover({
-      trigger: settingsTrigger,
-      mountRoot: document.body,
-      language,
-      initialPreferences: {
-        sidebarFontScale: resolveFontScale(localGet('ag-pulse-sidebar-font-scale')),
-        ...resolveInlineCardVisibility(cachedInlineCards),
-        inlineShowHeaderQuota: cachedHeaderQuota,
-      },
-      onToggleInlineCard: async (key, nextEnabled) => {
-        const saved = await controller.savePreferences({ [key]: nextEnabled });
-        if (!saved || 'error' in saved) {
-          throw new Error(saved && 'error' in saved ? saved.error : t('inlineCardsSaveFailed'));
-        }
-        ctx.preferences.sync(saved);
-        ctx.settingsPopover?.syncPreferences(saved);
-        if (state.snapshot) state.snapshot.preferences = saved;
-        localSet('ag-pulse-inline-cards', JSON.stringify(resolveInlineCardVisibility(saved)));
-        return saved;
-      },
-      onToggleHeaderQuota: async (nextEnabled) => {
-        const saved = await controller.savePreferences({ inlineShowHeaderQuota: nextEnabled });
-        if (!saved || 'error' in saved) {
-          throw new Error(saved && 'error' in saved ? saved.error : t('headerQuotaSaveFailed'));
-        }
-        ctx.preferences.sync(saved);
-        ctx.settingsPopover?.syncPreferences(saved);
-        if (state.snapshot) state.snapshot.preferences = saved;
-        localSet('ag-pulse-header-quota', String(resolveHeaderQuotaVisible(saved.inlineShowHeaderQuota, true)));
-        return saved;
-      },
-      onFontChange: async (update, next) => {
-        applySidebarFontScale(next.sidebarFontScale);
-        controller.syncFontScaleCache(next.sidebarFontScale);
-        localSet('ag-pulse-sidebar-font-scale', String(next.sidebarFontScale));
-        try {
-          const saved = await controller.savePreferences(update);
-          if (saved && !('error' in saved)) {
-            ctx.settingsPopover?.syncPreferences(saved);
-            localUsage?.syncPreferences?.(saved);
-            applySidebarFontScale(saved.sidebarFontScale);
-            const resolved = resolveFontScale(saved.sidebarFontScale);
-            controller.syncFontScaleCache(resolved);
-            localSet('ag-pulse-sidebar-font-scale', String(resolved));
-          }
-        } catch {
-          // Keep optimistic preview if offline/standalone.
-        }
-      },
-      onSelectLanguage: async (lang) => {
-        await ctx.preferences.choose(lang);
-        ctx.settingsPopover?.syncLanguage(language.language, ctx.preferences.error);
-        ctx.settingsPopover?.localize();
-      },
-      onToggleDebugLaunch: async (nextEnabled) => {
-        ctx.settingsPopover?.syncDebugLaunch({ busy: true, error: null });
-        try {
-          const result = await controller.apiJson<{
-            enabled?: boolean;
-            configured?: boolean;
-            activePortPresent?: boolean;
-            platform?: string | null;
-            preferences?: PreferencesSnapshot;
-          }>('/api/debug-launch', { enabled: nextEnabled });
-          const finalEnabled = result.enabled ?? nextEnabled;
-          if (result.preferences && !('error' in result.preferences)) {
-            ctx.preferences.sync(result.preferences);
-            ctx.settingsPopover?.syncPreferences(result.preferences);
-            if (state.snapshot) state.snapshot.preferences = result.preferences;
-          }
-          if (state.snapshot?.integration) {
-            state.snapshot.integration.debugLaunchEnabled = finalEnabled;
-            state.snapshot.integration.debugLaunchConfigured = Boolean(result.configured);
-            state.snapshot.integration.activePortPresent = Boolean(result.activePortPresent);
-          }
-          ctx.settingsPopover?.syncDebugLaunch({
-            enabled: finalEnabled,
-            configured: Boolean(result.configured),
-            activePortPresent: Boolean(result.activePortPresent),
-            platform: result.platform ?? null,
-            busy: false,
-            error: null,
-          });
-          if (state.snapshot) render();
-          void controller.refresh(false);
-        } catch (err) {
-          ctx.settingsPopover?.syncDebugLaunch({
-            busy: false,
-            error: err instanceof Error ? err.message : t('debugLaunchFailed'),
-          });
-        }
-      },
-      onRefreshDebugLaunch: async () => {
-        try {
-          const [statusRes, accRes] = await Promise.allSettled([
-            controller.apiJson<{
-              enabled?: boolean;
-              configured?: boolean;
-              activePortPresent?: boolean;
-              platform?: string | null;
-            }>('/api/debug-launch'),
-            controller.apiJson<{
-              active?: string | null;
-              selected?: string | null;
-              localMode?: boolean;
-              accounts?: unknown;
-            }>('/api/usage/recording-account'),
-          ]);
-          if (statusRes.status === 'fulfilled') {
-            const status = statusRes.value;
-            ctx.settingsPopover?.syncDebugLaunch({
-              ...(typeof status.enabled === 'boolean' ? { enabled: status.enabled } : {}),
-              ...(typeof status.configured === 'boolean' ? { configured: status.configured } : {}),
-              ...(typeof status.activePortPresent === 'boolean' ? { activePortPresent: status.activePortPresent } : {}),
-              platform: status.platform ?? null,
-              error: null,
-            });
-          }
-          if (accRes.status === 'fulfilled') {
-            const acc = accRes.value;
-            const list = Array.isArray(acc.accounts)
-              ? acc.accounts
-              : (acc.accounts as { accounts?: unknown[] } | null)?.accounts || [];
-            ctx.settingsPopover?.syncRecordingAccount({
-              active: acc.active ?? null,
-              selected: acc.selected ?? null,
-              localMode: Boolean(acc.localMode),
-              accounts: list as never[],
-              busy: false,
-              error: null,
-            });
-          }
-        } catch {
-          // Non-fatal in standalone/offline mode.
-        }
-      },
-      onSelectRecordingAccount: async (scope) => {
-        ctx.settingsPopover?.syncRecordingAccount({ busy: true, error: null, notice: null });
-        try {
-          const acc = await controller.apiJson<{
-            active?: string | null;
-            selected?: string | null;
-            localMode?: boolean;
-            accounts?: unknown;
-          }>('/api/usage/recording-account', { scope });
-          const list = Array.isArray(acc.accounts)
-            ? acc.accounts
-            : (acc.accounts as { accounts?: unknown[] } | null)?.accounts || [];
-          ctx.settingsPopover?.syncRecordingAccount({
-            active: acc.active ?? null,
-            selected: acc.selected ?? null,
-            localMode: Boolean(acc.localMode),
-            accounts: list as never[],
-            busy: false,
-            error: null,
-            notice: t('recordingAccountSaved'),
-          });
-          await controller.refresh(true, { includeUsage: Boolean(localUsage?.isOpen) });
-        } catch (err) {
-          ctx.settingsPopover?.syncRecordingAccount({
-            busy: false,
-            error: err instanceof Error ? err.message : t('recordingAccountFailed'),
-          });
-        }
-      },
-      onAddRecordingAccount: async (identifier) => {
-        ctx.settingsPopover?.syncRecordingAccount({ busy: true, error: null, notice: null });
-        try {
-          const res = await controller.apiJson<{
-            active?: string | null;
-            selected?: string | null;
-            accounts?: unknown;
-          }>('/api/usage/accounts/add', { identifier, activate: true });
-          const list = Array.isArray(res.accounts)
-            ? res.accounts
-            : (res.accounts as { accounts?: unknown[] } | null)?.accounts || [];
-          ctx.settingsPopover?.syncRecordingAccount({
-            active: res.active ?? null,
-            selected: res.selected ?? null,
-            accounts: list as never[],
-            busy: false,
-            error: null,
-            notice: t('recordingAccountSaved'),
-          });
-          await controller.refresh(true, { includeUsage: Boolean(localUsage?.isOpen) });
-        } catch (err) {
-          ctx.settingsPopover?.syncRecordingAccount({
-            busy: false,
-            error: err instanceof Error ? err.message : t('recordingAccountFailed'),
-          });
-        }
-      },
-    });
-  }
-
-  const ensureLocalUsage = (createUsageDashboard: UsageDashboardFactory): UsageDashboardHandle => {
-    if (localUsage) return localUsage;
-    const usageHost = ctx.$('panel-usage-host') || document.body;
-    const shadow = usageHost.shadowRoot || usageHost.attachShadow({ mode: 'open' });
-    usageThemeController = theme.attach(usageHost);
-    usageThemeController.setHostTheme(state.snapshot?.theme ?? null);
-    const usageBridge: Partial<RuntimeBridgeApi> = {
-      getPreferences: () => controller.apiJson('/api/preferences'),
-      setPreferences: (input) => controller.apiJson('/api/preferences', input),
-      getAccounts: () => controller.apiJson('/api/usage/accounts', {}),
-      switchAccount: (input) => controller.apiJson('/api/usage/switch-account', input),
-      getRecordingAccount: () => controller.apiJson('/api/usage/recording-account'),
-      setRecordingAccount: (input) => controller.apiJson('/api/usage/recording-account', input),
-      addAccount: (input) => controller.apiJson('/api/usage/accounts/add', input),
-      reassignConversation: (input) => controller.apiJson('/api/usage/reassign-conversation', input),
-      addManualUsage: (input) => controller.apiJson('/api/usage/manual/add', input),
-      deleteManualUsage: (input) => controller.apiJson('/api/usage/manual/delete', input),
-      getProjectUsage: (input) => controller.apiJson('/api/usage/project-overview', input),
-      getProjectDetail: (input) => controller.apiJson('/api/usage/project-detail', input),
-    };
-    const currentPrefs =
-      state.snapshot?.preferences && !('error' in state.snapshot.preferences)
-        ? state.snapshot.preferences
-        : undefined;
-    localUsage = createUsageDashboard({
-      root: shadow,
-      language,
-      setMarkup,
-      hostLabel: 'Antigravity',
-      bridge: usageBridge,
-      initialPreferences: currentPrefs,
-      guideDismissed: Boolean(currentPrefs?.usageGuideDismissed),
-      onDismissGuide: async () => {
-        const saved = await controller.savePreferences({ usageGuideDismissed: true });
-        if (saved && !('error' in saved)) {
-          ctx.preferences.sync(saved);
-          localUsage?.syncGuideDismissed();
-        }
-      },
-      onLanguage: async (next) => {
-        await ctx.preferences.choose(next);
-        if (state.snapshot?.usage) localUsage?.update(state.snapshot.usage);
-      },
-      onRefresh: async () => {
-        await controller.refresh(true, { includeUsage: true });
-        if (state.snapshot?.usage) localUsage?.update(state.snapshot.usage);
-      },
-      onPreferencesSaved: (saved) => {
-        ctx.preferences.sync(saved);
-        ctx.settingsPopover?.syncPreferences(saved);
-        if ('sidebarFontScale' in saved) {
-          const scale = resolveFontScale(saved.sidebarFontScale);
-          applySidebarFontScale(scale);
-          controller.syncFontScaleCache(scale);
-          localSet('ag-pulse-sidebar-font-scale', String(scale));
-        }
-      },
-    });
-    return localUsage;
-  };
 
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
   const startCountdownTimer = (): void => {
@@ -629,32 +346,11 @@ function initPanel(): void {
   openUsageBtn?.addEventListener('click', () => {
     if (openUsageBtn.disabled) return;
     openUsageBtn.disabled = true;
-    void (async () => {
-      try {
-        try {
-          const res = await controller.apiJson<{ openedInHost?: boolean }>('/api/usage/open', {});
-          if (res?.openedInHost) return;
-        } catch {
-          // Fall back to embedded local usage modal when host CDP modal is unavailable.
-        }
-        const [usageFactory] = await Promise.all([
-          loadUsageFactory(),
-          state.snapshot?.usage ? Promise.resolve() : controller.refresh(true, { includeUsage: true }),
-        ]);
-        if (pageDisposed || !state.snapshot?.usage) return;
-        const dashboard = ensureLocalUsage(usageFactory);
-        dashboard.open(state.snapshot.usage, openUsageBtn);
-      } catch (err) {
-        const note = ctx.$('health-note');
-        if (note) {
-          setText(note, err instanceof Error ? err.message : t('panelUnavailable'));
-          note.classList.add('warning');
-        }
-      } finally {
-        openUsageBtn.disabled = false;
-      }
-    })();
+    void usageBridge.open(openUsageBtn).finally(() => {
+      openUsageBtn.disabled = false;
+    });
   });
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       stopCountdownTimer();
@@ -671,19 +367,22 @@ function initPanel(): void {
     stopCountdownTimer();
     controller.stopTimers();
     ctx.settingsPopover?.dispose();
-    localUsage?.dispose();
-    localUsage = null;
-    usageThemeController?.dispose();
-    usageThemeController = null;
+    ctx.settingsPopover = null;
+    usageBridge.dispose();
     ctx.themeController.dispose();
     ctx.preferences.dispose();
   });
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return;
     pageDisposed = false;
-    ctx.setThemeController(theme.attach(document.documentElement));
+    ctx.setThemeController(
+      theme.attach(document.documentElement, {
+        style: resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE),
+      }),
+    );
     ctx.setPreferences(controller.connectPreferences());
     initQuotaRings();
+    initSettings();
     startCountdownTimer();
     controller.resumeTimers();
     void controller.refresh();

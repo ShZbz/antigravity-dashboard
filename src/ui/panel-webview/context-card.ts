@@ -1,23 +1,22 @@
-import type {
-  ContextBreakdown,
-  ContextBreakdownSectionKey,
-  ContextMetrics,
-} from '../../contracts/index.ts';
 import { createEl, setAttr, setHidden, setStyle, setText } from '../../shared/dom.ts';
 import { compact, count } from '../../shared/format.ts';
-import type { I18nKey } from '../i18n/dictionary-en.ts';
+import {
+  bindInteractiveDonutEvents,
+  clampRatio,
+  syncInteractiveDonutFocus,
+  type DonutFocusState,
+} from '../shared/interactive-donut.ts';
 import { createDonutSegment } from '../shared/model-donut.ts';
+import {
+  SECTION_LABEL_KEYS,
+  buildContextSlices,
+  buildConversationBreakdownItems,
+  contextBreakdownSignature,
+  formatSharePct,
+  type ContextDonutSlice,
+} from './context-breakdown.ts';
 import { formatClock } from './timeline-helpers.ts';
 import type { PanelDomContext, PanelSpeedMetrics, PanelState } from './types.ts';
-
-interface ContextDonutSlice {
-  id: string;
-  label: string;
-  tokens: number;
-  share: number;
-  color: string;
-  isFree: boolean;
-}
 
 interface ContextCardDomCache {
   slices: ContextDonutSlice[];
@@ -25,9 +24,7 @@ interface ContextCardDomCache {
   defaultCenterLabel: string;
   segments: Map<string, SVGCircleElement>;
   rows: Map<string, HTMLButtonElement>;
-  activeSeg: SVGCircleElement | null;
-  activeRow: HTMLButtonElement | null;
-  pressedRow: HTMLButtonElement | null;
+  focusState: DonutFocusState;
   lastCenterSig: string | null;
 }
 
@@ -42,130 +39,12 @@ function getContextCache(state: PanelState): ContextCardDomCache {
       defaultCenterLabel: '—',
       segments: new Map(),
       rows: new Map(),
-      activeSeg: null,
-      activeRow: null,
-      pressedRow: null,
+      focusState: { activeSeg: null, activeRow: null, pressedRow: null },
       lastCenterSig: null,
     };
     contextCardCaches.set(state, cache);
   }
   return cache;
-}
-
-function clampRatio(value: number | null | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
-}
-
-const SECTION_LABEL_KEYS: Record<ContextBreakdownSectionKey, I18nKey> = {
-  system_prompt: 'ctxSecSystemPrompt',
-  tools: 'ctxSecTools',
-  rules: 'ctxSecRules',
-  mcp_tools: 'ctxSecMcpTools',
-  skills: 'ctxSecSkills',
-  subagents: 'ctxSecSubagents',
-  plugins: 'ctxSecPlugins',
-  other: 'ctxSecOther',
-};
-
-function formatSharePct(share: number, tokens: number): string {
-  const pct = share * 100;
-  if (tokens > 0 && pct > 0 && pct < 1) return '<1%';
-  return `${Math.round(pct)}%`;
-}
-
-function buildContextSlices(
-  ctx: PanelDomContext,
-  context: ContextMetrics,
-  breakdown: ContextBreakdown,
-): { slices: ContextDonutSlice[]; denom: number } {
-  const t = ctx.language.t;
-  const hasCapacity = typeof context.maxTokens === 'number' && context.maxTokens > 0;
-  const denom = hasCapacity
-    ? Math.max(context.maxTokens!, context.usedTokens, breakdown.totalTokens, 1)
-    : Math.max(context.usedTokens, breakdown.totalTokens, 1);
-
-  const slices: ContextDonutSlice[] = [];
-  if (breakdown.instructionsAndToolsTokens > 0) {
-    slices.push({
-      id: 'overhead',
-      label: t('contextInstructionsAndTools'),
-      tokens: breakdown.instructionsAndToolsTokens,
-      share: clampRatio(breakdown.instructionsAndToolsTokens / denom),
-      color: 'var(--ctx-slice-overhead)',
-      isFree: false,
-    });
-  }
-
-  const conv = breakdown.conversation;
-  const convTokens = breakdown.conversationTokens;
-  if (convTokens > 0) {
-    const bucketSum = conv
-      ? conv.toolTokens +
-        conv.assistantTokens +
-        conv.userTokens +
-        conv.checkpointTokens +
-        conv.systemTokens +
-        conv.errorTokens
-      : 0;
-    if (conv && bucketSum > 0) {
-      const scale = convTokens / bucketSum;
-      const sysCpRaw = conv.checkpointTokens + conv.systemTokens + conv.errorTokens;
-      const sysCpLabel =
-        conv.checkpointTokens > 0 && conv.systemTokens === 0 && conv.errorTokens === 0
-          ? t('ctxConvCheckpoint')
-          : t('ctxConvSystemAndCheckpoint');
-      const parts: Array<{ id: string; label: string; raw: number; color: string }> = [
-        { id: 'conv_tool', label: t('ctxConvTool'), raw: conv.toolTokens, color: 'var(--ctx-slice-tool)' },
-        { id: 'conv_assistant', label: t('ctxConvAssistant'), raw: conv.assistantTokens, color: 'var(--ctx-slice-assistant)' },
-        { id: 'conv_user', label: t('ctxConvUser'), raw: conv.userTokens, color: 'var(--ctx-slice-user)' },
-        { id: 'conv_sys', label: sysCpLabel, raw: sysCpRaw, color: 'var(--ctx-slice-system)' },
-      ];
-      for (const p of parts) {
-        if (p.raw <= 0) continue;
-        const scaled = Math.round(p.raw * scale);
-        slices.push({
-          id: p.id,
-          label: p.label,
-          tokens: scaled,
-          share: clampRatio(scaled / denom),
-          color: p.color,
-          isFree: false,
-        });
-      }
-    } else {
-      slices.push({
-        id: 'conversation',
-        label: t('contextConversation'),
-        tokens: convTokens,
-        share: clampRatio(convTokens / denom),
-        color: 'var(--ctx-slice-conv)',
-        isFree: false,
-      });
-    }
-  }
-
-  // Clamp used arc shares if host estimate exceeds maxTokens slightly
-  const usedShareSum = slices.reduce((acc, s) => acc + s.share, 0);
-  if (usedShareSum > 1) {
-    for (const s of slices) s.share = s.share / usedShareSum;
-  }
-
-  if (hasCapacity) {
-    const freeTokens =
-      context.remainingTokens !== null
-        ? context.remainingTokens
-        : Math.max(0, context.maxTokens! - context.usedTokens);
-    slices.push({
-      id: 'free',
-      label: t('contextFree'),
-      tokens: freeTokens,
-      share: clampRatio(freeTokens / denom),
-      color: 'var(--ctx-slice-free)',
-      isFree: true,
-    });
-  }
-
-  return { slices, denom };
 }
 
 export function updateContextDonutFocus(ctx: PanelDomContext): void {
@@ -177,28 +56,16 @@ export function updateContextDonutFocus(ctx: PanelDomContext): void {
   const cache = getContextCache(state);
   const focusId = state.ctxSliceHoverId || state.ctxSliceActiveId;
   const focused = focusId ? cache.slices.find((s) => s.id === focusId) ?? null : null;
-  svg.classList.toggle('has-focus', Boolean(focused && !focused.isFree));
 
-  const nextSeg = focused && !focused.isFree ? cache.segments.get(focused.id) ?? null : null;
-  if (cache.activeSeg !== nextSeg) {
-    cache.activeSeg?.classList.remove('is-active');
-    nextSeg?.classList.add('is-active');
-    cache.activeSeg = nextSeg;
-  }
-
-  const nextRow = focused ? cache.rows.get(focused.id) ?? null : null;
-  if (cache.activeRow !== nextRow) {
-    cache.activeRow?.classList.remove('is-active');
-    nextRow?.classList.add('is-active');
-    cache.activeRow = nextRow;
-  }
-
-  const nextPressed = state.ctxSliceActiveId ? cache.rows.get(state.ctxSliceActiveId) ?? null : null;
-  if (cache.pressedRow !== nextPressed) {
-    if (cache.pressedRow) setAttr(cache.pressedRow, 'aria-pressed', 'false');
-    if (nextPressed) setAttr(nextPressed, 'aria-pressed', 'true');
-    cache.pressedRow = nextPressed;
-  }
+  syncInteractiveDonutFocus({
+    svg,
+    focusedId: focused?.id ?? null,
+    pinnedId: state.ctxSliceActiveId,
+    hasSegmentFocus: Boolean(focused && !focused.isFree),
+    getSegment: (id) => cache.segments.get(id) ?? null,
+    getRow: (id) => cache.rows.get(id) ?? null,
+    focusState: cache.focusState,
+  });
 
   if (focused) {
     const pctText = formatSharePct(focused.share, focused.tokens);
@@ -395,8 +262,7 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
   // 4. Compact context-only metadata footer
   setText($('context-model'), context?.model || activeModel || '—');
   const msgCount = breakdown?.conversation?.messageCount ?? 0;
-  const activeItemsRow = $('context-active-items-row');
-  setHidden(activeItemsRow, msgCount <= 0);
+  setHidden($('context-active-items-row'), msgCount <= 0);
   if (msgCount > 0) {
     const itemsText =
       checkpoints > 0
@@ -434,7 +300,7 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
     state.ctxSliceHoverId = null;
   }
 
-  const sig = `${language.language}|${context.usedTokens}|${context.maxTokens ?? 'n'}|${JSON.stringify(breakdown)}`;
+  const sig = `${language.language}|${context.usedTokens}|${context.maxTokens ?? 'n'}|${contextBreakdownSignature(breakdown)}`;
   if (sig === state.lastCtxBreakdownSig) {
     updateContextDonutFocus(ctx);
     return;
@@ -442,11 +308,10 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
   state.lastCtxBreakdownSig = sig;
   cache.lastCenterSig = null;
 
-  // Render SVG donut arcs (non-free slices only; free is the unfilled track)
   const segHost = $('context-donut-segments');
   if (segHost) {
     cache.segments.clear();
-    cache.activeSeg = null;
+    cache.focusState.activeSeg = null;
     const frag = document.createDocumentFragment();
     let offset = 0;
     for (const s of slices) {
@@ -476,12 +341,11 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
     segHost.replaceChildren(frag);
   }
 
-  // Render interactive legend rows
   const legendHost = $('context-legend-list');
   if (legendHost) {
     cache.rows.clear();
-    cache.activeRow = null;
-    cache.pressedRow = null;
+    cache.focusState.activeRow = null;
+    cache.focusState.pressedRow = null;
     const frag = document.createDocumentFragment();
     for (const s of slices) {
       const btn = createEl('button', {
@@ -506,7 +370,6 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
     legendHost.replaceChildren(frag);
   }
 
-  // Render default-collapsed <details> breakdowns
   const overheadDetails = $('context-overhead-details');
   const convDetails = $('context-conv-details');
   const overheadSecs = breakdown.overheadSections ?? [];
@@ -530,34 +393,11 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
     );
   }
 
-  const conv = breakdown.conversation;
-  const convItems: Array<{ label: string; meta?: string; tokens: number; color: string }> = [];
-  if (conv) {
-    const rawBuckets = [
-      { label: t('ctxConvTool'), tokens: conv.toolTokens, color: 'var(--ctx-slice-tool)' },
-      { label: t('ctxConvAssistant'), tokens: conv.assistantTokens, color: 'var(--ctx-slice-assistant)' },
-      { label: t('ctxConvUser'), tokens: conv.userTokens, color: 'var(--ctx-slice-user)' },
-      {
-        label: t('ctxConvCheckpoint'),
-        meta: conv.checkpointCount > 0 ? `×${conv.checkpointCount}` : undefined,
-        tokens: conv.checkpointTokens,
-        color: 'var(--ctx-slice-system)',
-      },
-      { label: t('ctxConvSystem'), tokens: conv.systemTokens, color: 'var(--ctx-slice-system)' },
-      { label: t('ctxConvError'), tokens: conv.errorTokens, color: 'var(--pulse-danger)' },
-    ];
-    for (const item of rawBuckets) {
-      if (item.tokens > 0) convItems.push(item);
-    }
-    convItems.sort((a, b) => b.tokens - a.tokens);
-  }
+  const convItems = buildConversationBreakdownItems(t, breakdown.conversation);
   const showConvDetail = convItems.length > 0;
   setHidden(convDetails, !showConvDetail);
   if (showConvDetail) {
-    const cDenom = Math.max(
-      1,
-      convItems.reduce((acc, item) => acc + item.tokens, 0),
-    );
+    const cDenom = Math.max(1, convItems.reduce((acc, item) => acc + item.tokens, 0));
     setText(
       $('context-conv-total'),
       `${compact(breakdown.conversationTokens)} · ${formatSharePct(breakdown.conversationTokens / denom, breakdown.conversationTokens)}`,
@@ -584,54 +424,18 @@ export function bindContextCardEvents(ctx: PanelDomContext): void {
   const visual = $('context-visual-breakdown');
   if (!visual) return;
 
-  visual.addEventListener('click', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    const el = target?.closest<HTMLElement | SVGElement>('[data-ctx-slice]');
-    const id = el?.dataset.ctxSlice;
-    if (!id) return;
-    state.ctxSliceActiveId = state.ctxSliceActiveId === id ? null : id;
-    updateContextDonutFocus(ctx);
+  bindInteractiveDonutEvents({
+    clickHost: visual,
+    hoverHosts: [$('context-donut-segments'), $('context-legend-list')],
+    datasetKey: 'ctxSlice',
+    itemSelector: '[data-ctx-slice]',
+    segmentSelector: '.context-donut-seg[data-ctx-slice]',
+    getHoverId: () => state.ctxSliceHoverId,
+    setHoverId: (id) => { state.ctxSliceHoverId = id; },
+    onTogglePin: (id) => {
+      state.ctxSliceActiveId = state.ctxSliceActiveId === id ? null : id;
+      updateContextDonutFocus(ctx);
+    },
+    onFocusChange: () => updateContextDonutFocus(ctx),
   });
-
-  visual.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const target = event.target instanceof Element ? event.target : null;
-    const seg = target?.closest<SVGElement>('.context-donut-seg[data-ctx-slice]');
-    const id = seg?.dataset.ctxSlice;
-    if (!id) return;
-    event.preventDefault();
-    state.ctxSliceActiveId = state.ctxSliceActiveId === id ? null : id;
-    updateContextDonutFocus(ctx);
-  });
-
-  for (const host of [$('context-donut-segments'), $('context-legend-list')]) {
-    host?.addEventListener('pointerover', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const item = target?.closest<HTMLElement | SVGElement>('[data-ctx-slice]');
-      const id = item?.dataset.ctxSlice;
-      if (!id || state.ctxSliceHoverId === id) return;
-      state.ctxSliceHoverId = id;
-      updateContextDonutFocus(ctx);
-    });
-    host?.addEventListener('pointerleave', () => {
-      if (!state.ctxSliceHoverId) return;
-      state.ctxSliceHoverId = null;
-      updateContextDonutFocus(ctx);
-    });
-    host?.addEventListener('focusin', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const item = target?.closest<HTMLElement | SVGElement>('[data-ctx-slice]');
-      const id = item?.dataset.ctxSlice;
-      if (!id) return;
-      state.ctxSliceHoverId = id;
-      updateContextDonutFocus(ctx);
-    });
-    host?.addEventListener('focusout', (event) => {
-      if (host.contains(event.relatedTarget as Node | null)) return;
-      if (state.ctxSliceHoverId) {
-        state.ctxSliceHoverId = null;
-        updateContextDonutFocus(ctx);
-      }
-    });
-  }
 }

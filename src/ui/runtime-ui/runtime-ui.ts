@@ -7,6 +7,7 @@ import { handleCdpEvent } from './event-handler.ts';
 import { BINDING, discoverTargets } from './renderer-bridge.ts';
 import {
   attachTargetSession,
+  buildGuardedSource,
   detachTargetSession,
   verifyTargetSession,
   type SessionLifecycleContext,
@@ -21,18 +22,20 @@ import type {
 
 export class RuntimeUi {
   snapshot: RuntimeUiOptions['snapshot'];
-  source: string;
+  source: string | (() => string);
+  usageUiSource: RuntimeUiOptions['usageUiSource'];
   profile: string;
   dataDir?: string;
   enabled: () => boolean | Promise<boolean>;
   discover: (profile: string) => Promise<DevToolsTarget[]>;
   connect: (url: string, options: CdpConnectionOptions) => RuntimeSessionConnection;
   interval: number;
+  mountedInterval: number;
   sessions: Map<string, RuntimeSessionConnection>;
   running: boolean;
   stopping: boolean;
   busy: boolean;
-  timer?: ReturnType<typeof setInterval> | { unref?: () => void };
+  timer?: ReturnType<typeof setTimeout> | { unref?: () => void };
   targetOrigin: (target: DevToolsTarget) => string;
   health: IntegrationHealth;
   preferences: RuntimeUiOptions['preferences'];
@@ -53,12 +56,15 @@ export class RuntimeUi {
   clearTimeline: RuntimeUiOptions['clearTimeline'];
   now: () => number;
   healthWriteThrottleMs: number;
+  skipIdleHealthRefresh: boolean;
   private lastHealthWriteKey: string | null = null;
   private lastHealthWriteAt = 0;
+  private createdDataDir = false;
 
   constructor({
     snapshot,
     source = '',
+    usageUiSource = null,
     profile = platformPaths().profile,
     dataDir,
     preferences,
@@ -70,8 +76,10 @@ export class RuntimeUi {
     targetOrigin = (target) => new URL(target.url ?? '').origin,
     connect = (url, options) => new CdpConnection(url, options),
     interval = 3000,
+    mountedInterval,
     now = Date.now,
     healthWriteThrottleMs = 60_000,
+    skipIdleHealthRefresh = true,
     addManualUsage = null,
     deleteManualUsage = null,
     getAccounts = null,
@@ -83,17 +91,20 @@ export class RuntimeUi {
     getProjectUsage = null,
     getProjectDetail = null,
     clearTimeline = null,
-  }: RuntimeUiOptions & { now?: () => number; healthWriteThrottleMs?: number } = {}) {
+  }: RuntimeUiOptions = {}) {
     this.snapshot = snapshot;
     this.source = source;
+    this.usageUiSource = usageUiSource;
     this.profile = profile;
     this.dataDir = dataDir;
     this.enabled = enabled;
     this.discover = discover;
     this.connect = connect;
     this.interval = interval;
+    this.mountedInterval = mountedInterval ?? Math.max(interval, 12_000);
     this.now = now;
     this.healthWriteThrottleMs = healthWriteThrottleMs;
+    this.skipIdleHealthRefresh = skipIdleHealthRefresh;
     this.sessions = new Map();
     this.running = false;
     this.stopping = false;
@@ -135,6 +146,11 @@ export class RuntimeUi {
       onEvent: (connection, message) => {
         void this.event(connection, message as CdpEventMessage);
       },
+      onClose: () => {
+        if (this.running && !this.stopping && !this.busy) {
+          this.scheduleNext(this.interval);
+        }
+      },
       rendererGuard: (expression) => this.rendererGuard(expression),
     };
   }
@@ -160,10 +176,27 @@ export class RuntimeUi {
     ]);
     const changed = writeKey !== this.lastHealthWriteKey;
     const elapsed = now - this.lastHealthWriteAt >= this.healthWriteThrottleMs;
-    if (!forceWrite && !changed && !elapsed) return;
+    const skipIdle = this.skipIdleHealthRefresh && this.sessions.size === 0;
+    if (!forceWrite && !changed && (skipIdle || !elapsed)) return;
     try {
-      await mkdir(this.dataDir, { recursive: true });
-      await writeFile(join(this.dataDir, 'integration-state.json'), JSON.stringify(this.health));
+      if (!this.createdDataDir) {
+        await mkdir(this.dataDir, { recursive: true });
+        this.createdDataDir = true;
+      }
+      const stateFile = join(this.dataDir, 'integration-state.json');
+      const body = JSON.stringify(this.health);
+      try {
+        await writeFile(stateFile, body);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+          this.createdDataDir = false;
+          await mkdir(this.dataDir, { recursive: true });
+          this.createdDataDir = true;
+          await writeFile(stateFile, body);
+        } else {
+          throw error;
+        }
+      }
       this.lastHealthWriteKey = writeKey;
       this.lastHealthWriteAt = now;
     } catch {
@@ -266,11 +299,45 @@ export class RuntimeUi {
     }
   }
 
+  async ensureUsageUi(
+    connection: RuntimeSessionConnection,
+    contextId?: number,
+  ): Promise<boolean> {
+    if (!this.usageUiSource || connection.closed || this.stopping || !(await this.owns())) {
+      return false;
+    }
+    const resolvedContextId =
+      contextId ?? (connection.contexts?.size === 1 ? [...connection.contexts][0] : undefined);
+    if (resolvedContextId !== undefined && connection.usageUiContexts?.has(resolvedContextId)) {
+      return true;
+    }
+    const raw =
+      typeof this.usageUiSource === 'function' ? await this.usageUiSource() : this.usageUiSource;
+    if (!raw || connection.closed || this.stopping || !(await this.owns())) return false;
+    const expression = buildGuardedSource(
+      this.rendererGuard(`if(typeof window.__agPulseUsageFactory!=='function'){${raw}}`),
+      connection.origin,
+    );
+    const params: Record<string, unknown> =
+      contextId !== undefined ? { expression, contextId } : { expression };
+    const res = (await connection.command('Runtime.evaluate', params)) as {
+      exceptionDetails?: unknown;
+    };
+    if (res.exceptionDetails) return false;
+    if (resolvedContextId !== undefined) {
+      (connection.usageUiContexts ??= new Set()).add(resolvedContextId);
+    }
+    return true;
+  }
+
   async openUsageModal(): Promise<boolean> {
     if (this.stopping || !(await this.owns()) || !(await this.enabled())) return false;
     for (const connection of this.sessions.values()) {
       if (connection.closed || !connection.mounted) continue;
       try {
+        if (this.usageUiSource) {
+          await this.ensureUsageUi(connection);
+        }
         const res = (await connection.command('Runtime.evaluate', {
           returnByValue: true,
           expression: this.rendererGuard('Boolean(window.__agPulseOpenUsage?.())'),
@@ -310,22 +377,49 @@ export class RuntimeUi {
     this.sessions.clear();
   }
 
+  private nextTickDelay(): number {
+    if (this.sessions.size === 0) return this.interval;
+    for (const connection of this.sessions.values()) {
+      if (connection.closed || connection.mounted !== true) return this.interval;
+    }
+    return this.mountedInterval;
+  }
+
+  private scheduleNext(delayMs: number): void {
+    if (this.timer) {
+      clearTimeout(this.timer as ReturnType<typeof setTimeout>);
+      this.timer = undefined;
+    }
+    if (!this.running || this.stopping) return;
+    const timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.runTickLoop();
+    }, delayMs) as unknown as { unref?: () => void };
+    timer.unref?.();
+    this.timer = timer;
+  }
+
+  private async runTickLoop(): Promise<void> {
+    if (!this.running || this.stopping) return;
+    await this.tick();
+    if (!this.running || this.stopping) return;
+    this.scheduleNext(this.nextTickDelay());
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
     this.stopping = false;
-    void this.tick();
-    const timer = setInterval(() => {
-      void this.tick();
-    }, this.interval) as unknown as { unref?: () => void };
-    timer.unref?.();
-    this.timer = timer;
+    void this.runTickLoop();
   }
 
   async stop(): Promise<void> {
     this.running = false;
     this.stopping = true;
-    if (this.timer) clearInterval(this.timer as number);
+    if (this.timer) {
+      clearTimeout(this.timer as ReturnType<typeof setTimeout>);
+      this.timer = undefined;
+    }
     await this.detachAll();
     await this.setHealth(this.health.state, this.health.message, true);
   }

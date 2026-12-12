@@ -176,7 +176,15 @@ export async function resolveTaskUsageIn(
     existingData = null,
     force = false,
     current = () => true,
-  }: { existingData?: SpeedMetrics | null; force?: boolean; current?: () => boolean } = {},
+    planModel,
+    activeModel,
+  }: {
+    existingData?: SpeedMetrics | null;
+    force?: boolean;
+    current?: () => boolean;
+    planModel?: string | null;
+    activeModel?: string | null;
+  } = {},
 ): Promise<{ taskUsage: TaskUsageSummary | null; delegatedConversations: string[] | undefined }> {
   if (!scope || !host.delegated) {
     return { taskUsage: existingData?.taskUsage || null, delegatedConversations: existingData?.delegatedConversations ?? undefined };
@@ -189,6 +197,8 @@ export async function resolveTaskUsageIn(
       knownIds: existingData?.delegatedConversations || [],
       force,
       isCurrent: current,
+      ...(planModel !== undefined ? { planModel } : {}),
+      ...(activeModel !== undefined ? { activeModel } : {}),
     });
     const norm = normalizeConversationId(id);
     const task = host.delegated.tasks?.get(id) || (norm ? host.delegated.tasks?.get(norm) : undefined);

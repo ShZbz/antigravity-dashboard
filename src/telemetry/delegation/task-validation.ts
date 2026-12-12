@@ -7,10 +7,9 @@ import type {
   TaskUsageSummary,
   TokenSummary,
 } from '../../contracts/metrics.ts';
+import { SCOPED_GUID_RE } from '../../shared/runtime-utils.ts';
 import { safeModelUsage } from '../metrics/index.ts';
-
-const GUID =
-  /^(?:[a-zA-Z0-9_.-]+\/)*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { cleanRole } from './hints.ts';
 
 const tokenValues = [
   'inputTokens',
@@ -65,17 +64,8 @@ function safeSubagentContext(value: unknown): SubagentContextSummary | null {
   };
 }
 
-const PLACEHOLDER_ROLES = new Set(['未命名会话', 'Untitled Session']);
-
-function sanitizeRole(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || PLACEHOLDER_ROLES.has(trimmed)) return null;
-  return trimmed.slice(0, 128);
-}
-
 export function safeSubagentItem(item: unknown): SubagentItem | null {
-  if (!isObject(item) || typeof item.id !== 'string' || !GUID.test(item.id)) return null;
+  if (!isObject(item) || typeof item.id !== 'string' || !SCOPED_GUID_RE.test(item.id)) return null;
   const rateStatus: LatestRateStatus = ['ok', 'missing', 'unreliable', 'legacy'].includes(
     item.latestRateStatus as string,
   )
@@ -83,9 +73,9 @@ export function safeSubagentItem(item: unknown): SubagentItem | null {
     : 'missing';
   return {
     id: item.id.toLowerCase(),
-    role: sanitizeRole(item.role),
+    role: cleanRole(item.role, 128),
     parentId:
-      typeof item.parentId === 'string' && GUID.test(item.parentId)
+      typeof item.parentId === 'string' && SCOPED_GUID_RE.test(item.parentId)
         ? item.parentId.toLowerCase()
         : null,
     depth: isCount(item.depth) ? item.depth : 1,

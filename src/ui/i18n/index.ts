@@ -83,6 +83,18 @@ const DICTIONARIES: Record<LanguageCode, I18nDictionary> = {
   'zh-CN': ZH_DICTIONARY,
 };
 
+let enReverseLookup: Map<string, I18nKey> | null = null;
+function getEnReverseLookup(): Map<string, I18nKey> {
+  if (!enReverseLookup) {
+    enReverseLookup = new Map<string, I18nKey>();
+    for (const key of Object.keys(EN_DICTIONARY) as I18nKey[]) {
+      const val = EN_DICTIONARY[key];
+      if (!enReverseLookup.has(val)) enReverseLookup.set(val, key);
+    }
+  }
+  return enReverseLookup;
+}
+
 const isLanguageCode = (value: unknown): value is LanguageCode =>
   value === 'en' || value === 'zh-CN';
 
@@ -119,9 +131,7 @@ export default function createDashboardI18n(initialLanguage?: unknown): Dashboar
 
   function errorMessage(value: string | null | undefined): string {
     if (!value) return '';
-    const key = (Object.keys(EN_DICTIONARY) as I18nKey[]).find(
-      (entry) => EN_DICTIONARY[entry] === value,
-    );
+    const key = getEnReverseLookup().get(value);
     if (key) return t(key);
     if (language === 'zh-CN') return value;
     if (BACKEND_ERRORS[value]) return BACKEND_ERRORS[value];

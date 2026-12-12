@@ -62,7 +62,7 @@ const livePreferences: RuntimePreferencesBridge = {
 };
 
 const files = await Promise.all(
-  ['compat/i18n.cjs', 'compat/inline-widget.cjs', 'compat/theme.cjs', 'ide/surface.cjs', 'compat/usage-ui.cjs'].map(
+  ['compat/i18n.cjs', 'compat/inline-widget.cjs', 'compat/theme.cjs', 'ide/surface.cjs'].map(
     (file) => readFile(join(root, file), 'utf8'),
   ),
 );
@@ -71,9 +71,10 @@ store.setModelTimelineEnabled(
   Boolean(initialPrefs && 'modelTimelineEnabled' in initialPrefs && initialPrefs.modelTimelineEnabled === true),
 );
 
-const usageSource = bindWindowFactory('__agPulseUsageFactory', files[4], 'usage-ui');
+const loadUsageUiSource = async (): Promise<string> =>
+  bindWindowFactory('__agPulseUsageFactory', await readFile(join(root, 'compat/usage-ui.cjs'), 'utf8'), 'usage-ui');
 const owner = ownership.token;
-const source = makeRendererSource(files[0], files[1], files[2], owner, ownership.startedAt, usageSource);
+const source = makeRendererSource(files[0], files[1], files[2], owner, ownership.startedAt);
 const adapter = `window.__agPulseSurface=${invokeCjsFactory(files[3], 'surface')}`;
 
 // Each workbench has its own bridge request ID and DOM conversation ID. Empty
@@ -118,17 +119,25 @@ const snapshot = async (input: MetricsRequestInput = {}): Promise<MetricsSnapsho
     }
   }
   if (input.force) void usage.sync(true);
+  if (input.includeUsage === false) {
+    const { conversations: _omitted, ...compactValue } = value;
+    const usageTotals = await usage.totalsSnapshot();
+    return { ...compactValue, usageTotals, enabled: true, preferences: prefs };
+  }
   return { ...value, usage: await usage.snapshot(), enabled: true, preferences: prefs };
 };
 
 const ui = new RuntimeUi({
   profile,
   source: adapter + source,
+  usageUiSource: loadUsageUiSource,
   owner,
   owns: () => ownership.running && ownership.isOwner(),
   preferences: livePreferences,
   snapshot,
   dataDir: data,
+  mountedInterval: 10_000,
+  healthWriteThrottleMs: 10_000,
   getProjectUsage: (input) =>
     queryProjectUsageOverview({
       ledger: usage.ledger,

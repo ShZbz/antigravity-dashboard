@@ -39,19 +39,19 @@ const GENERIC_SECRET_PATTERNS: readonly ForbiddenPatternSpec[] = [
 ];
 
 const ALL_ACCOUNTS_LABEL_RE =
-  /accounts\.push\(\s*\{\s*id:\s*(['"])all\1\s*,\s*name:\s*(['"])(?:全部账号 \(汇总\)|\\u5168\\u90E8\\u8D26\\u53F7 \(\\u6C47\\u603B\))\2\s*,\s*email:\s*(['"])(?:全部账号 \(汇总\)|\\u5168\\u90E8\\u8D26\\u53F7 \(\\u6C47\\u603B\))\3\s*,\s*active:\s*activeScope\s*===\s*(['"])all\4\s*\}\s*\);/gi;
+  /accounts\.push\(\s*\{\s*id:\s*(['"])all\1\s*,\s*name:\s*(['"])(?:全部账号 \(汇总\)|\\u5168\\u90E8\\u8D26\\u53F7 \(\\u6C47\\u603B\))\2\s*,\s*email:\s*(['"])(?:全部账号 \(汇总\)|\\u5168\\u90E8\\u8D26\\u53F7 \(\\u6C47\\u603B\))\3\s*,\s*active:\s*activeScope\s*===\s*(['"])all\4\s*\}\s*\)(;?)/gi;
 
 export function sanitizeUsageMjs(text: string): string {
   return text.replace(
     ALL_ACCOUNTS_LABEL_RE,
-    'accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" });',
+    'accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" })$5',
   );
 }
 
 export function sanitizeAccountsTs(text: string): string {
   return text.replace(
     ALL_ACCOUNTS_LABEL_RE,
-    "accounts.push({ id: 'all', name: 'All Accounts (Aggregated)', email: 'All Accounts (Aggregated)', active: activeScope === 'all' });",
+    "accounts.push({ id: 'all', name: 'All Accounts (Aggregated)', email: 'All Accounts (Aggregated)', active: activeScope === 'all' })$5",
   );
 }
 
@@ -68,47 +68,10 @@ const SANITIZERS: Record<string, (text: string) => string> = {
   'sidecars/panel/tests/multi-account-features.test.mjs': sanitizeMultiAccountTest,
 };
 
-function parseLegacyPythonExportConfig(rootDir: string): LocalExportConfig {
-  const pyPath = join(resolve(rootDir), 'tools', 'export-opensource.py');
-  if (!existsSync(pyPath)) return {};
-  try {
-    const text = readFileSync(pyPath, 'utf8');
-    const destMatch = text.match(/DEFAULT_DEST\s*=\s*Path\(r'([^']+)'\)/);
-    const gdriveMatch = text.match(/DEFAULT_GDRIVE_DEST\s*=\s*Path\(r'([^']+)'\)/);
-    const forbiddenPatterns: Array<{ pattern: string; flags?: string; label: string }> = [];
-    const patternRe = /\(re\.compile\(r'([^']+)'(\s*,\s*re\.IGNORECASE)?\),\s*'([^']+)'\)/g;
-    let match: RegExpExecArray | null;
-    while ((match = patternRe.exec(text)) !== null) {
-      const rawPattern = (match[1] ?? '').replace(/\\\\\\\\/g, '\\\\+');
-      const flags = match[2] ? 'i' : '';
-      const label = match[3] ?? '';
-      if (rawPattern && label) {
-        forbiddenPatterns.push({ pattern: rawPattern, flags, label });
-      }
-    }
-    return {
-      defaultDest: destMatch?.[1],
-      defaultGdriveDest: gdriveMatch?.[1],
-      forbiddenPatterns: forbiddenPatterns.length > 0 ? forbiddenPatterns : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
-
 export function loadLocalExportConfig(rootDir: string): LocalExportConfig {
-  const fallback = parseLegacyPythonExportConfig(rootDir);
   const configPath = join(resolve(rootDir), '.data', 'export-opensource.local.json');
-  if (!existsSync(configPath)) return fallback;
-  const local = readJsonObjectSync<LocalExportConfig>(configPath, {});
-  return {
-    defaultDest: local.defaultDest ?? fallback.defaultDest,
-    defaultGdriveDest: local.defaultGdriveDest ?? fallback.defaultGdriveDest,
-    forbiddenPatterns:
-      local.forbiddenPatterns && local.forbiddenPatterns.length > 0
-        ? local.forbiddenPatterns
-        : fallback.forbiddenPatterns,
-  };
+  if (!existsSync(configPath)) return {};
+  return readJsonObjectSync<LocalExportConfig>(configPath, {});
 }
 
 export function buildForbiddenPatterns(

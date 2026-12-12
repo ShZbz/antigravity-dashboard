@@ -1,9 +1,27 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-pulse",
   "displayName": "Antigrative Dashboard",
+  "version": "0.12.10",
   "description": "Token throughput, cache hit, context window, quotas, and full-page Token Usage dashboard on Windows, Linux and macOS. English / Chinese switching.",
-  "version": "0.12.9",
   "logo": "assets/logo.svg",
+  "author": {
+    "name": "ShZbz",
+    "url": "https://github.com/ShZbz/antigravity-dashboard"
+  },
+  "homepage": "https://github.com/ShZbz/antigravity-dashboard",
+  "repository": "https://github.com/ShZbz/antigravity-dashboard",
+  "license": "MIT",
+  "keywords": [
+    "tokens",
+    "usage",
+    "quota",
+    "throughput",
+    "context-window",
+    "dashboard",
+    "mcp-app",
+    "sidecar"
+  ],
   "suggestedPrompts": [
     "Open the Token Usage dashboard",
     "Show my token usage breakdown by model and project this month",

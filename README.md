@@ -7,9 +7,9 @@
 Token throughput, cache hits and context usage in the model selector row. Hover over context for five-hour and weekly quotas too.<br>
 Keep the summary visible. Hover for the details.
 
-[![Version 0.12.9](https://img.shields.io/badge/version-0.12.9-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.12.10](https://img.shields.io/badge/version-0.12.10-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
-[![Antigravity 2.21.1 - 2.35.1](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.35.1-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
+[![Antigravity 2.21.1 - 2.39.0](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.39.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
 
 [Preview](#preview) · [IDE](#antigravity-ide) · [CLI](#antigravity-cli-status-line) · [Install](#install) · [Enable or remove](#plug-and-unplug) · [Compatibility](#compatibility) · [FAQ](#faq) · [中文](README.zh-CN.md)
@@ -21,6 +21,8 @@ Keep the summary visible. Hover for the details.
 
 > [!IMPORTANT]
 > **Rust Native Engine in `v0.12.0` (`pulse-accel`) & Fallback Guidance:** `v0.12.0` introduces an optional Rust N-API native engine (`pulse-accel`) that dramatically speeds up UI responsiveness, SQLite conversation backfills, ledger queries, transcript scanning, and SVG rendering while substantially reducing V8 heap memory usage. As this is a major new native engine, if you run into any unexpected glitches or regressions, please [open an issue](https://github.com/ShZbz/antigravity-dashboard/issues) promptly with reproduction details. You can immediately fall back to the pure TypeScript runtime by setting `PULSE_DISABLE_NATIVE_ACCEL=1` in the environment, or roll back to release **`v0.11.0`** if the issue prevents normal use.
+
+**v0.12.10:** Add **Spectrum 4-color / Native** dual theme styles (`themeStyle`) and a high-density Activity Overview redesign (KPI Bento cards with real SVG trend sparklines & fair elapsed-period deltas, 3-card Cost Estimation / Top Models / Cache Efficiency insights with peak-spend bar highlight, and upgraded multi-stop heatmap + drilldown breakdown card); introduce a four-part **API cost estimation** engine with customizable `<dialog>` pricing (`USD` / `CNY` & FX persistence) and full Y-axis `Tokens ⇄ Cost` attribution across **By Model**, **By User**, and **Project Stats** (TS + Rust parity, direct click-to-toggle `Simple / Detailed`); fix cross-fork project double counting via global `record.id` deduplication, isolate undated records out of `1970-01-01`, tighten TPS `< 10ms` `short-outlier` & empty-retry guards (`RATE_VERSION` 4), restore missing `context.sampledAt`, complete 8 verified model aliases + CLI `1.5.20` cache allowlist, and harden `plugin.json` for Antigravity `2.39.0` with auto-synced runtime `README.md`; slash footprint and memory via a zero-dep SEP-1865 MCP App client (`usage.html` **-73%**), same-instance Sidecar loopback MCP proxy, lazy CDP `usage-ui.cjs` injection (**-70%** initial payload), 3-crate Rust workspace (`pulse-accel.node` **-28.6%**, CLI **-34.3%**), safe minification (**-43%** runtime bundles), idle I/O elimination, and 8 reliability fixes.
 
 **v0.12.9:** Redesign the sidebar Context Window card with real-time WAL SQLite context breakdown (`readSqliteContextBreakdownJson`), an interactive composition SVG donut & collapsible overhead/conversation details, native Antigravity font/palette alignment, and `Gemini 4 Neon (XHigh)` / `Hydrogen (High)` / `Carbon (Medium)` mappings; mirror Gemini/Claude quota rings (with crisp inline SVG brand icons, official colors, and `< 25%` yellow warning threshold) into the main window's top-right toolbar with smart auto-hide when the plugin sidebar is visible (`inlineShowHeaderQuota`); add independent bottom-bar card visibility toggles (`inlineShowSpeed` / `inlineShowCache` / `inlineShowContext`) with instant CDP sync; fix `0 requests` on 24-hour trend tooltips (`hourRequests` / `todayHourRequests`), sidebar settings popover overflow with long account names, and Windows locked-`.node` rename-swap in `manage.py`.
 
@@ -102,7 +104,7 @@ Keep the summary visible. Hover for the details.
 ## Antigravity IDE
 
 **v0.7.0+** includes a separate VSIX for Google's standalone Antigravity IDE. Download
-`antigrative-dashboard-ide-0.12.9.vsix` from the release and choose **Install from VSIX…**
+`antigrative-dashboard-ide-0.12.10.vsix` from the release and choose **Install from VSIX…**
 in the IDE's Extensions view. No desktop App installation is required.
 
 Fully quit the IDE, then start it with
@@ -117,7 +119,7 @@ See [IDE installation, update, diagnostics and data cleanup](ide/README.md).
 
 ## Antigravity CLI status line
 
-Available in **v0.6.0+**: an independent adapter for the official Antigravity CLI `statusLine` interface displays context occupancy, cache read tokens, state and grouped quotas, with English/Chinese and terminal-width adaptation. Remaining quota numbers and bars are **green ≥70%, yellow ≥30% and <70%, red <30%**. Preview: `node cli/statusline.mjs --preview`; install: `node manage.mjs install-cli` or `python manage.py install-cli` (Linux/macOS: `python3`). Requires Node.js 20+ and a CLI supporting the interface. Prioritizes current-request cache percentage for tested CLI 1.3.2/1.3.3 Sonnet 4.6, GPT-OSS 120B, and Gemini 3.8 Flash (High) counters with zero cache writes; unknown cases stay unavailable. CLI tok/s needs streaming-duration data absent from the documented payload. See [CLI usage and rollback](docs/CLI.md).
+Available in **v0.6.0+**: an independent adapter for the official Antigravity CLI `statusLine` interface displays context occupancy, cache read tokens, state and grouped quotas, with English/Chinese and terminal-width adaptation. Remaining quota numbers and bars are **green ≥70%, yellow ≥30% and <70%, red <30%**. Preview: `node cli/statusline.mjs --preview`; install: `node manage.mjs install-cli` or `python manage.py install-cli` (Linux/macOS: `python3`). Requires Node.js 20+ and a CLI supporting the interface. Prioritizes current-request cache percentage for tested CLI `1.3.2` / `1.3.3` / `1.5.20` model counters with zero cache writes; unknown cases stay unavailable. CLI tok/s needs streaming-duration data absent from the documented payload. See [CLI usage and rollback](docs/CLI.md).
 
 ![Real Antigravity CLI conversation with current-request cache percentage](docs/assets/cli-conversation.png?v=0.8.4-cli-1)
 
@@ -127,7 +129,7 @@ Available in **v0.6.0+**: an independent adapter for the official Antigravity CL
 
 The commands below install the **desktop App adapter**. IDE users should use the [separate VSIX instructions above](#antigravity-ide).
 
-Supported: **Windows, Linux and macOS; Antigravity desktop App 2.21.1 / 2.22.0 / 2.33.0; Node.js 20+ (or bundled Electron runtime via `install.ps1` / `install.sh`) or Python 3.10+**. The same release ZIP works on all three systems with zero runtime npm or pip dependencies. See [COMPATIBILITY.md](COMPATIBILITY.md) for the per-platform verification scope.
+Supported: **Windows, Linux and macOS; Antigravity desktop App 2.21.1 – 2.39.0; Node.js 20+ (or bundled Electron runtime via `install.ps1` / `install.sh`, with thin Python 3.10+ wrapper shims)**. The same release ZIP works on all three systems with zero runtime npm or pip dependencies. See [COMPATIBILITY.md](COMPATIBILITY.md) for the per-platform verification scope.
 
 > The inline model-row position has no public plugin mounting API. A standard Antigravity sidecar attaches the widget through the existing local renderer debugging endpoint. Default installation never modifies `resources/app.asar`. This is unofficial; future changes to the host DOM, debugging channel, SDK or metrics API may require an adapter update. The native side panel remains a persistent companion and fallback.
 
@@ -220,7 +222,7 @@ Request metrics update on a ~2.2s poll, quotas refresh every 60s, and countdowns
 
 Very high TPS can occur when output arrives in a batch or when a brief tool call flushes after a long TTFT. The plugin checks timing quality before adding a request to session TPS; it never caps speed or invents a longer duration:
 
-- **Excluded from TPS:** invalid/split token scopes (`token-scope`), conflicting duplicate request records, multiple differing attempt usages without matching timing, zero-token samples, and buffered tool-calling windows (`short-tool-window`: stream `< 5s`, `TTFT >= 1s`, and `TTFT / duration >= 12`).
+- **Excluded from TPS:** invalid/split token scopes (`token-scope`), conflicting duplicate request records, multiple differing non-empty attempt usages without matching timing (ignoring empty 429/503 pre-retry failures), zero-token samples, buffered tool-calling windows (`short-tool-window`: stream `< 5s`, `TTFT >= 1s`, and `TTFT / duration >= 12`), and ultra-short non-tool single-chunk flushes (`short-outlier`: `< 10ms`, `TTFT >= 1s`, `TTFT / duration >= 100`).
 - **Same-model outlier check:** with at least two otherwise eligible samples lasting `>= 1s` from the same model, provider, and raw token basis, a short sample (`< 1s`) above `max(2.5 × median, median + 6 × MAD)` is quarantined.
 - **Streamed thinking & active turns:** sustained multi-block thinking streams (`duration >= 15s` or `duration >= max(2s, 2 × ttft)`) pair full `outputTokens` with `streamingDuration`. Active in-flight turns display `Generating…` while anchoring `Last request` to settled requests so brief tool windows do not cause false error flicker. See [timing policy and limitations](docs/TPS.md).
 
@@ -232,16 +234,16 @@ Long local and Cloud Remote Agent conversations use paginated step and generator
 
 ## Local Token usage
 
-Open the cache/database icon, then **View token usage**.
-- **Activity tab:** Daily and weekly contribution heatmaps.
-- **Usage details tab:** Stacked bar charts by **Day**, **Week**, **Month**, or **Custom** date range with single-bar click drilldown; **By Model** / **By User** / **Project Stats** (`按模型统计` / `按用户统计` / `项目统计`) dimension switching; **Simple** / **Detailed** model grouping (normalizing variant suffixes with clickable `tr.model-group-row` expansion); **Project Stats** per-conversation drilldown (grouping workspace URIs and worktrees, expandable subagent rows, and an interactive SVG donut chart backed by native `readLedgerProjectSummariesJson` + `project-ledger-v1.bin` + `project-meta-v1.json`); an interactive **24-hour smooth spline trend chart** (`Period total` / `Today`); independent `Aa` font scaling (`80%`–`150%`); and **Remote Project Manual Usage** logging.
+Open the full-page **Token Usage** MCP App directly from the collapsible **Plugins → Token Usage** section in the left sidebar (`2.34.0+`, redesigned sidebar in `2.39.0+`; no CDP debug flags required, also available on **Gemini Enterprise** and **Pay As You Go** plans subject to organization MCP controls), click **Usage stats** in the side panel, or open the inline cache/database icon and click **View token usage**.
+- **Activity tab:** 4 KPI Bento cards with real SVG trend sparklines, fair elapsed-period comparison deltas, and equivalent API cost subtitles; a 3-card insight band (**Cost Estimation** `30d / Month / All` trend with peak-spend highlight & last-24h card, **Top Models** proportional breakdown, and **Cache Efficiency & Activity** with `Saved XX.X%` badge); and a multi-stop **Tokens / Cost** contribution heatmap with selected-day/week breakdown & direct drilldown CTA.
+- **Usage details tab:** Stacked bar charts by **Day**, **Week**, **Month**, or **Custom** date range with single-bar click drilldown and Y-axis **`Tokens ⇄ Cost`** switching; **By Model** / **By User** / **Project Stats** (`按模型统计` / `按用户统计` / `项目统计`) dimension switching with full cost attribution & sortable `Est. cost` column; direct click-to-toggle **Simple / Detailed** model grouping (`tr.model-group-row` expansion); **Project Stats** per-conversation drilldown (global cross-fork `record.id` deduplication, worktree grouping, expandable subagent rows, and synced SVG donut backed by native `project-ledger-v1.bin` v3 + `project-meta-v1.json`); interactive **24-hour smooth spline trend chart** (`Period total` / `Today`); **Spectrum / Native** theme style switcher & customizable `$ USD` / `¥ CNY` API pricing modal; independent `Aa` font scaling (`80%`–`150%`); and **Remote Project Manual Usage** logging.
 - **Multi-account isolation:** Switch between individual accounts (`accounts-v1.json` / optional local `.data/usage-accounts.local.json`) or **All Accounts (Aggregated)** across **By Model**, **By User**, and **Project Stats**. Per-account conversation ownership (`ownership-v1.json`), record-level deduplication, and incremental `fileIndex` + binary `ledger-compact-v1.bin` / `project-ledger-v1.bin` caching keep multi-account switches fast and free of cross-account duplication.
 
 Desktop ledger: `~/.gemini/antigravity/sidecar_data/antigravity-pulse/panel/data/usage-v1/`. IDE ledger: `User/globalStorage/shzbz.antigrative-dashboard-ide/usage-v1/`. Days and months use `Asia/Shanghai` (UTC+8) and weeks start Monday. See [accounting, cleanup and limitations](docs/USAGE.md).
 
 ## Compatibility
 
-Desktop verified on **Windows 11 / Antigravity App 2.21.1 and 2.22.0**, and standalone **Antigravity IDE 2.5.5** on Windows via a separate VSIX. Linux and macOS have three-platform CI coverage; signed-in desktop/IDE GUI verification on Linux/macOS remains open.
+Desktop verified on **Windows 11 / Antigravity App 2.21.1 – 2.39.0** (`2.39.0` verified for live plugin/sidecar/MCP App loading, runtime mounting, and `agy plugin validate --strict`), and standalone **Antigravity IDE 2.5.5** on Windows via a separate VSIX (official IDE is now `2.10.0`; newer IDE releases pending live verification). Linux and macOS have three-platform CI coverage; signed-in desktop/IDE GUI verification on Linux/macOS remains open.
 
 > **Verification & Asset Attribution:** The `v0.8.0` hero/responsive/context/overview/CLI illustrations and `v0.8.7` and earlier baseline verification records in [COMPATIBILITY.md](COMPATIBILITY.md) originate from the upstream project ([`ATtacK030130/antigrative-dashboard`](https://github.com/ATtacK030130/antigrative-dashboard), `AG Pulse contributors`). Features introduced in `v0.8.8+` and the updated `v0.11.0` hover cards, subagent/Swarm trees, call timeline, and multi-account usage screenshots are independently verified by the current maintainer (`ShZbz`).
 

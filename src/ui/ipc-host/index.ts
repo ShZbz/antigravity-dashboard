@@ -18,7 +18,9 @@ import type {
 } from '../../contracts/preferences.ts';
 import {
   PREFERENCE_KEYS,
+  validateCostPreferencesInput,
   validateFontScaleInput,
+  validateHeaderQuotaInput,
   validateInlineCardInput,
 } from '../../contracts/preferences.ts';
 import { appendBoundedLogLine } from '../../shared/logger.ts';
@@ -130,6 +132,8 @@ export default function installAgPulseIpc(
         }
         validateFontScaleInput(input);
         validateInlineCardInput(input);
+        validateHeaderQuotaInput(input);
+        validateCostPreferencesInput(input);
         if (!preferenceStore) {
           const file = path.join(
             os.homedir(),

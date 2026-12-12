@@ -7,6 +7,7 @@ import {
   type PreferencesState,
   type PreferencesUpdateInput,
 } from '../../contracts/preferences.ts';
+import { createAnchoredPopover } from './anchored-popover.ts';
 
 export const FONT_POPOVER_MIN_PCT = Math.round(FONT_SCALE_MIN * 100);
 export const FONT_POPOVER_MAX_PCT = Math.round(FONT_SCALE_MAX * 100);
@@ -309,31 +310,6 @@ export function createFontPopover(options: FontPopoverOptions): FontPopoverHandl
   popover.append(controls.headElement, controls.rowsElement);
   mountRoot.append(popover);
 
-  const isOpen = (): boolean => popover.matches(':popover-open');
-
-  const positionPopover = (): void => {
-    const r = trigger.getBoundingClientRect();
-    const popRect = popover.getBoundingClientRect();
-    const popW = popRect.width || 240;
-    const popH = popRect.height || 140;
-    const vw = doc.documentElement.clientWidth || window.innerWidth;
-    const vh = doc.documentElement.clientHeight || window.innerHeight;
-    const left = Math.max(8, Math.min(vw - popW - 8, r.right - popW));
-    const top = Math.max(8, Math.min(vh - popH - 8, r.bottom + 6));
-    popover.style.left = `${Math.round(left)}px`;
-    popover.style.top = `${Math.round(top)}px`;
-  };
-
-  const close = (): void => {
-    if (!isOpen()) return;
-    try {
-      popover.hidePopover();
-    } catch {
-      popover.style.display = 'none';
-    }
-    trigger.setAttribute('aria-expanded', 'false');
-  };
-
   const localize = (): void => {
     controls.localize();
     const zh = getLanguage() === 'zh-CN';
@@ -342,49 +318,27 @@ export function createFontPopover(options: FontPopoverOptions): FontPopoverHandl
     trigger.setAttribute('aria-label', trigger.title);
   };
 
-  const open = (): void => {
-    localize();
-    controls.syncInputs();
-    try {
-      popover.showPopover();
-    } catch {
-      popover.style.display = 'block';
-    }
-    positionPopover();
-    trigger.setAttribute('aria-expanded', 'true');
-  };
-
-  const onTriggerClick = (e: Event): void => {
-    e.stopPropagation();
-    if (isOpen()) close();
-    else open();
-  };
-
-  const onDocPointerDown = (e: Event): void => {
-    if (!isOpen()) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
-    if (path.includes(popover) || path.includes(trigger)) return;
-    close();
-  };
-
-  const onDocKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && isOpen()) {
-      e.stopPropagation();
-      close();
-      trigger.focus();
-    }
-  };
-
-  const onViewportChange = (): void => {
-    if (isOpen()) positionPopover();
-  };
-
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-expanded', 'false');
-  trigger.addEventListener('click', onTriggerClick);
-  doc.addEventListener('pointerdown', onDocPointerDown, true);
-  doc.addEventListener('keydown', onDocKeyDown, true);
-  window.addEventListener('resize', onViewportChange);
+
+  const anchored = createAnchoredPopover({
+    trigger,
+    popover,
+    doc,
+    align: 'right',
+    gap: 6,
+    margin: 8,
+    fallbackWidth: 240,
+    fallbackHeight: 140,
+    clickMode: 'toggle',
+    closeOnEscape: true,
+    stopEscapePropagation: true,
+    restoreFocusOnEscape: true,
+    onBeforeOpen: () => {
+      localize();
+      controls.syncInputs();
+    },
+  });
 
   localize();
 
@@ -392,14 +346,10 @@ export function createFontPopover(options: FontPopoverOptions): FontPopoverHandl
     element: popover,
     sync: controls.sync,
     localize,
-    close,
+    close: () => anchored.close(false),
     values: controls.values,
     dispose: () => {
-      close();
-      trigger.removeEventListener('click', onTriggerClick);
-      doc.removeEventListener('pointerdown', onDocPointerDown, true);
-      doc.removeEventListener('keydown', onDocKeyDown, true);
-      window.removeEventListener('resize', onViewportChange);
+      anchored.dispose();
       popover.remove();
     },
   };

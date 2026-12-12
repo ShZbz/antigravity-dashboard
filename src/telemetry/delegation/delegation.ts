@@ -15,9 +15,42 @@ export const normalizeConversationId = (value: unknown): string | null =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
+interface DelegatedIdsMemoEntry {
+  summariesRef: WeakRef<object> | null;
+  stepsLen: number;
+  summaryCount: number;
+  ids: string[];
+}
+
+const delegatedIdsMemo = new WeakMap<object, Map<string, DelegatedIdsMemoEntry>>();
+
 export function delegatedIds(id: unknown, raw: unknown, summaries: unknown = {}): string[] {
   const parent = normalizeConversationId(id);
   if (!parent) return [];
+
+  const rawObj = isRecord(raw) ? raw : null;
+  const traj = rawObj && isRecord(rawObj.trajectory) ? rawObj.trajectory : null;
+  const steps = traj?.steps ?? rawObj?.steps;
+  const stepsLen = Array.isArray(steps) ? steps.length : -1;
+  const summariesObj = isRecord(summaries) ? summaries : null;
+  const summaryKeys = summariesObj ? Object.keys(summariesObj) : null;
+  const summaryCount = summaryKeys ? summaryKeys.length : 0;
+
+  if (rawObj) {
+    const byParent = delegatedIdsMemo.get(rawObj);
+    const cached = byParent?.get(parent);
+    if (
+      cached &&
+      cached.stepsLen === stepsLen &&
+      cached.summaryCount === summaryCount &&
+      (summaryCount === 0
+        ? cached.summariesRef === null
+        : cached.summariesRef?.deref() === summariesObj)
+    ) {
+      return [...cached.ids];
+    }
+  }
+
   const ids = new Set<string>();
   const add = (value: unknown): boolean => {
     const child = normalizeConversationId(value);
@@ -29,9 +62,6 @@ export function delegatedIds(id: unknown, raw: unknown, summaries: unknown = {})
     return false;
   };
 
-  const rawObj = isRecord(raw) ? raw : null;
-  const traj = rawObj && isRecord(rawObj.trajectory) ? rawObj.trajectory : null;
-  const steps = traj?.steps ?? rawObj?.steps;
   if (Array.isArray(steps)) {
     for (const step of steps) {
       if (!isRecord(step)) continue;
@@ -56,8 +86,8 @@ export function delegatedIds(id: unknown, raw: unknown, summaries: unknown = {})
     }
   }
 
-  if (isRecord(summaries)) {
-    const entries = Object.entries(summaries);
+  if (summariesObj && summaryCount > 0) {
+    const entries = Object.entries(summariesObj);
     for (const [child, summary] of entries) {
       const metadata = isRecord(summary) && isRecord(summary.trajectoryMetadata) ? summary.trajectoryMetadata : null;
       const p = normalizeConversationId(metadata?.parentConversationId);
@@ -78,7 +108,26 @@ export function delegatedIds(id: unknown, raw: unknown, summaries: unknown = {})
     }
   }
 
-  return [...ids];
+  const result = [...ids];
+  if (rawObj) {
+    let byParent = delegatedIdsMemo.get(rawObj);
+    if (!byParent) {
+      byParent = new Map();
+      delegatedIdsMemo.set(rawObj, byParent);
+    }
+    if (byParent.size >= 8 && !byParent.has(parent)) {
+      const oldest = byParent.keys().next().value;
+      if (oldest !== undefined) byParent.delete(oldest);
+    }
+    byParent.set(parent, {
+      summariesRef: summaryCount > 0 && summariesObj ? new WeakRef(summariesObj) : null,
+      stepsLen,
+      summaryCount,
+      ids: result,
+    });
+    return [...result];
+  }
+  return result;
 }
 
 export function delegatedHints(
@@ -86,6 +135,7 @@ export function delegatedHints(
   raw: unknown,
   summaries: unknown = {},
   parentDepth = 0,
+  knownDescendants?: readonly string[] | ReadonlySet<string> | null,
 ): Map<string, DelegatedHint> {
   const parent = normalizeConversationId(id);
   const hints = new Map<string, DelegatedHint>();
@@ -151,26 +201,31 @@ export function delegatedHints(
   }
 
   if (isRecord(summaries)) {
-    const descendants = new Set(delegatedIds(parent, raw, summaries));
-    for (const [child, summary] of Object.entries(summaries)) {
-      const cid = normalizeConversationId(child);
-      if (!cid || !descendants.has(cid)) continue;
-      const meta = isRecord(summary) && isRecord(summary.trajectoryMetadata) ? summary.trajectoryMetadata : null;
-      const spec = meta && isRecord(meta.subagentSpec) ? meta.subagentSpec : null;
-      const rawRole =
-        (typeof spec?.role === 'string' ? spec.role : '') ||
-        (typeof meta?.subagentRole === 'string' ? meta.subagentRole : '') ||
-        (typeof spec?.typeName === 'string' ? spec.typeName : '');
-      const parentId =
-        normalizeConversationId(meta?.parentConversationId) ||
-        (normalizeConversationId(meta?.rootConversationId) === parent ? parent : null);
-      const rawDepth =
-        typeof meta?.nestingDepth === 'number' && Number.isInteger(meta.nestingDepth)
-          ? meta.nestingDepth
-          : typeof meta?.subagentDepth === 'number' && Number.isInteger(meta.subagentDepth)
-            ? meta.subagentDepth
-            : null;
-      merge(cid, { role: rawRole.trim() || null, parentId, depth: rawDepth });
+    const descendants =
+      knownDescendants instanceof Set
+        ? knownDescendants
+        : new Set(knownDescendants ?? delegatedIds(parent, raw, summaries));
+    if (descendants.size > 0) {
+      for (const [child, summary] of Object.entries(summaries)) {
+        const cid = normalizeConversationId(child);
+        if (!cid || !descendants.has(cid)) continue;
+        const meta = isRecord(summary) && isRecord(summary.trajectoryMetadata) ? summary.trajectoryMetadata : null;
+        const spec = meta && isRecord(meta.subagentSpec) ? meta.subagentSpec : null;
+        const rawRole =
+          (typeof spec?.role === 'string' ? spec.role : '') ||
+          (typeof meta?.subagentRole === 'string' ? meta.subagentRole : '') ||
+          (typeof spec?.typeName === 'string' ? spec.typeName : '');
+        const parentId =
+          normalizeConversationId(meta?.parentConversationId) ||
+          (normalizeConversationId(meta?.rootConversationId) === parent ? parent : null);
+        const rawDepth =
+          typeof meta?.nestingDepth === 'number' && Number.isInteger(meta.nestingDepth)
+            ? meta.nestingDepth
+            : typeof meta?.subagentDepth === 'number' && Number.isInteger(meta.subagentDepth)
+              ? meta.subagentDepth
+              : null;
+        merge(cid, { role: rawRole.trim() || null, parentId, depth: rawDepth });
+      }
     }
   }
 

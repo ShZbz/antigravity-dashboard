@@ -39,8 +39,10 @@ export interface DesktopUsageStore {
 
 export interface DesktopUsageOptions {
   host?: BackfillHost | null;
+  home?: string | null;
   conversationsDir?: string | null;
   discoverLocal?: (() => Promise<DiscoverLocalConversationsResult>) | null;
+  localRescanIntervalMs?: number;
   owns?: () => boolean;
   now?: () => number;
   sliceMs?: number;
@@ -53,7 +55,6 @@ export interface CandidateConversation {
   signature?: string;
   readSignature?: () => Promise<string | null>;
   dbPath?: string;
-  sizeBytes?: number;
 }
 
 export type RunSyncResult =

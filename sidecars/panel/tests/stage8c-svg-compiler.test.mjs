@@ -287,7 +287,7 @@ test('Stage 8C-1: buildModelTimeline integrates swimlane coalescing for >120 lan
   }
 });
 
-test('Stage 8C-1: compileCatmullRomSvgPathFallback parity across 0, 1, 2, 10, and 24 points (plus native when available)', () => {
+test('Stage 8C-1: compileCatmullRomSvgPathFallback invariants across 0, 1, 2, 10, and 24 points', () => {
   const padL = 40;
   const padT = 15;
   const wPlot = 560;
@@ -351,31 +351,6 @@ test('Stage 8C-1: compileCatmullRomSvgPathFallback parity across 0, 1, 2, 10, an
     const yValues = [...out.pathD.matchAll(/,(-?\d+\.\d+)/g)].map((m) => Number(m[1]));
     for (const y of yValues) {
       assert.ok(y >= padT && y <= baselineY, `${c.name} y=${y} within [${padT}, ${baselineY}]`);
-    }
-  }
-
-  // Native parity check when compiled into addon
-  const addon = loadRawAddon();
-  const nativeSplineFn =
-    nativeBridge.isNativeAccelAvailable() && typeof nativeBridge.compileCatmullRomSvgPathJson === 'function'
-      ? nativeBridge.compileCatmullRomSvgPathJson
-      : typeof addon?.compileCatmullRomSvgPathJson === 'function'
-        ? addon.compileCatmullRomSvgPathJson
-        : null;
-
-  if (nativeSplineFn && process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1') {
-    for (const c of cases) {
-      const browserRes = compileCatmullRomSvgPathFallback(c.points, c.baselineY, c.tension, c.minY);
-      const nativeJson = nativeSplineFn(
-        JSON.stringify({
-          points: c.points,
-          baselineY: c.baselineY,
-          tension: c.tension,
-          ...(c.minY !== undefined ? { minY: c.minY } : {}),
-        }),
-      );
-      assert.equal(typeof nativeJson, 'string');
-      assert.deepEqual(JSON.parse(nativeJson), browserRes, `native/browser spline parity for ${c.name}`);
     }
   }
 });

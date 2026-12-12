@@ -1,3 +1,6 @@
+import { stat } from 'node:fs/promises';
+import { formatStatStamp } from '../shared/atomic-fs.ts';
+
 export type LazyVertexState = 'dormant' | 'starting' | 'active' | 'disposed';
 
 export interface LazyVertexStoreLike {
@@ -36,6 +39,8 @@ export interface LazyVertexControllerOptions<
     | LazyVertexInstance<TStore, TUsage, TIntegration>;
   canActivate?: () => boolean;
   probeActive?: () => Promise<boolean> | boolean;
+  portFile?: string;
+  stalePortBackoffMs?: number;
   idleTtlMs?: number;
   probeIntervalMs?: number;
   now?: () => number;
@@ -48,6 +53,7 @@ interface UnrefableTimer {
 
 export const DEFAULT_LAZY_VERTEX_IDLE_TTL_MS = 5 * 60 * 1000;
 export const DEFAULT_LAZY_VERTEX_PROBE_INTERVAL_MS = 5 * 1000;
+export const DEFAULT_LAZY_VERTEX_STALE_PORT_BACKOFF_MS = 60 * 1000;
 
 /**
  * Lazily activates `.antigravity-vertex` telemetry & RuntimeUi only when an active
@@ -64,6 +70,8 @@ export class LazyVertexController<
     | LazyVertexInstance<TStore, TUsage, TIntegration>;
   private readonly canActivate: (() => boolean) | null;
   private readonly probeActive: (() => Promise<boolean> | boolean) | null;
+  private readonly portFile: string | null;
+  private readonly stalePortBackoffMs: number;
   private readonly idleTtlMs: number;
   private readonly probeIntervalMs: number;
   private readonly now: () => number;
@@ -79,11 +87,15 @@ export class LazyVertexController<
   private probing = false;
   private lastActivityAt = 0;
   private lastReason = '';
+  private lastFailedPortStamp: string | null = null;
+  private lastFailedProbeAt = 0;
 
   constructor(options: LazyVertexControllerOptions<TStore, TUsage, TIntegration>) {
     this.createInstance = options.createInstance;
     this.canActivate = options.canActivate ?? null;
     this.probeActive = options.probeActive ?? null;
+    this.portFile = options.portFile ?? null;
+    this.stalePortBackoffMs = options.stalePortBackoffMs ?? DEFAULT_LAZY_VERTEX_STALE_PORT_BACKOFF_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_LAZY_VERTEX_IDLE_TTL_MS;
     this.probeIntervalMs = options.probeIntervalMs ?? DEFAULT_LAZY_VERTEX_PROBE_INTERVAL_MS;
     this.now = options.now ?? Date.now;
@@ -146,10 +158,40 @@ export class LazyVertexController<
     if (this.disposed || this.probing || !this.probeActive || !this.eligible()) {
       return false;
     }
+    if (this.state === 'active' && (this.instance?.integration?.sessions?.size ?? 0) > 0) {
+      this.recordActivity('active-sessions');
+      return true;
+    }
     this.probing = true;
     try {
+      let portStamp: string | null = null;
+      if (this.portFile && this.state !== 'active') {
+        try {
+          const st = await stat(this.portFile);
+          portStamp = formatStatStamp(st);
+        } catch {
+          this.lastFailedPortStamp = null;
+          return false;
+        }
+        if (
+          portStamp &&
+          this.lastFailedPortStamp === portStamp &&
+          this.stalePortBackoffMs > 0 &&
+          this.now() - this.lastFailedProbeAt < this.stalePortBackoffMs
+        ) {
+          return false;
+        }
+      }
       const active = await this.probeActive();
-      if (this.disposed || !active) return false;
+      if (this.disposed) return false;
+      if (!active) {
+        if (portStamp) {
+          this.lastFailedPortStamp = portStamp;
+          this.lastFailedProbeAt = this.now();
+        }
+        return false;
+      }
+      this.lastFailedPortStamp = null;
       if (this.state === 'active') {
         this.recordActivity('probe-active');
         return true;
@@ -182,7 +224,7 @@ export class LazyVertexController<
     }
 
     if (this.state === 'active' && this.instance) {
-      this.scheduleIdleTimer();
+      if (this.idleTimer === null) this.scheduleIdleTimer();
       return this.instance;
     }
 
@@ -230,7 +272,7 @@ export class LazyVertexController<
     this.lastActivityAt = this.now();
     this.lastReason = reason;
     if (this.state === 'active' && this.instance) {
-      this.scheduleIdleTimer();
+      if (this.idleTimer === null) this.scheduleIdleTimer();
       return Promise.resolve(this.instance);
     }
     return this.ensureStarted(reason);
@@ -240,7 +282,7 @@ export class LazyVertexController<
     if (this.disposed) return;
     this.lastActivityAt = this.now();
     this.lastReason = reason;
-    if (this.state === 'active') {
+    if (this.state === 'active' && this.idleTimer === null) {
       this.scheduleIdleTimer();
     }
   }

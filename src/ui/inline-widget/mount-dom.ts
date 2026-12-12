@@ -1,9 +1,6 @@
 import type {
   InlineCardVisibility,
-  LanguageCode,
-  PreferencesSnapshot,
   QuotaGroup,
-  RuntimeBridgeApi,
 } from '../../contracts/index.ts';
 import { setAttr, setText } from '../../shared/dom.ts';
 import { compact } from '../../shared/format.ts';
@@ -19,6 +16,7 @@ import type {
   ComposerMatch,
   UpdateMenuHandle,
   UsageDashboardHandle,
+  WidgetBridgeApi,
   WidgetLanguage,
   WidgetSurface,
   WidgetThemeController,
@@ -32,13 +30,11 @@ export interface MountShadowDomOptions {
   theme: WidgetThemeFactory;
   language: WidgetLanguage;
   surface: WidgetSurface | undefined;
-  bridgeHost: RuntimeBridgeApi;
+  bridgeHost: WidgetBridgeApi;
   setMarkup: (element: Element | ShadowRoot, markup: string) => void;
   cards: CardInteractionController;
   guide: LanguageGuideController;
   polling: WidgetPollingState;
-  onChooseLanguage: (next: LanguageCode) => Promise<void>;
-  onFontScaleChange?: (prefs: PreferencesSnapshot) => void;
   onObserveComposer: () => void;
   onOpenUsage?: (trigger: Element | null) => boolean | void;
 }
@@ -57,14 +53,10 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
     found,
     theme,
     language,
-    surface,
     bridgeHost,
     setMarkup,
     cards,
-    guide,
     polling,
-    onChooseLanguage,
-    onFontScaleChange,
     onObserveComposer,
   } = options;
 
@@ -132,8 +124,10 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
   onObserveComposer();
   cards.bindShadowInteractions(root, node);
 
-  let usageDashboard: UsageDashboardHandle | null = null;
-  if (win.__agPulseUsageFactory) {
+  const canOpenUsage =
+    typeof win.__agPulseUsageFactory === 'function' ||
+    typeof bridgeHost.loadUsageUi === 'function';
+  if (canOpenUsage) {
     const section = document.createElement('div');
     section.id = 'usage-entry';
     section.hidden = true;
@@ -142,36 +136,13 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
       '<dl class="usage-summary"><div><dt id="usage-today-label"></dt><dd><strong id="usage-today"></strong><span class="usage-unit">Token</span></dd></div><div><dt id="usage-month-label"></dt><dd><strong id="usage-month"></strong><span class="usage-unit">Token</span></dd></div></dl><button type="button" id="open-usage"><span id="usage-open-label"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>',
     );
     root.getElementById('cache-card')?.append(section);
-    usageDashboard = win.__agPulseUsageFactory({
-      root,
-      language,
-      setMarkup,
-      hostLabel: surface?.usageHostLabel || 'Antigravity',
-      guideDismissed: guide.usageGuideDismissed,
-      initialPreferences: polling.data?.preferences ?? null,
-      onPreferencesSaved: onFontScaleChange,
-      onDismissGuide: async () => {
-        const saved = await polling.setPreferences({ usageGuideDismissed: true });
-        if (!('usageGuideDismissed' in saved) || saved.usageGuideDismissed !== true) {
-          throw new Error('Usage guide could not be saved');
-        }
-        guide.sync(saved);
-      },
-      onLanguage: onChooseLanguage,
-      onRefresh: () => polling.refreshManually(() => cards.closeGroup()),
-    });
     root.getElementById('open-usage')?.addEventListener('click', () => {
       const trigger = root.querySelector('[data-card=cache]') ?? null;
-      if (options.onOpenUsage) {
-        options.onOpenUsage(trigger);
-        return;
-      }
-      cards.hide();
-      usageDashboard?.open(polling.data?.usage, trigger);
+      options.onOpenUsage?.(trigger);
     });
   }
 
-  return { node, root, themeController, updateMenu, usageDashboard };
+  return { node, root, themeController, updateMenu, usageDashboard: null };
 }
 
 export function renderWidgetTree(params: {
@@ -193,12 +164,13 @@ export function renderWidgetTree(params: {
   if (!data) return undefined;
   polling.syncConversation();
 
-  if (usageDashboard) {
+  const usageEntry = root.getElementById('usage-entry');
+  if (usageEntry || usageDashboard) {
     const usageSummary = data.usage ?? data.usageTotals;
-    toggleHidden(root.getElementById('usage-entry'), !usageSummary);
+    toggleHidden(usageEntry, !usageSummary);
     setText(root.getElementById('usage-today'), compact(usageSummary?.todayTokens));
     setText(root.getElementById('usage-month'), compact(usageSummary?.monthTokens));
-    usageDashboard.update(data.usage);
+    usageDashboard?.update(data.usage);
   }
   if (cards.hasOpenGroupMenu) return undefined;
 
@@ -287,17 +259,64 @@ function isRelevantMutation(
   return false;
 }
 
+const DISCOVERY_OBSERVE_OPTS: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: [
+    'style',
+    'class',
+    'hidden',
+    'inert',
+    'data-cascade-id',
+    'data-testid',
+    'data-sidecar-id',
+    'data-tooltip-id',
+    'aria-label',
+    'role',
+    'contenteditable',
+  ],
+};
+
+// Once mounted, drop global style/class/aria-label/role/tooltip attribute churn;
+// ResizeObserver on composer/aux-split + childList/structural attributes handle reflows.
+const MOUNTED_OBSERVE_OPTS: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: [
+    'hidden',
+    'inert',
+    'data-cascade-id',
+    'data-testid',
+    'data-sidecar-id',
+    'contenteditable',
+  ],
+};
+
+export type HostLifecycleUnbind = (() => void) & {
+  syncObserverMode: () => void;
+};
+
 export function bindHostLifecycleListeners(params: {
   getNode: () => HTMLElement | null;
   getHeaderNode?: () => HTMLElement | null;
+  expectsHeader?: boolean;
   shouldTrackScroll?: () => boolean;
   scheduleLayout: () => void;
   hideCards: () => void;
-}): () => void {
-  const { getNode, getHeaderNode, shouldTrackScroll, scheduleLayout, hideCards } = params;
+}): HostLifecycleUnbind {
+  const { getNode, getHeaderNode, expectsHeader = false, shouldTrackScroll, scheduleLayout, hideCards } = params;
+  let observerMode: 'discovery' | 'mounted' | null = null;
+  let disposed = false;
+
+  const isFullyMounted = (node: HTMLElement | null, headerNode: HTMLElement | null): boolean =>
+    Boolean(node?.isConnected) && (!expectsHeader || Boolean(headerNode?.isConnected));
+
   const observer = new MutationObserver((records) => {
     const node = getNode();
     const headerNode = getHeaderNode?.() ?? null;
+    syncObserverMode();
     if (!node?.isConnected && !headerNode?.isConnected) {
       if (records.length > 0) scheduleLayout();
       return;
@@ -306,24 +325,19 @@ export function bindHostLifecycleListeners(params: {
       scheduleLayout();
     }
   });
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: [
-      'style',
-      'class',
-      'hidden',
-      'inert',
-      'data-cascade-id',
-      'data-testid',
-      'data-sidecar-id',
-      'data-tooltip-id',
-      'aria-label',
-      'role',
-      'contenteditable',
-    ],
-  });
+
+  const syncObserverMode = (): void => {
+    if (disposed || !document.documentElement) return;
+    const nextMode = isFullyMounted(getNode(), getHeaderNode?.() ?? null) ? 'mounted' : 'discovery';
+    if (nextMode === observerMode) return;
+    observerMode = nextMode;
+    observer.disconnect();
+    observer.observe(
+      document.documentElement,
+      nextMode === 'mounted' ? MOUNTED_OBSERVE_OPTS : DISCOVERY_OBSERVE_OPTS,
+    );
+  };
+  syncObserverMode();
 
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') hideCards();
@@ -343,11 +357,13 @@ export function bindHostLifecycleListeners(params: {
   window.addEventListener('resize', scheduleLayout, { passive: true });
   document.addEventListener('scroll', onScroll, { capture: true, passive: true });
 
-  return () => {
+  const unbind = (): void => {
+    disposed = true;
     observer.disconnect();
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('pointerdown', onPointer);
     document.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('resize', scheduleLayout);
   };
+  return Object.assign(unbind, { syncObserverMode });
 }

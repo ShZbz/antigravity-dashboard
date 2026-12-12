@@ -235,7 +235,7 @@ test('SessionHistory & TimelineStore store SHA-256 hashes and enforce 16 / 8 wri
 test('RuntimeUi.setHealth throttles identical writes to 60s and guardedSource uses a lazy getter', async () => {
   await withTempDir(async (dir) => {
     let clock = 500_000;
-    const ui = new RuntimeUi({ dataDir: dir, now: () => clock, healthWriteThrottleMs: 60_000, discover: async () => [] });
+    const ui = new RuntimeUi({ dataDir: dir, now: () => clock, healthWriteThrottleMs: 60_000, skipIdleHealthRefresh: false, discover: async () => [] });
     const stateFile = join(dir, 'integration-state.json');
     await ui.setHealth('waiting', 'Waiting');
     const first = readFileSync(stateFile, 'utf8');
@@ -254,6 +254,17 @@ test('RuntimeUi.setHealth throttles identical writes to 60s and guardedSource us
     writeFileSync(stateFile, 'sentinel3', 'utf8');
     await ui.stop();
     assert.notEqual(readFileSync(stateFile, 'utf8'), 'sentinel3', 'stop() force-flushes health state');
+
+    // Default skipIdleHealthRefresh=true suppresses unchanged periodic rewrites when windows === 0.
+    const idleDir = join(dir, 'idle');
+    const idleUi = new RuntimeUi({ dataDir: idleDir, now: () => clock, healthWriteThrottleMs: 60_000, discover: async () => [] });
+    const idleFile = join(idleDir, 'integration-state.json');
+    await idleUi.setHealth('waiting', 'Waiting');
+    clock += 120_000;
+    writeFileSync(idleFile, 'idle-sentinel', 'utf8');
+    await idleUi.setHealth('waiting', 'Waiting');
+    assert.equal(readFileSync(idleFile, 'utf8'), 'idle-sentinel', 'default skipIdleHealthRefresh skips unchanged write when windows === 0');
+    await idleUi.stop();
 
     const conn = {
       closed: false,

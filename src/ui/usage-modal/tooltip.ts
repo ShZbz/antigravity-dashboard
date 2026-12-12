@@ -1,3 +1,6 @@
+import type { UsageBucketCounts } from '../../contracts/index.ts';
+import type { CostBreakdownResult } from '../../shared/pricing.ts';
+import { modelCostInBucket, modelsMapCostInBucket } from './aggregator.ts';
 import { createDomNode } from './dom-shell.ts';
 import { modelLabel, type UsagePalette } from './palette.ts';
 import type { UsageDomContext, UsageTotalsResult } from './types.ts';
@@ -7,23 +10,70 @@ export interface TooltipController {
   showNodes(target: Element, nodes: readonly Node[]): void;
   hide(): void;
   highlightItem(item: string | null): void;
+  invalidateHighlightCache(): void;
   bindBucket(button: HTMLButtonElement, bucket: UsageTotalsResult, onSelect: (bucket: UsageTotalsResult) => void): void;
 }
 
 export function createTooltipController(ctx: UsageDomContext, palette: UsagePalette): TooltipController {
-  const { $, dialog, state, w, full, compactNum } = ctx;
+  const { $, dialog, state, w, full, compactNum, formatMoney } = ctx;
   let tipTarget: Element | null = null;
   let tipItem: string | null = null;
+  let highlightCachePlot: HTMLElement | null = null;
+  let highlightCacheDim: string | null = null;
+  const highlightMap = new Map<string, HTMLElement[]>();
+  let activeHighlighted: HTMLElement[] = [];
+
+  const invalidateHighlightCache = (): void => {
+    highlightCachePlot = null;
+    highlightCacheDim = null;
+    highlightMap.clear();
+    activeHighlighted = [];
+  };
+
+  const bucketModelCost = (bucket: UsageTotalsResult, model: string): CostBreakdownResult =>
+    modelCostInBucket(bucket, model, state.customModelPrices, true);
+
+  const bucketModelsMapCost = (
+    modelsMap: Record<string, UsageBucketCounts> | undefined,
+    totalTokens: number,
+  ): CostBreakdownResult => modelsMapCostInBucket(modelsMap, totalTokens, state.customModelPrices);
 
   const highlightItem = (item: string | null): void => {
     const plot = $('plot');
     if (!plot) return;
-    if (item) plot.dataset.highlight = item;
-    else delete plot.dataset.highlight;
-    const attr = state.dimension === 'user' ? 'user' : state.dimension === 'project' ? 'project' : 'model';
-    for (const bar of plot.querySelectorAll<HTMLElement>('.bar-segment')) {
-      if (item && bar.dataset[attr] === item) bar.dataset.highlight = 'true';
-      else delete bar.dataset.highlight;
+    if (!item && activeHighlighted.length === 0 && !plot.dataset.highlight) return;
+    for (let i = 0; i < activeHighlighted.length; i++) {
+      delete activeHighlighted[i].dataset.highlight;
+    }
+    activeHighlighted = [];
+    if (!item) {
+      delete plot.dataset.highlight;
+      return;
+    }
+    plot.dataset.highlight = item;
+    const dim = state.dimension;
+    if (highlightCachePlot !== plot || highlightCacheDim !== dim) {
+      highlightMap.clear();
+      const attr = dim === 'user' ? 'user' : dim === 'project' ? 'project' : 'model';
+      for (const bar of plot.querySelectorAll<HTMLElement>('.bar-segment')) {
+        const key = bar.dataset[attr];
+        if (!key) continue;
+        let list = highlightMap.get(key);
+        if (!list) {
+          list = [];
+          highlightMap.set(key, list);
+        }
+        list.push(bar);
+      }
+      highlightCachePlot = plot;
+      highlightCacheDim = dim;
+    }
+    const matched = highlightMap.get(item);
+    if (matched) {
+      for (let i = 0; i < matched.length; i++) {
+        matched[i].dataset.highlight = 'true';
+      }
+      activeHighlighted = matched;
     }
   };
 
@@ -80,51 +130,129 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
     tipItem = activeItem;
     highlightItem(activeItem);
 
+    const showProject =
+      state.tab === 'details'
+        ? state.dimension === 'project'
+        : Object.keys(bucket.models || {}).length === 0 &&
+          state.dimension === 'project' &&
+          Object.keys(bucket.projects || {}).length > 0;
+    const showUser =
+      !showProject &&
+      (state.tab === 'details'
+        ? state.dimension === 'user'
+        : Object.keys(bucket.models || {}).length === 0 &&
+          state.dimension === 'user' &&
+          Object.keys(bucket.users || {}).length > 0);
+    const showModel = !showProject && !showUser;
+
+    const projectEntries = showProject
+      ? Object.entries(bucket.projects || {}).map(([pKey, r]) => ({
+          pKey,
+          r,
+          cost: bucketModelsMapCost(bucket.projectModels?.[pKey], r.total),
+        }))
+      : [];
+    const userEntries = showUser
+      ? Object.entries(bucket.users || {}).map(([u, r]) => ({
+          u,
+          r,
+          cost: bucketModelsMapCost(bucket.userModels?.[u], r.total),
+        }))
+      : [];
+    const modelEntries = showModel
+      ? Object.entries(bucket.models || {}).map(([model, r]) => ({
+          model,
+          r,
+          cost: bucketModelCost(bucket, model),
+        }))
+      : [];
+
+    let totalCostUsd = 0;
+    let hasUnpriced = false;
+    let hasPriced = false;
+    const activeEntries: ReadonlyArray<{ r: UsageBucketCounts; cost: CostBreakdownResult }> = showProject
+      ? projectEntries
+      : showUser
+        ? userEntries
+        : modelEntries;
+    for (const entry of activeEntries) {
+      totalCostUsd += entry.cost.costUsd;
+      if (!entry.cost.complete) hasUnpriced = true;
+      if (entry.cost.costUsd > 0 || (entry.r.total > 0 && entry.cost.complete)) hasPriced = true;
+    }
+
+    const allUnpriced = bucket.total > 0 && totalCostUsd === 0 && hasUnpriced && !hasPriced;
+    const totalCostText = allUnpriced ? formatMoney(0, { unpriced: true }) : formatMoney(totalCostUsd, { approx: true });
     const tipNodes: Node[] = [
       createDomNode('div', 'tip-title', bucket.from === bucket.to ? bucket.from : `${bucket.from} – ${bucket.to}`),
       createDomNode('strong', '', `${full(bucket.total)} Token`),
+      createDomNode('div', 'tip-cost', totalCostText),
     ];
     if (bucket.requestsKnown !== false) {
       tipNodes.push(createDomNode('div', 'muted', w(`${bucket.requests} 次请求`, `${bucket.requests} requests`)));
     }
     tip.replaceChildren(...tipNodes);
 
-    if (state.dimension === 'project') {
+    const useCostShare = state.tab === 'details' && state.chartMetric === 'cost';
+    const formatEntryAmount = (r: UsageBucketCounts, cost: CostBreakdownResult): HTMLSpanElement => {
+      const costStr =
+        !cost.complete && cost.costUsd === 0 && r.total > 0
+          ? formatMoney(0, { unpriced: true })
+          : formatMoney(cost.costUsd, { compact: true });
+      const shareStr = useCostShare
+        ? totalCostUsd > 0
+          ? `${((cost.costUsd / totalCostUsd) * 100).toFixed(1)}%`
+          : '0%'
+        : bucket.total
+          ? `${((r.total / bucket.total) * 100).toFixed(1)}%`
+          : '0%';
+      const primary = useCostShare ? `${costStr} · ${compactNum(r.total)}` : `${compactNum(r.total)} · ${costStr}`;
+      const amount = createDomNode('span', '', primary);
+      amount.append(createDomNode('span', 'model-share', shareStr));
+      return amount;
+    };
+
+    if (showProject) {
       const projName = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p.name]));
-      for (const [pKey, r] of Object.entries(bucket.projects || {}).sort((a, b) => b[1].total - a[1].total)) {
+      projectEntries.sort((a, b) =>
+        useCostShare ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total : b.r.total - a.r.total,
+      );
+      for (const { pKey, r, cost } of projectEntries) {
         const row = createDomNode('div', `tip-model${activeItem ? (activeItem === pKey ? ' active' : ' dimmed') : ''}`);
         const label = createDomNode('span');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.projectColor(pKey));
         label.append(dot, document.createTextNode(projName.get(pKey) || pKey));
-        const amount = createDomNode('span', '', compactNum(r.total));
-        amount.append(createDomNode('span', 'model-share', bucket.total ? `${((r.total / bucket.total) * 100).toFixed(1)}%` : '0%'));
-        row.append(label, amount);
+        row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }
-    } else if (state.dimension === 'user') {
-      for (const [u, r] of Object.entries(bucket.users || {}).sort((a, b) => b[1].total - a[1].total)) {
+    } else if (showUser) {
+      userEntries.sort((a, b) =>
+        useCostShare ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total : b.r.total - a.r.total,
+      );
+      for (const { u, r, cost } of userEntries) {
         const row = createDomNode('div', `tip-model${activeItem ? (activeItem === u ? ' active' : ' dimmed') : ''}`);
         const label = createDomNode('span');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.userColor(u));
         if (u === 'legacy') dot.classList.add('legacy');
         label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
-        const amount = createDomNode('span', '', compactNum(r.total));
-        amount.append(createDomNode('span', 'model-share', bucket.total ? `${((r.total / bucket.total) * 100).toFixed(1)}%` : '0%'));
-        row.append(label, amount);
+        row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }
     } else {
-      for (const [model, r] of Object.entries(bucket.models || {}).sort((a, b) => b[1].total - a[1].total)) {
+      modelEntries.sort((a, b) =>
+        useCostShare
+          ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
+          : b.r.total - a.r.total,
+      );
+      for (const { model, r, cost } of modelEntries) {
         const row = createDomNode('div', `tip-model${activeItem ? (activeItem === model ? ' active' : ' dimmed') : ''}`);
         const label = createDomNode('span');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.modelColor(model, state.modelViewMode));
         label.append(dot, document.createTextNode(modelLabel(model, state.modelViewMode)));
-        const amount = createDomNode('span', '', compactNum(r.total));
-        amount.append(createDomNode('span', 'model-share', bucket.total ? `${((r.total / bucket.total) * 100).toFixed(1)}%` : '0%'));
-        row.append(label, amount);
+        row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }
     }
@@ -164,5 +292,5 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
     revealTip(tip, target);
   };
 
-  return { show, showNodes, hide, highlightItem, bindBucket };
+  return { show, showNodes, hide, highlightItem, invalidateHighlightCache, bindBucket };
 }

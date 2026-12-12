@@ -66,6 +66,27 @@ const ESCAPE_DECODE: Record<string, string> = {
   t: '\t',
 };
 const PLAN_MODEL_NODES = new Set<ProjectionNode>([trajectoryBase, trajectoryTimeline, updateBase, updateTimeline]);
+const STRING_SPECIAL_RE = /["\\\x00-\x1f]/g;
+const LITERAL_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
+
+function isHexCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 70) || // A-F
+    (code >= 97 && code <= 102)   // a-f
+  );
+}
+
+function isLiteralBodyCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 43 || // +
+    code === 45 || // -
+    code === 46    // .
+  );
+}
 
 /**
  * Streaming JSON parser and schema-driven projector that validates all tokens while
@@ -182,7 +203,10 @@ export class TrajectoryJson {
     if (!t || t.kind !== 'string') return;
     if ((t.node === nonempty && /\S/u.test(text)) || (t.node === presence && text.length > 0)) t.any = true;
     if (t.node === 'textEstimate') {
-      const other = (text.match(/[^\x00-\x7f]/g) || []).length;
+      let other = 0;
+      for (let k = 0; k < text.length; k++) {
+        if (text.charCodeAt(k) > 0x7f) other++;
+      }
       t.ascii += text.length - other;
       t.other += other;
       if (t.buffer.length < 256) t.buffer += text.slice(0, 256 - t.buffer.length);
@@ -227,35 +251,50 @@ export class TrajectoryJson {
     const t = this.token;
     this.token = null;
     if (!t || t.kind !== 'literal') return;
-    if (!/^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(t.buffer)) this.fail();
-    const value: unknown = JSON.parse(t.buffer);
-    this.finishValue(t.node && t.node !== guid ? value : DROP);
+    if (!LITERAL_RE.test(t.buffer)) this.fail();
+    if (!t.node || t.node === guid) {
+      this.finishValue(DROP);
+      return;
+    }
+    let value: unknown;
+    if (t.buffer === 'true') value = true;
+    else if (t.buffer === 'false') value = false;
+    else if (t.buffer === 'null') value = null;
+    else value = Number(t.buffer);
+    this.finishValue(value);
   }
 
   write(text: string): void {
+    const len = text.length;
     let i = 0;
-    while (i < text.length) {
+    while (i < len) {
       const t = this.token;
       if (t?.kind === 'string') {
+        const needed = t.key || t.node !== undefined;
         if (t.escape === 1) {
           const c = text[i++];
           if (c === 'u') { t.escape = 2; t.hex = ''; continue; }
           const decoded = ESCAPE_DECODE[c];
           if (decoded === undefined) this.fail();
-          this.stringPart(decoded); t.escape = 0; continue;
-        }
-        if (t.escape === 2) {
-          const c = text[i++];
-          if (!/[0-9a-f]/i.test(c)) this.fail();
-          t.hex += c;
-          if (t.hex.length === 4) { this.stringPart(String.fromCharCode(parseInt(t.hex, 16))); t.escape = 0; }
+          if (needed) this.stringPart(decoded);
+          t.escape = 0;
           continue;
         }
-        const special = /["\\\x00-\x1f]/g;
-        special.lastIndex = i;
-        const hit = special.exec(text);
-        const end = hit ? hit.index : text.length;
-        this.stringPart(text.slice(i, end));
+        if (t.escape === 2) {
+          const code = text.charCodeAt(i);
+          if (!isHexCharCode(code)) this.fail();
+          const c = text[i++];
+          t.hex += c;
+          if (t.hex.length === 4) {
+            if (needed) this.stringPart(String.fromCharCode(parseInt(t.hex, 16)));
+            t.escape = 0;
+          }
+          continue;
+        }
+        STRING_SPECIAL_RE.lastIndex = i;
+        const hit = STRING_SPECIAL_RE.exec(text);
+        const end = hit ? hit.index : len;
+        if (needed && end > i) this.stringPart(text.slice(i, end));
         i = end;
         if (!hit) continue;
         const c = text[i++];
@@ -266,17 +305,32 @@ export class TrajectoryJson {
       }
       if (t?.kind === 'literal') {
         const start = i;
-        while (i < text.length && /[a-zA-Z0-9+\-.]/.test(text[i])) i++;
-        t.buffer += text.slice(start, i);
+        while (i < len && isLiteralBodyCode(text.charCodeAt(i))) i++;
+        if (i > start) t.buffer += text.slice(start, i);
         if (t.buffer.length > 1024) this.fail();
-        if (i < text.length) this.literalEnd();
+        if (i < len) this.literalEnd();
         continue;
       }
+      const code = text.charCodeAt(i);
       const c = text[i++];
-      if (/[ \r\n\t]/.test(c)) continue;
-      if (c === '"') { this.startString(); continue; }
-      if ('{}[]:,'.includes(c)) { this.punctuation(c); continue; }
-      if (!this.valueAllowed() || !/[tfn\d-]/.test(c)) this.fail();
+      if (code === 32 || code === 10 || code === 13 || code === 9) continue;
+      if (code === 34) { this.startString(); continue; } // "
+      if (code === 123 || code === 125 || code === 91 || code === 93 || code === 58 || code === 44) {
+        this.punctuation(c);
+        continue;
+      }
+      if (
+        !this.valueAllowed() ||
+        !(
+          code === 116 || // t
+          code === 102 || // f
+          code === 110 || // n
+          code === 45 ||  // -
+          (code >= 48 && code <= 57) // 0-9
+        )
+      ) {
+        this.fail();
+      }
       this.token = { kind: 'literal', node: this.node(), buffer: c };
     }
   }

@@ -193,3 +193,75 @@ test('context breakdown strictly whitelists numeric categories and survives hist
  assert.ok(!savedText.includes('DO_NOT_LEAK'));
  assert.ok(!savedText.includes('NEVER_SAVE'));
 });
+test('context sampledAt falls back to associated step timestamp preferring PLANNER_RESPONSE',()=>{
+ const withPlanner=trajectoryMetrics({trajectory:{
+  steps:[
+   {type:'CORTEX_STEP_TYPE_RUN_COMMAND',metadata:{createdAt:'2026-12-07T10:00:00Z'}},
+   {type:'CORTEX_STEP_TYPE_PLANNER_RESPONSE',metadata:{startedAt:'2026-12-07T10:01:00Z',completedAt:'2026-12-07T10:02:00Z'}},
+  ],
+  generatorMetadata:[{
+   stepIndices:[0,1],
+   chatModel:{modelDisplayName:'Model A',chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:1000,maxContextTokens:10000}}},
+  }],
+ }});
+ assert.equal(withPlanner.context.sampledAt,'2026-12-07T10:01:00.000Z');
+
+ const withOtherStep=trajectoryMetrics({trajectory:{
+  steps:[{type:'CORTEX_STEP_TYPE_RUN_COMMAND',metadata:{completedAt:'2026-12-07T10:05:00Z'}}],
+  generatorMetadata:[{
+   stepIndices:[0],
+   chatModel:{modelDisplayName:'Model A',chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:1000,maxContextTokens:10000}}},
+  }],
+ }});
+ assert.equal(withOtherStep.context.sampledAt,'2026-12-07T10:05:00.000Z');
+
+ const explicitWins=trajectoryMetrics({trajectory:{
+  steps:[{type:'CORTEX_STEP_TYPE_PLANNER_RESPONSE',metadata:{createdAt:'2026-12-07T10:01:00Z'}}],
+  generatorMetadata:[{
+   stepIndices:[0],
+   chatModel:{modelDisplayName:'Model A',chatStartMetadata:{createdAt:'2026-12-07T09:59:00Z',contextWindowMetadata:{estimatedTokensUsed:1000,maxContextTokens:10000}}},
+  }],
+ }});
+ assert.equal(explicitWins.context.sampledAt,'2026-12-07T09:59:00.000Z');
+
+ const absentCtx=trajectoryMetrics({trajectory:{
+  steps:[{type:'CORTEX_STEP_TYPE_PLANNER_RESPONSE',metadata:{createdAt:'2026-12-07T10:01:00Z'}}],
+  generatorMetadata:[
+   raw(40,100).trajectory.generatorMetadata[0],
+   {stepIndices:[0],chatModel:{modelDisplayName:'Model B'}},
+  ],
+ }});
+ assert.equal(absentCtx.context,null);
+});
+test('m299, m427, gemini-3.7-flash, orchestrator-neon, and gemini-4 host suffixes format cleanly',()=>{
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M299'),'Gemini 3.7 Flash (Medium)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M427'),'Gemini 4 Carbon (High)');
+ assert.equal(formatModelName('gemini-3.7-flash'),'Gemini 3.7 Flash');
+ assert.equal(formatModelName('gemini-3-7-flash'),'Gemini 3.7 Flash');
+ assert.equal(formatModelName('gemini-3.7-flash-high'),'Gemini 3.7 Flash (High)');
+ assert.equal(modelContextReference('gemini-3.7-flash'),null);
+ assert.equal(modelContextReference('MODEL_PLACEHOLDER_M299'),null);
+ assert.equal(formatModelName('orchestrator-neon'),'Orchestrator (Neon)');
+ assert.equal(formatModelName('gemini-pro-orchestrator-neon'),'Orchestrator (Neon)');
+ assert.equal(normalizeModelId('gemini-pro-orchestrator-neon'),'orchestrator-neon');
+ assert.equal(isOrchestratorModel('orchestrator-neon'),true);
+ assert.equal(isOrchestratorModel('gemini-pro-orchestrator-neon'),true);
+ assert.equal(formatModelName('gemini-4-neon-s'),'Gemini 4 Neon');
+ assert.equal(formatModelName('gemini-4-hydrogen-tiered-high'),'Gemini 4 Hydrogen (High)');
+ assert.equal(formatModelName('gemini-4-argon-c'),'Gemini 4 Argon');
+ assert.equal(formatModelName('gemini-4-argon-trial'),'Gemini 4 Argon');
+ assert.equal(formatModelName('gemini-4-neon-custom'),'gemini-4-neon-custom');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M461'),'Gemini 4 Hydrogen (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M463'),'Gemini 4 Hydrogen (Low)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M533'),'Gemini 4 Neon (Medium)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M537'),'Orchestrator (Neon)');
+ assert.equal(isOrchestratorModel('MODEL_PLACEHOLDER_M537'),true);
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M322'),'Gemini 3.8 Flash');
+ assert.equal(formatModelName('gemini-3.8-flash-tiered'),'Gemini 3.8 Flash');
+ assert.equal(formatModelName('gemini-3.8-flash-tiered-high'),'Gemini 3.8 Flash (High)');
+ assert.equal(modelContextReference('MODEL_PLACEHOLDER_M322')?.tokens,1048576);
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M198'),'Gemini 3.5 Flash Lite');
+ assert.equal(formatModelName('gemini-3.5-flash-lite'),'Gemini 3.5 Flash Lite');
+ assert.equal(modelContextReference('MODEL_PLACEHOLDER_M198'),null);
+ assert.equal(modelContextReference('gemini-3.5-flash-lite'),null);
+});

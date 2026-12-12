@@ -1,16 +1,15 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { CacheMetrics, LatestRateStatus, RateReason, SpeedMetrics, TokenCounts, TokenSummary } from '../../contracts/metrics.ts';
 import { platformPaths } from '../../platform/paths.ts';
-import { atomicWriteFile, readJsonSafe, statStamp } from '../../shared/atomic-fs.ts';
+import { readJsonSafe } from '../../shared/atomic-fs.ts';
+import { SCOPED_GUID_RE, SHA256_HEX_RE, sha256Hex } from '../../shared/runtime-utils.ts';
+import { ScopedJsonFileStore, type ScopedWriteCacheEntry } from '../../shared/versioned-json-store.ts';
 import { formatModelName, safeContext } from '../context.ts';
 import { safeTaskUsage } from '../delegation/task-usage.ts';
 import { safeModelUsage } from '../metrics/index.ts';
 import { RATE_REASONS, RATE_VERSION } from '../rate-quality.ts';
 import { safeTranscriptStats } from '../reader/transcript.ts';
 
-const GUID = /^(?:[a-zA-Z0-9_.-]+\/)*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPE = /^[0-9a-f]{64}$/;
 const MAX_HISTORY_BYTES = 65536;
 const MAX_WRITE_CACHE_ENTRIES = 16;
 const NUMERIC_KEYS = [
@@ -33,10 +32,8 @@ const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof 
 const isoOrNull = (v: unknown): string | null =>
   typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
 
-const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex');
-
 export interface HistoryRecord { metrics: SpeedMetrics; savedAt: string; }
-interface HistoryWriteCacheEntry { fileStamp: string; result: HistoryRecord; metricsHash: string; }
+type HistoryWriteCacheEntry = ScopedWriteCacheEntry<HistoryRecord, 'metricsHash'>;
 interface PersistedHistoryFile { schema: number; account: string; conversationId: string; savedAt: string; metrics: unknown; }
 
 function buildTokenSummary(raw: Record<string, unknown>, counts: TokenCounts, cache: CacheMetrics, requests: number | null): TokenSummary {
@@ -77,7 +74,7 @@ function buildTokenSummary(raw: Record<string, unknown>, counts: TokenCounts, ca
 }
 
 export function safeMetrics(value: unknown, conversationId: string): SpeedMetrics {
-  if (typeof conversationId !== 'string' || !GUID.test(conversationId) || !isRec(value)) {
+  if (typeof conversationId !== 'string' || !SCOPED_GUID_RE.test(conversationId) || !isRec(value)) {
     throw new Error('Invalid conversation statistics');
   }
   const counts = {} as TokenCounts;
@@ -158,7 +155,7 @@ export function safeMetrics(value: unknown, conversationId: string): SpeedMetric
   const taskUsage = safeTaskUsage(value.taskUsage);
   if (taskUsage) result.taskUsage = taskUsage;
   if (Array.isArray(value.delegatedConversations)) {
-    const ids = value.delegatedConversations.filter((id): id is string => typeof id === 'string' && GUID.test(id)).map((id) => id.toLowerCase());
+    const ids = value.delegatedConversations.filter((id): id is string => typeof id === 'string' && SCOPED_GUID_RE.test(id)).map((id) => id.toLowerCase());
     if (ids.length) result.delegatedConversations = [...new Set(ids)];
   }
   if (result.rateVersion !== RATE_VERSION) {
@@ -222,56 +219,75 @@ export function reconcileMetrics(saved: SpeedMetrics | null | undefined, fresh: 
   return result;
 }
 
-function fitPayloadWithinLimit(scope: string, convId: string, savedAt: string, metrics: SpeedMetrics): string | null {
-  const make = (m: SpeedMetrics): string =>
-    `{"schema":1,"account":${JSON.stringify(scope)},"conversationId":${JSON.stringify(convId)},"savedAt":${JSON.stringify(savedAt)},"metrics":${JSON.stringify(m)}}`;
-  let payload = make(metrics);
-  if (Buffer.byteLength(payload, 'utf8') <= MAX_HISTORY_BYTES) return payload;
+function fitPayloadWithinLimit(
+  scope: string,
+  convId: string,
+  savedAt: string,
+  metrics: SpeedMetrics,
+): { payload: string; metricsJson: string } | null {
+  const prefix = `{"schema":1,"account":${JSON.stringify(scope)},"conversationId":${JSON.stringify(convId)},"savedAt":${JSON.stringify(savedAt)},"metrics":`;
+  const make = (m: SpeedMetrics): { payload: string; metricsJson: string } => {
+    const metricsJson = JSON.stringify(m);
+    return { payload: `${prefix}${metricsJson}}`, metricsJson };
+  };
+  let result = make(metrics);
+  if (Buffer.byteLength(result.payload, 'utf8') <= MAX_HISTORY_BYTES) return result;
   if ((metrics.modelUsage?.models?.length ?? 0) > 8) {
     metrics.modelUsage = safeModelUsage(metrics.modelUsage, { maxModels: 8 }) ?? undefined;
-    payload = make(metrics);
+    result = make(metrics);
   }
-  if (Buffer.byteLength(payload, 'utf8') > MAX_HISTORY_BYTES && (metrics.taskUsage?.modelUsage?.models?.length ?? 0) > 8) {
+  if (Buffer.byteLength(result.payload, 'utf8') > MAX_HISTORY_BYTES && (metrics.taskUsage?.modelUsage?.models?.length ?? 0) > 8) {
     metrics.taskUsage = { ...metrics.taskUsage!, modelUsage: safeModelUsage(metrics.taskUsage!.modelUsage, { maxModels: 8 }) ?? undefined };
-    payload = make(metrics);
+    result = make(metrics);
   }
-  if (Buffer.byteLength(payload, 'utf8') > MAX_HISTORY_BYTES && Array.isArray(metrics.taskUsage?.items)) {
+  if (Buffer.byteLength(result.payload, 'utf8') > MAX_HISTORY_BYTES && Array.isArray(metrics.taskUsage?.items)) {
     const items = [...metrics.taskUsage.items];
-    while (items.length && Buffer.byteLength(payload, 'utf8') > MAX_HISTORY_BYTES) {
+    while (items.length && Buffer.byteLength(result.payload, 'utf8') > MAX_HISTORY_BYTES) {
       items.pop();
       if (items.length) metrics.taskUsage = { ...metrics.taskUsage, items };
       else { const { items: _drop, ...rest } = metrics.taskUsage; metrics.taskUsage = rest; }
-      payload = make(metrics);
+      result = make(metrics);
     }
   }
-  if (Buffer.byteLength(payload, 'utf8') > MAX_HISTORY_BYTES && metrics.modelUsage?.models?.length) {
+  if (Buffer.byteLength(result.payload, 'utf8') > MAX_HISTORY_BYTES && metrics.modelUsage?.models?.length) {
     metrics.modelUsage = { ...metrics.modelUsage, models: metrics.modelUsage.models.slice(0, 4) };
-    payload = make(metrics);
+    result = make(metrics);
   }
-  return Buffer.byteLength(payload, 'utf8') <= MAX_HISTORY_BYTES ? payload : null;
+  return Buffer.byteLength(result.payload, 'utf8') <= MAX_HISTORY_BYTES ? result : null;
 }
 
 export class SessionHistory {
   directory: string;
-  pending = new Map<string, Promise<unknown>>();
-  createdDirs = new Set<string>();
-  writeCache = new Map<string, HistoryWriteCacheEntry>();
+  private readonly fileStore: ScopedJsonFileStore<HistoryRecord, 'metricsHash'>;
+  pending: Map<string, Promise<unknown>>;
+  createdDirs: Set<string>;
+  writeCache: Map<string, HistoryWriteCacheEntry>;
 
-  constructor(directory = join(platformPaths().data, 'history-v1')) { this.directory = directory; }
-  async stamp(file: string): Promise<string | null | undefined> { return statStamp(file); }
+  constructor(directory = join(platformPaths().data, 'history-v1')) {
+    this.directory = directory;
+    this.fileStore = new ScopedJsonFileStore<HistoryRecord, 'metricsHash'>({
+      hashKey: 'metricsHash',
+      maxCacheEntries: MAX_WRITE_CACHE_ENTRIES,
+    });
+    this.pending = this.fileStore.pending;
+    this.createdDirs = this.fileStore.createdDirs;
+    this.writeCache = this.fileStore.writeCache;
+  }
+
+  async stamp(file: string): Promise<string | null | undefined> {
+    return this.fileStore.stamp(file);
+  }
 
   rememberWrite(file: string, fileStamp: string, result: HistoryRecord, metricsHash: string): void {
-    this.writeCache.delete(file);
-    while (this.writeCache.size >= MAX_WRITE_CACHE_ENTRIES) {
-      const oldest = this.writeCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.writeCache.delete(oldest);
-    }
-    this.writeCache.set(file, { fileStamp, result, metricsHash });
+    this.fileStore.rememberWrite(file, fileStamp, result, metricsHash);
+  }
+
+  trimIdle(maxAgeMs = 180_000, keepFiles?: ReadonlySet<string>): number {
+    return this.fileStore.trimIdle(maxAgeMs, keepFiles);
   }
 
   file(scope: string, id: string): string {
-    if (!SCOPE.test(scope) || !GUID.test(id)) throw new Error('Invalid history scope');
+    if (!SHA256_HEX_RE.test(scope) || !SCOPED_GUID_RE.test(id)) throw new Error('Invalid history scope');
     return join(this.directory, scope, `${id.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}.json`);
   }
 
@@ -289,10 +305,7 @@ export class SessionHistory {
   async save(scope: string | null | undefined, id: string, value: unknown): Promise<HistoryRecord | null> {
     if (!scope) return null;
     const key = this.file(scope, id);
-    const previous = this.pending.get(key) || Promise.resolve();
-    const pending = previous.catch(() => {}).then(() => this.write(scope, id, value));
-    this.pending.set(key, pending);
-    try { return await pending; } finally { if (this.pending.get(key) === pending) this.pending.delete(key); }
+    return this.fileStore.enqueue(key, () => this.write(scope, id, value));
   }
 
   async write(scope: string, id: string, value: unknown): Promise<HistoryRecord | null> {
@@ -302,30 +315,27 @@ export class SessionHistory {
     const cached = this.writeCache.get(file);
     const fileStamp = await this.stamp(file);
     let previous: HistoryRecord | null = null, previousHash: string | null = null;
-    if (fileStamp === null) this.writeCache.delete(file);
+    if (fileStamp === null) this.fileStore.deleteCached(file);
     else if (cached && fileStamp !== undefined && cached.fileStamp === fileStamp) {
       previous = cached.result;
       previousHash = cached.metricsHash;
     } else previous = await this.load(scope, id);
     if (previous && shouldKeepSaved(previous.metrics, metrics)) {
       if (!metrics.context && !(isRec(value) && Object.hasOwn(value, 'transcriptStats'))) return previous;
-      metrics = reconcileMetrics(previous.metrics, metrics, previous.savedAt);
-    } else if (previous) metrics = reconcileMetrics(previous.metrics, metrics, previous.savedAt);
-    metrics = safeMetrics(metrics, id);
+      metrics = safeMetrics(reconcileMetrics(previous.metrics, metrics, previous.savedAt), id);
+    } else if (previous) {
+      metrics = safeMetrics(reconcileMetrics(previous.metrics, metrics, previous.savedAt), id);
+    }
     const savedAt = new Date().toISOString();
-    const payload = fitPayloadWithinLimit(scope, id.toLowerCase(), savedAt, metrics);
-    if (!payload) return previous || null;
-    const metricsHash = sha256Hex(JSON.stringify(metrics));
+    const fitted = fitPayloadWithinLimit(scope, id.toLowerCase(), savedAt, metrics);
+    if (!fitted) return previous || null;
+    const { payload, metricsJson } = fitted;
+    const metricsHash = sha256Hex(metricsJson);
     if (previous && (previousHash ?? sha256Hex(JSON.stringify(previous.metrics))) === metricsHash) {
       if (fileStamp) this.rememberWrite(file, fileStamp, previous, metricsHash);
       return previous;
     }
-    try {
-      await atomicWriteFile(file, payload, { encoding: 'utf8', mode: 0o600, createdDirs: this.createdDirs });
-    } catch (error) {
-      this.writeCache.delete(file);
-      throw error;
-    }
+    await this.fileStore.writeAtomic(file, payload);
     const result: HistoryRecord = { metrics, savedAt };
     const nextStamp = await this.stamp(file);
     if (nextStamp) this.rememberWrite(file, nextStamp, result, metricsHash);

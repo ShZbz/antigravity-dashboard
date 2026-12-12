@@ -6,8 +6,107 @@ import type {
   UsageSummarySnapshot,
   UsageUserBucket,
 } from '../../contracts/index.ts';
-import { effectiveModelKey } from './palette.ts';
+import {
+  calculateBucketCost,
+  calculateModelsMapCost,
+  type CostBreakdownResult,
+  type ModelPriceRate,
+} from '../../shared/pricing.ts';
+import { baseModelName, effectiveModelKey } from './palette.ts';
 import type { ModelViewMode, UsageDimension, UsagePeriod, UsageTotalsResult } from './types.ts';
+
+const EMPTY_COST_COMPLETE: CostBreakdownResult = {
+  costUsd: 0,
+  withoutCacheUsd: 0,
+  cacheSavingsUsd: 0,
+  complete: true,
+  unpricedModels: [],
+};
+
+const EMPTY_COST_INCOMPLETE: CostBreakdownResult = {
+  costUsd: 0,
+  withoutCacheUsd: 0,
+  cacheSavingsUsd: 0,
+  complete: false,
+  unpricedModels: [],
+};
+
+export function modelCostInBucket(
+  bucket: UsageTotalsResult,
+  model: string,
+  customPrices?: Record<string, ModelPriceRate> | null,
+  useVariants = true,
+): CostBreakdownResult {
+  if (useVariants) {
+    const variants = bucket.modelVariants?.[model];
+    if (variants && Object.keys(variants).length > 0) {
+      return calculateModelsMapCost(variants, customPrices);
+    }
+  }
+  const counts = bucket.models[model];
+  return counts ? calculateBucketCost(model, counts, customPrices) : EMPTY_COST_COMPLETE;
+}
+
+export function modelsMapCostInBucket(
+  modelsMap: Record<string, UsageBucketCounts> | undefined,
+  totalTokens: number,
+  customPrices?: Record<string, ModelPriceRate> | null,
+): CostBreakdownResult {
+  if (modelsMap && Object.keys(modelsMap).length > 0) {
+    return calculateModelsMapCost(modelsMap, customPrices);
+  }
+  return totalTokens > 0 ? EMPTY_COST_INCOMPLETE : EMPTY_COST_COMPLETE;
+}
+
+export function customPricesSignature(
+  customPrices: Record<string, ModelPriceRate> | null | undefined,
+): string {
+  if (!customPrices) return '';
+  const keys = Object.keys(customPrices);
+  if (!keys.length) return '';
+  keys.sort();
+  let out = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const r = customPrices[k];
+    if (!r) continue;
+    if (out) out += '|';
+    out += `${k}:${r.input},${r.cacheRead},${r.cacheWrite},${r.output}`;
+  }
+  return out;
+}
+
+export interface BaseModelCostStat {
+  total: number;
+  uncached: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  requests: number;
+  costUsd: number;
+  withoutCacheUsd: number;
+  cacheSavingsUsd: number;
+  hasPriced: boolean;
+}
+
+export interface DayCostEntry {
+  date: string;
+  total: number;
+  uncached: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  requests: number;
+  costUsd: number;
+  withoutCacheUsd: number;
+  cacheSavingsUsd: number;
+  complete: boolean;
+  hasPriced: boolean;
+  hasPricedKpi: boolean;
+  hasUnpriced: boolean;
+  byBase: Map<string, BaseModelCostStat>;
+  topBaseModel: { name: string; costUsd: number; total: number; hasPriced: boolean } | null;
+}
 
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
@@ -52,9 +151,15 @@ export class UsageDayIndex {
   sortedDays: UsageDayBucket[] = [];
   readonly projectDayMap = new Map<string, ProjectUsageDayBucket>();
   sortedProjectDays: ProjectUsageDayBucket[] = [];
+  private readonly dayCostCache = new Map<string, DayCostEntry>();
+  private dayCostPricesRef: Record<string, ModelPriceRate> | null | undefined = undefined;
+  private dayCostPricesSig = '';
 
   rebuild(value: UsageSummarySnapshot | null): void {
     this.dayMap.clear();
+    this.dayCostCache.clear();
+    this.dayCostPricesRef = undefined;
+    this.dayCostPricesSig = '';
     const list: UsageDayBucket[] = [];
     for (const day of value?.days || []) {
       if (day?.date) {
@@ -64,6 +169,192 @@ export class UsageDayIndex {
     }
     list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     this.sortedDays = list;
+  }
+
+  private ensureCostCache(customPrices: Record<string, ModelPriceRate> | null | undefined): void {
+    if (customPrices === this.dayCostPricesRef) return;
+    const sig = customPricesSignature(customPrices);
+    if (sig !== this.dayCostPricesSig) {
+      this.dayCostCache.clear();
+      this.dayCostPricesSig = sig;
+    }
+    this.dayCostPricesRef = customPrices;
+  }
+
+  collectDays(from: string, to: string): UsageDayBucket[] {
+    if (from > to) return [];
+    if (from === to) {
+      const single = this.dayMap.get(from);
+      return single ? [single] : [];
+    }
+    const days = this.sortedDays;
+    if (!days.length) return [];
+    let lo = 0;
+    let hi = days.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (days[mid].date < from) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: UsageDayBucket[] = [];
+    for (let i = lo; i < days.length; i++) {
+      const day = days[i];
+      if (day.date > to) break;
+      out.push(day);
+    }
+    return out;
+  }
+
+  private computeDayCost(
+    day: UsageDayBucket,
+    customPrices: Record<string, ModelPriceRate> | null | undefined,
+  ): DayCostEntry {
+    let total = 0;
+    let uncached = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let output = 0;
+    let requests = 0;
+    let costUsd = 0;
+    let withoutCacheUsd = 0;
+    let cacheSavingsUsd = 0;
+    let complete = true;
+    let hasPriced = false;
+    let hasUnpriced = false;
+    const byBase = new Map<string, BaseModelCostStat>();
+
+    for (const [rawModel, counts] of Object.entries(day.models || {})) {
+      if (!counts) continue;
+      const tok = counts.total || 0;
+      const req = counts.requests || 0;
+      const unc = counts.uncached || 0;
+      const cr = counts.cacheRead || 0;
+      const cw = counts.cacheWrite || 0;
+      const out = counts.output || 0;
+      const calc = calculateBucketCost(rawModel, counts, customPrices);
+      const activeTokens = unc + cr + cw + out + tok;
+      if (activeTokens > 0 && !calc.complete) {
+        complete = false;
+        if (calc.unpricedModels.length > 0) hasUnpriced = true;
+      }
+      total += tok;
+      uncached += unc;
+      cacheRead += cr;
+      cacheWrite += cw;
+      output += out;
+      requests += req;
+      costUsd += calc.costUsd;
+      withoutCacheUsd += calc.withoutCacheUsd;
+      cacheSavingsUsd += calc.cacheSavingsUsd;
+      if (calc.complete) hasPriced = true;
+
+      const base = baseModelName(rawModel) || rawModel;
+      let stat = byBase.get(base);
+      if (!stat) {
+        stat = {
+          total: 0,
+          uncached: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          requests: 0,
+          costUsd: 0,
+          withoutCacheUsd: 0,
+          cacheSavingsUsd: 0,
+          hasPriced: false,
+        };
+        byBase.set(base, stat);
+      }
+      stat.total += tok;
+      stat.uncached += unc;
+      stat.cacheRead += cr;
+      stat.cacheWrite += cw;
+      stat.output += out;
+      stat.requests += req;
+      stat.costUsd += calc.costUsd;
+      stat.withoutCacheUsd += calc.withoutCacheUsd;
+      stat.cacheSavingsUsd += calc.cacheSavingsUsd;
+      if (calc.complete) stat.hasPriced = true;
+    }
+
+    let topBaseModel: DayCostEntry['topBaseModel'] = null;
+    for (const [name, stat] of byBase.entries()) {
+      if (
+        !topBaseModel ||
+        (stat.costUsd > 0 || topBaseModel.costUsd > 0
+          ? stat.costUsd > topBaseModel.costUsd
+          : stat.total > topBaseModel.total)
+      ) {
+        topBaseModel = { name, costUsd: stat.costUsd, total: stat.total, hasPriced: stat.hasPriced };
+      }
+    }
+
+    return {
+      date: day.date,
+      total,
+      uncached,
+      cacheRead,
+      cacheWrite,
+      output,
+      requests,
+      costUsd,
+      withoutCacheUsd,
+      cacheSavingsUsd,
+      complete,
+      hasPriced,
+      hasPricedKpi: costUsd > 0 || (total > 0 && complete),
+      hasUnpriced,
+      byBase,
+      topBaseModel,
+    };
+  }
+
+  getDayCost(
+    date: string,
+    customPrices?: Record<string, ModelPriceRate> | null,
+  ): DayCostEntry | null {
+    this.ensureCostCache(customPrices);
+    const cached = this.dayCostCache.get(date);
+    if (cached) return cached;
+    const day = this.dayMap.get(date);
+    if (!day) return null;
+    const entry = this.computeDayCost(day, customPrices);
+    this.dayCostCache.set(date, entry);
+    return entry;
+  }
+
+  getRangeDayCosts(
+    from: string,
+    to: string,
+    customPrices?: Record<string, ModelPriceRate> | null,
+  ): DayCostEntry[] {
+    this.ensureCostCache(customPrices);
+    if (from > to) return [];
+    if (from === to) {
+      const entry = this.getDayCost(from, customPrices);
+      return entry ? [entry] : [];
+    }
+    const days = this.sortedDays;
+    if (!days.length) return [];
+    let lo = 0;
+    let hi = days.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (days[mid].date < from) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: DayCostEntry[] = [];
+    for (let i = lo; i < days.length; i++) {
+      const day = days[i];
+      if (day.date > to) break;
+      let entry = this.dayCostCache.get(day.date);
+      if (!entry) {
+        entry = this.computeDayCost(day, customPrices);
+        this.dayCostCache.set(day.date, entry);
+      }
+      out.push(entry);
+    }
+    return out;
   }
 
   rebuildProjects(overview: ProjectUsageOverview | null): void {
@@ -83,10 +374,28 @@ export class UsageDayIndex {
     const models: Record<string, UsageBucketCounts> = {};
     const modelVariants: Record<string, Record<string, UsageBucketCounts>> = {};
     const users: Record<string, UsageUserBucket> = {};
+    const userModels: Record<string, Record<string, UsageBucketCounts>> = {};
     const projects: Record<string, UsageBucketCounts> = {};
+    const projectModels: Record<string, Record<string, UsageBucketCounts>> = {};
     let legacyTokens = 0;
     let total = 0;
     let requests = 0;
+
+    const mergeModelsMap = (
+      targetMap: Record<string, Record<string, UsageBucketCounts>>,
+      bucketKey: string,
+      sourceModels: Record<string, UsageBucketCounts> | undefined,
+    ): void => {
+      if (!sourceModels) return;
+      const entries = Object.entries(sourceModels);
+      if (!entries.length) return;
+      const dest = (targetMap[bucketKey] ??= {});
+      for (const [m, mc] of entries) {
+        if (!mc) continue;
+        const b = (dest[m] ??= createEmptyBucket());
+        for (const k of COUNT_KEYS) b[k] += mc[k] || 0;
+      }
+    };
 
     if (query.dimension === 'project') {
       const accumProj = (day: ProjectUsageDayBucket | undefined): void => {
@@ -95,6 +404,7 @@ export class UsageDayIndex {
           if (filter && query.disabledProjects?.has(pKey)) continue;
           const b = (projects[pKey] ??= createEmptyBucket());
           for (const k of COUNT_KEYS) b[k] += r[k] || 0;
+          mergeModelsMap(projectModels, pKey, r.models);
           total += r.total || 0;
           requests += r.requests || 0;
         }
@@ -115,7 +425,7 @@ export class UsageDayIndex {
           accumProj(day);
         }
       }
-      return { from, to, models, modelVariants, users, projects, legacyTokens, total, requests };
+      return { from, to, models, modelVariants, users, projects, projectModels, legacyTokens, total, requests };
     }
 
     const accum = (day: UsageDayBucket | undefined): void => {
@@ -136,7 +446,9 @@ export class UsageDayIndex {
           requests += r.requests || 0;
         }
       }
-      for (const [u, r] of Object.entries(day.users || {})) {
+      const userEntries = Object.entries(day.users || {});
+      const isSingleUserDay = userEntries.length === 1;
+      for (const [u, r] of userEntries) {
         if (filter && query.dimension === 'user' && query.disabledUsers.has(u)) continue;
         const usr = (users[u] ??= {
           name: r.name,
@@ -145,6 +457,8 @@ export class UsageDayIndex {
           ...createEmptyBucket(),
         });
         for (const k of COUNT_KEYS) usr[k] += r[k] || 0;
+        const uModelSrc = r.models && Object.keys(r.models).length > 0 ? r.models : isSingleUserDay ? day.models : undefined;
+        mergeModelsMap(userModels, u, uModelSrc);
         if (query.dimension === 'user') {
           total += r.total || 0;
           requests += r.requests || 0;
@@ -168,7 +482,7 @@ export class UsageDayIndex {
         accum(day);
       }
     }
-    return { from, to, models, modelVariants, users, legacyTokens, total, requests };
+    return { from, to, models, modelVariants, users, userModels, legacyTokens, total, requests };
   }
 
   aggregateHourlyRange(start: string, end: string): number[] {

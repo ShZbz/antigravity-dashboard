@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { trajectoryMetrics, quotaMetrics, seconds } from '../metrics.mjs';
-import { countdown } from '../format.mjs';
+import { countdown } from '../../../src/shared/format.ts';
 import { MetricsStore } from '../store.mjs';
 
 const chat = (id, tokens, duration, thinking = '100') => ({ chatModel: { usage: { messageId: id, inputTokens:'1000', outputTokens:String(Number(tokens)+Number(thinking)), responseOutputTokens:String(tokens), thinkingOutputTokens:thinking }, streamingDuration:duration, timeToFirstToken:'2s' } });

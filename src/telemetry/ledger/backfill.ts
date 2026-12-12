@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { setImmediate as yieldToLiveRequests } from 'node:timers/promises';
 import type { UsageTotalsSnapshot } from '../../contracts/metrics.ts';
 import type {
@@ -7,8 +8,25 @@ import type {
   UsageSummarySnapshot,
 } from '../../contracts/usage.ts';
 import type { SessionDescriptorInput } from '../../platform/native-bridge.ts';
-import { discoverLocalConversations, type DiscoverLocalConversationsResult } from '../reader/local-conversations.ts';
+import { statStamp } from '../../shared/atomic-fs.ts';
+import {
+  defaultConversationsDir,
+  discoverLocalConversations,
+  type DiscoverLocalConversationsResult,
+} from '../reader/local-conversations.ts';
 import { diffSessionSnapshotsWithFallback, parseSummaryMtimeMs } from '../snapshot-diff.ts';
+import {
+  addLocalAccountState,
+  getAccountsState,
+  getRecordingAccountState,
+  reassignConversationState,
+  setRecordingAccountState,
+  switchAccountViewScope,
+  type AddLocalAccountResult,
+  type ReassignConversationResult,
+  type RecordingAccountState,
+  type SwitchAccountResult,
+} from './account-controller.ts';
 import {
   buildRetryEntry,
   buildSyncCandidates,
@@ -50,10 +68,16 @@ export class DesktopUsage {
   readonly fingerprints = new Map<string, string>();
   readonly snapshotStates = new Map<string, SnapshotDiffCacheEntry>();
   readonly host: BackfillHost | null;
+  readonly home: string | null;
   readonly conversationsDir: string | null;
   readonly owns: () => boolean;
   now: () => number;
   readonly discoverLocal: () => Promise<DiscoverLocalConversationsResult>;
+  private readonly hasCustomDiscoverLocal: boolean;
+  private readonly localRescanIntervalMs: number;
+  private lastLocalDirStamp: string | null = null;
+  private lastLocalResult: DiscoverLocalConversationsResult | null = null;
+  private lastLocalScanAt = 0;
   readonly sliceMs: number;
   readonly continueDelay: number;
   fullRemaining = new Set<string>();
@@ -88,8 +112,10 @@ export class DesktopUsage {
     ledger: UsageLedger = new UsageLedger(),
     {
       host = null,
+      home = null,
       conversationsDir = null,
       discoverLocal = null,
+      localRescanIntervalMs = 600_000,
       owns = () => true,
       now = Date.now,
       sliceMs = 3000,
@@ -99,14 +125,29 @@ export class DesktopUsage {
     this.store = store;
     this.ledger = ledger;
     this.host = host;
+    this.home = home;
     this.conversationsDir = conversationsDir;
     this.owns = owns;
     this.now = now;
+    this.hasCustomDiscoverLocal = Boolean(discoverLocal);
+    this.localRescanIntervalMs = Math.max(0, localRescanIntervalMs);
     this.discoverLocal =
       discoverLocal ||
-      (() => (host ? discoverLocalConversations({ host }) : Promise.resolve({ conversations: [], errors: 0 })));
+      (() =>
+        host
+          ? discoverLocalConversations({ host, ...(home ? { home } : {}) })
+          : Promise.resolve({ conversations: [], errors: 0 }));
     this.sliceMs = sliceMs;
     this.continueDelay = continueDelay;
+  }
+
+  private async readLocalDirStamp(): Promise<string | null> {
+    if (!this.host) return null;
+    const convDir = this.conversationsDir || defaultConversationsDir(this.host, this.home ?? undefined);
+    const brainDir = join(dirname(convDir), 'brain');
+    const [convStamp, brainStamp] = await Promise.all([statStamp(convDir), statStamp(brainDir)]);
+    if (convStamp === undefined || brainStamp === undefined) return null;
+    return `${convStamp ?? 'NONE'}|${brainStamp ?? 'NONE'}`;
   }
 
   async ingest(scope: string | null | undefined, id: string | null | undefined, raw: unknown): Promise<void> {
@@ -170,6 +211,9 @@ export class DesktopUsage {
       this.passSeen.clear();
       this.passFailures.clear();
       this.readFailures.clear();
+      this.lastLocalDirStamp = null;
+      this.lastLocalResult = null;
+      this.lastLocalScanAt = 0;
     }
     let missing = 0;
     let listed: ListedConversationSummary[] = [];
@@ -190,8 +234,30 @@ export class DesktopUsage {
         await persistProjectMetaFromRawSummaries(this.ledger, rawSummaries).catch(() => {});
       }
     }
-    const local = await this.discoverLocal();
-    if (!current()) return { current, completed: false };
+    let local: DiscoverLocalConversationsResult;
+    if (!forceFull && !this.hasCustomDiscoverLocal && this.host) {
+      const dirStamp = await this.readLocalDirStamp();
+      if (!current()) return { current, completed: false };
+      if (
+        dirStamp !== null &&
+        this.lastLocalResult !== null &&
+        this.lastLocalResult.errors === 0 &&
+        this.lastLocalDirStamp === dirStamp &&
+        this.localRescanIntervalMs > 0 &&
+        this.now() - this.lastLocalScanAt < this.localRescanIntervalMs
+      ) {
+        local = this.lastLocalResult;
+      } else {
+        local = await this.discoverLocal();
+        if (!current()) return { current, completed: false };
+        this.lastLocalResult = local;
+        this.lastLocalDirStamp = dirStamp;
+        this.lastLocalScanAt = this.now();
+      }
+    } else {
+      local = await this.discoverLocal();
+      if (!current()) return { current, completed: false };
+    }
     missing += local.errors || 0;
 
     const [journal, ownership, { ownFiles, otherFiles }] = await Promise.all([
@@ -224,7 +290,7 @@ export class DesktopUsage {
       descriptors[i] = {
         cascadeId: c.id,
         mtimeMs: parseSummaryMtimeMs(s?.modifiedAt),
-        sizeBytes: c.sizeBytes ?? 0,
+        sizeBytes: 0,
         stepCount: typeof s?.stepCount === 'number' && Number.isFinite(s.stepCount) ? Math.trunc(s.stepCount) : 0,
         lastUserInputStepIndex:
           typeof s?.lastUserInputStepIndex === 'number' && Number.isFinite(s.lastUserInputStepIndex)
@@ -441,109 +507,71 @@ export class DesktopUsage {
       : null;
   }
 
-  async addManualUsage(scope: string, data?: ManualUsageInput): Promise<ManualUsageRecord> { return await this.ledger.addManualUsage(scope, data); }
-  async deleteManualUsage(scope: string, id: string): Promise<boolean> { return await this.ledger.deleteManualUsage(scope, id); }
+  async addManualUsage(scope: string, data?: ManualUsageInput): Promise<ManualUsageRecord> {
+    return await this.ledger.addManualUsage(scope, data);
+  }
+  async deleteManualUsage(scope: string, id: string): Promise<boolean> {
+    return await this.ledger.deleteManualUsage(scope, id);
+  }
   async getAccounts(): Promise<UsageAccountsResult> {
-    this.ledger.touchUsageActivity?.(Date.now());
-    return await this.ledger.getAccounts(this.viewScope || 'all');
+    return await getAccountsState(this);
   }
-
-  async getRecordingAccountState(): Promise<{
-    active: string | null;
-    selected: string | null;
-    localMode: boolean;
-    accounts: UsageAccountsResult;
-  }> {
-    this.ledger.touchUsageActivity?.(Date.now());
-    const [selected, accounts] = await Promise.all([
-      this.ledger.getActiveLocalAccount(),
-      this.ledger.getAccounts(this.store?.identity || null),
-    ]);
-    return {
-      active: this.store?.identity || selected || null,
-      selected,
-      localMode: Boolean((this.store as { localFallbackActive?: boolean } | null)?.localFallbackActive),
-      accounts,
-    };
+  async getRecordingAccountState(): Promise<RecordingAccountState> {
+    return await getRecordingAccountState(this);
   }
-
   async setRecordingAccount(
     target: string | { scope?: string | null; account?: string | null; id?: string | null } | null | undefined,
-  ): Promise<{
-    active: string | null;
-    selected: string | null;
-    localMode: boolean;
-    accounts: UsageAccountsResult;
-  }> {
-    const raw =
-      typeof target === 'string'
-        ? target
-        : target && typeof target === 'object'
-          ? (target.scope ?? target.account ?? target.id ?? null)
-          : null;
-    const scope = raw === '' || raw === 'auto' ? null : raw;
-    if (scope !== null && !HASH_RE.test(scope)) throw new Error('Invalid account scope');
-    const saved = await this.ledger.setActiveLocalAccount(scope);
-    const storeMut = this.store as { setLocalIdentity?: (next: string | null) => boolean } | null;
-    if (saved) {
-      storeMut?.setLocalIdentity?.(saved);
-    } else if (scope === null) {
-      storeMut?.setLocalIdentity?.(null);
-    }
-    this.lastSync = 0;
-    return this.getRecordingAccountState();
+  ): Promise<RecordingAccountState> {
+    return await setRecordingAccountState(this, target);
   }
-
-  async addLocalAccount(input: { email?: string; name?: string; identifier?: string; activate?: boolean }): Promise<{
-    success: true;
-    account: { id: string; name: string; email?: string | null; primary?: boolean; active: boolean };
-    active: string | null;
-    selected: string | null;
-    accounts: UsageAccountsResult;
-  }> {
-    const created = await this.ledger.createLocalAccount(input);
-    const activate = input?.activate !== false;
-    if (activate) {
-      const storeMut = this.store as { setLocalIdentity?: (next: string | null) => boolean } | null;
-      storeMut?.setLocalIdentity?.(created.id);
-      this.lastSync = 0;
-    }
-    const state = await this.getRecordingAccountState();
-    return {
-      success: true,
-      account: created,
-      active: state.active,
-      selected: state.selected,
-      accounts: state.accounts,
-    };
+  async addLocalAccount(input: {
+    email?: string;
+    name?: string;
+    identifier?: string;
+    activate?: boolean;
+  }): Promise<AddLocalAccountResult> {
+    return await addLocalAccountState(this, input);
   }
-
   async reassignConversation(input: {
     conversationId?: string;
     conversationIds?: string[];
     targetScope: string;
-  }): Promise<{ success: true; reassigned: number; targetScope: string; conversationIds: string[] }> {
-    const ids = [
-      ...(Array.isArray(input?.conversationIds) ? input.conversationIds : []),
-      ...(typeof input?.conversationId === 'string' ? [input.conversationId] : []),
-    ];
-    const result = await this.ledger.reassignConversationOwnership(ids, input?.targetScope || '');
-    return { success: true, ...result };
+  }): Promise<ReassignConversationResult> {
+    return await reassignConversationState(this, input);
   }
-
   async switchAccount(
     target: string | { account?: string; id?: string; accountKey?: string } | null | undefined,
-  ): Promise<{ success: true; active: string; activeAccount: string }> {
-    const scope = typeof target === 'string' ? target : target?.account || target?.id || target?.accountKey;
-    if (!scope || (scope !== 'all' && !HASH_RE.test(scope))) throw new Error('Invalid account scope');
-    this.viewScope = scope;
-    return { success: true, active: scope, activeAccount: this.store?.identity || scope };
+  ): Promise<SwitchAccountResult> {
+    return switchAccountViewScope(this, target);
+  }
+
+  trimIdle(maxEntries = 256): void {
+    const capMap = <K, V>(map: Map<K, V>, limit: number): void => {
+      if (map.size <= limit) return;
+      let excess = map.size - limit;
+      for (const key of map.keys()) {
+        map.delete(key);
+        if (--excess <= 0) break;
+      }
+    };
+    capMap(this.fingerprints, maxEntries);
+    capMap(this.snapshotStates, maxEntries);
+    capMap(this.readFailures, maxEntries);
   }
 
   dispose(): void {
     this.disposed = true;
     this.forceQueued = false;
     this.totalsCache = null;
+    this.lastLocalDirStamp = null;
+    this.lastLocalResult = null;
+    this.lastLocalScanAt = 0;
+    this.fingerprints.clear();
+    this.snapshotStates.clear();
+    this.fullRemaining.clear();
+    this.passSeen.clear();
+    this.passFailures.clear();
+    this.readFailures.clear();
     if (this.continuation !== null) clearTimeout(this.continuation);
     this.continuation = null;
   }

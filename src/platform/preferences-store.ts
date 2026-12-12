@@ -2,24 +2,37 @@
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
+  CostCurrency,
   LanguageCode,
+  ModelPriceRate,
   PreferencesDiskRecord,
   PreferencesSnapshot,
   PreferencesState,
   PreferencesUpdateInput,
+  ThemeStyle,
 } from '../contracts/preferences.ts';
 import {
+  DEFAULT_COST_CURRENCY,
+  DEFAULT_COST_EXCHANGE_RATE,
+  DEFAULT_THEME_STYLE,
   FONT_SCALE_KEYS,
   INLINE_CARD_KEYS,
   PREFERENCE_KEYS,
+  resolveCostCurrency,
+  resolveCostExchangeRate,
+  resolveCustomModelPrices,
   resolveFontScale,
   resolveHeaderQuotaVisible,
   resolveInlineCardVisibility,
+  resolveThemeStyle,
+  validateCostPreferencesInput,
   validateFontScaleInput,
   validateHeaderQuotaInput,
   validateInlineCardInput,
+  validateThemeStyleInput,
 } from '../contracts/preferences.ts';
 import { atomicWriteJson, readJsonSafe } from '../shared/atomic-fs.ts';
+import { isErrnoCode } from '../shared/runtime-utils.ts';
 import { platformPaths } from './paths.ts';
 
 export interface PreferencesStoreOptions {
@@ -27,10 +40,6 @@ export interface PreferencesStoreOptions {
 }
 
 const PREFERENCE_KEY_SET = new Set<string>(PREFERENCE_KEYS);
-
-function isErrnoCode(error: unknown, code: string): boolean {
-  return (error as NodeJS.ErrnoException | null | undefined)?.code === code;
-}
 
 /**
  * Validate a UI language code against the supported locale set (`en` | `zh-CN`).
@@ -48,6 +57,24 @@ interface PreferencesCacheEntry {
   size: number;
   ino: number;
   value: PreferencesState;
+}
+
+function cloneCustomModelPrices(
+  prices: Record<string, ModelPriceRate> | undefined,
+): Record<string, ModelPriceRate> {
+  const out: Record<string, ModelPriceRate> = {};
+  if (!prices) return out;
+  for (const [key, rate] of Object.entries(prices)) {
+    out[key] = { ...rate };
+  }
+  return out;
+}
+
+function clonePreferencesState(state: PreferencesState): PreferencesState {
+  return {
+    ...state,
+    customModelPrices: cloneCustomModelPrices(state.customModelPrices),
+  };
 }
 
 /**
@@ -80,7 +107,7 @@ export class PreferencesStore {
         this.cache.size === info.size &&
         this.cache.ino === info.ino
       ) {
-        return { ...this.cache.value };
+        return clonePreferencesState(this.cache.value);
       }
       const raw = (await readFile(this.file, 'utf8')).replace(/^\uFEFF/, '');
       const value = JSON.parse(raw) as Record<string, unknown> | null;
@@ -98,6 +125,13 @@ export class PreferencesStore {
         inlineFontScale: resolveFontScale(value.inlineFontScale),
         ...resolveInlineCardVisibility(value),
         inlineShowHeaderQuota: resolveHeaderQuotaVisible(value.inlineShowHeaderQuota, true),
+        costCurrency: resolveCostCurrency(value.costCurrency, DEFAULT_COST_CURRENCY),
+        costExchangeRate: resolveCostExchangeRate(
+          value.costExchangeRate,
+          DEFAULT_COST_EXCHANGE_RATE,
+        ),
+        customModelPrices: resolveCustomModelPrices(value.customModelPrices),
+        themeStyle: resolveThemeStyle(value.themeStyle, DEFAULT_THEME_STYLE),
         revision:
           typeof value.revision === 'number' &&
           Number.isSafeInteger(value.revision) &&
@@ -112,7 +146,7 @@ export class PreferencesStore {
         ino: info.ino,
         value: parsed,
       };
-      return { ...parsed };
+      return clonePreferencesState(parsed);
     } catch (error) {
       this.cache = null;
       if (isErrnoCode(error, 'ENOENT')) {
@@ -129,6 +163,10 @@ export class PreferencesStore {
           inlineShowCache: true,
           inlineShowContext: true,
           inlineShowHeaderQuota: true,
+          costCurrency: DEFAULT_COST_CURRENCY,
+          costExchangeRate: DEFAULT_COST_EXCHANGE_RATE,
+          customModelPrices: {},
+          themeStyle: DEFAULT_THEME_STYLE,
           revision: 0,
         };
       }
@@ -172,6 +210,8 @@ export class PreferencesStore {
     validateFontScaleInput(input as Record<string, unknown>);
     validateInlineCardInput(input as Record<string, unknown>);
     validateHeaderQuotaInput(input as Record<string, unknown>);
+    validateCostPreferencesInput(input as Record<string, unknown>);
+    validateThemeStyleInput(input as Record<string, unknown>);
 
     const operation = this.queue.then(async (): Promise<PreferencesState> => {
       const existing = await readJsonSafe<Record<string, unknown>>(this.file);
@@ -198,6 +238,13 @@ export class PreferencesStore {
         inlineFontScale: resolveFontScale(validRecord?.inlineFontScale),
         ...resolveInlineCardVisibility(validRecord),
         inlineShowHeaderQuota: resolveHeaderQuotaVisible(validRecord?.inlineShowHeaderQuota, true),
+        costCurrency: resolveCostCurrency(validRecord?.costCurrency, DEFAULT_COST_CURRENCY),
+        costExchangeRate: resolveCostExchangeRate(
+          validRecord?.costExchangeRate,
+          DEFAULT_COST_EXCHANGE_RATE,
+        ),
+        customModelPrices: resolveCustomModelPrices(validRecord?.customModelPrices),
+        themeStyle: resolveThemeStyle(validRecord?.themeStyle, DEFAULT_THEME_STYLE),
       };
 
       const language: LanguageCode | null = hasLanguage
@@ -228,6 +275,18 @@ export class PreferencesStore {
       const inlineShowHeaderQuota = Object.hasOwn(input, 'inlineShowHeaderQuota')
         ? (input.inlineShowHeaderQuota as boolean)
         : previous.inlineShowHeaderQuota;
+      const costCurrency: CostCurrency = Object.hasOwn(input, 'costCurrency')
+        ? resolveCostCurrency(input.costCurrency, DEFAULT_COST_CURRENCY)
+        : previous.costCurrency;
+      const costExchangeRate = Object.hasOwn(input, 'costExchangeRate')
+        ? resolveCostExchangeRate(input.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE)
+        : previous.costExchangeRate;
+      const customModelPrices = Object.hasOwn(input, 'customModelPrices')
+        ? resolveCustomModelPrices(input.customModelPrices)
+        : previous.customModelPrices;
+      const themeStyle: ThemeStyle = Object.hasOwn(input, 'themeStyle')
+        ? resolveThemeStyle(input.themeStyle, DEFAULT_THEME_STYLE)
+        : previous.themeStyle;
       const revision = Math.max(Date.now(), prior + 1);
 
       const diskRecord: PreferencesDiskRecord = {
@@ -240,6 +299,10 @@ export class PreferencesStore {
         ...scales,
         ...inlineCards,
         inlineShowHeaderQuota,
+        costCurrency,
+        costExchangeRate,
+        customModelPrices,
+        themeStyle,
         revision,
       };
       this.cache = null;
@@ -254,6 +317,10 @@ export class PreferencesStore {
         ...scales,
         ...inlineCards,
         inlineShowHeaderQuota,
+        costCurrency,
+        costExchangeRate,
+        customModelPrices,
+        themeStyle,
         revision,
       };
       try {
@@ -268,7 +335,7 @@ export class PreferencesStore {
       } catch {
         this.cache = null;
       }
-      return { ...nextState };
+      return clonePreferencesState(nextState);
     });
 
     this.queue = operation.then(

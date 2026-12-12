@@ -1,24 +1,32 @@
-import type { PreferencesSnapshot } from '../../contracts/index.ts';
-import { resolveFontScale } from '../../contracts/preferences.ts';
+import type { PreferencesSnapshot, ThemeStyle } from '../../contracts/index.ts';
+import {
+  DEFAULT_THEME_STYLE,
+  resolveCostCurrency,
+  resolveCostExchangeRate,
+  resolveCustomModelPrices,
+  resolveFontScale,
+  resolveThemeStyle,
+} from '../../contracts/preferences.ts';
 import { createFontPopover } from '../shared/font-popover.ts';
 import type { UsageDayIndex } from './aggregator.ts';
-import { addDays, shiftMonth } from './aggregator.ts';
+import { addDays, customPricesSignature, shiftMonth } from './aggregator.ts';
 import { renderOnboardingGuide, resolveUsageBridge } from './dom-shell.ts';
 import type { HeatmapController } from './heatmap.ts';
 import { renderHourlySpline } from './hourly-spline.ts';
+import { syncChartMetricToggle, syncModelViewToggle, syncStyleSwitcher } from './localize-modal.ts';
 import type { UsagePalette } from './palette.ts';
 import { createPopoverListbox } from './picker.ts';
+import type { PricingModalController } from './pricing-modal.ts';
 import type { StackedBarController } from './stacked-bar.ts';
 import type { TooltipController } from './tooltip.ts';
 import type {
-  ModelViewMode,
   UsageDashboardOptions,
   UsageDimension,
   UsageDomContext,
   UsageHeatMode,
+  UsageMetricMode,
   UsagePeriod,
   UsageTab,
-  UsageWindow,
 } from './types.ts';
 
 export interface UsageEventsCleanup {
@@ -39,16 +47,52 @@ export function bindUsageModalEvents(
     tooltip: TooltipController;
     heatmap: HeatmapController;
     chart: StackedBarController;
+    pricingModal: PricingModalController;
     render: () => void;
   },
 ): UsageEventsCleanup {
   const { $, view, page, dialog, state, text, zh, w } = ctx;
-  const { palette, dayIndex, tooltip, heatmap, chart, render } = deps;
+  const { palette, dayIndex, tooltip, heatmap, chart, pricingModal, render } = deps;
 
   const applyUsageFontScale = (scale: unknown): void => {
     const resolved = String(resolveFontScale(scale));
     dialog.style.setProperty('--pulse-usage-font-scale', resolved);
     page.style.setProperty('--pulse-usage-font-scale', resolved);
+  };
+  const applyThemeStyle = (style: unknown): boolean => {
+    const nextStyle: ThemeStyle = resolveThemeStyle(style, DEFAULT_THEME_STYLE);
+    const changed = nextStyle !== state.themeStyle;
+    state.themeStyle = nextStyle;
+    if (dialog.dataset.pulseStyle !== nextStyle) dialog.dataset.pulseStyle = nextStyle;
+    if (page.dataset.pulseStyle !== nextStyle) page.dataset.pulseStyle = nextStyle;
+    syncStyleSwitcher(ctx);
+    return changed;
+  };
+  const applyCostPreferences = (prefs?: Partial<PreferencesSnapshot> | null): boolean => {
+    if (!prefs || 'error' in prefs) return false;
+    let changed = false;
+    if ('costCurrency' in prefs) {
+      const nextCurrency = resolveCostCurrency(prefs.costCurrency, state.costCurrency);
+      if (nextCurrency !== state.costCurrency) {
+        state.costCurrency = nextCurrency;
+        changed = true;
+      }
+    }
+    if ('costExchangeRate' in prefs) {
+      const nextRate = resolveCostExchangeRate(prefs.costExchangeRate, state.costExchangeRate);
+      if (nextRate !== state.costExchangeRate) {
+        state.costExchangeRate = nextRate;
+        changed = true;
+      }
+    }
+    if ('customModelPrices' in prefs) {
+      const nextPrices = resolveCustomModelPrices(prefs.customModelPrices);
+      if (customPricesSignature(nextPrices) !== customPricesSignature(state.customModelPrices)) {
+        state.customModelPrices = nextPrices;
+        changed = true;
+      }
+    }
+    return changed;
   };
   const initScale =
     options.initialPreferences &&
@@ -57,6 +101,16 @@ export function bindUsageModalEvents(
       ? options.initialPreferences.usageFontScale
       : undefined;
   applyUsageFontScale(initScale);
+  applyCostPreferences(options.initialPreferences ?? null);
+  if (
+    options.initialPreferences &&
+    !('error' in options.initialPreferences) &&
+    'themeStyle' in options.initialPreferences
+  ) {
+    applyThemeStyle(options.initialPreferences.themeStyle);
+  } else {
+    applyThemeStyle(state.themeStyle);
+  }
 
   const fontTrigger = $<HTMLButtonElement>('font-settings');
   const fontPopover = fontTrigger
@@ -87,6 +141,7 @@ export function bindUsageModalEvents(
   let prefsLoaded = Boolean(options.initialPreferences && !('error' in options.initialPreferences));
   const loadPreferencesIfNeeded = (): void => {
     fontPopover?.localize();
+    pricingModal.localize();
     if (prefsLoaded) return;
     prefsLoaded = true;
     const bridge = resolveUsageBridge(options);
@@ -97,7 +152,10 @@ export function bindUsageModalEvents(
         if (state.disposed || !prefs || typeof prefs !== 'object' || 'error' in prefs) return;
         fontPopover?.sync(prefs);
         applyUsageFontScale(prefs.usageFontScale);
+        const costChanged = applyCostPreferences(prefs);
+        const styleChanged = 'themeStyle' in prefs ? applyThemeStyle(prefs.themeStyle) : false;
         options.onPreferencesSaved?.(prefs);
+        if ((costChanged || styleChanged) && state.value && dialog.open) render();
       })
       .catch(() => {
         prefsLoaded = false;
@@ -125,26 +183,18 @@ export function bindUsageModalEvents(
         })
       : null;
 
-  const mvTrigger = $<HTMLButtonElement>('model-view-trigger');
-  const mvMenu = $('model-view-menu');
-  const mvLabel = $('model-view-label');
-  const modelViewPicker =
-    mvTrigger && mvMenu && mvLabel
-      ? createPopoverListbox({
-          trigger: mvTrigger,
-          menu: mvMenu,
-          labelEl: mvLabel,
-          dialog,
-          view,
-          setMarkup: options.setMarkup,
-          getSelected: () => state.modelViewMode,
-          onSelect: (val) => {
-            state.modelViewMode = (val as ModelViewMode) || 'simple';
-            state.disabledModels.clear();
-            chart.renderChart();
-          },
-        })
-      : null;
+  $('model-view-trigger')?.addEventListener('click', () => {
+    state.modelViewMode = state.modelViewMode === 'simple' ? 'detailed' : 'simple';
+    state.disabledModels.clear();
+    syncModelViewToggle(ctx);
+    chart.renderChart();
+  });
+
+  $('chart-metric-trigger')?.addEventListener('click', () => {
+    state.chartMetric = state.chartMetric === 'cost' ? 'tokens' : 'cost';
+    syncChartMetricToggle(ctx);
+    chart.renderChart();
+  });
 
   const syncPickers = (): void => {
     dimPicker?.setOptions(
@@ -155,14 +205,10 @@ export function bindUsageModalEvents(
       ],
       w('统计维度', 'Dimension'),
     );
-    modelViewPicker?.setOptions(
-      [
-        { value: 'simple', label: w('简易', 'Simple') },
-        { value: 'detailed', label: w('详细', 'Detailed') },
-      ],
-      w('视图模式', 'View mode'),
-    );
+    syncModelViewToggle(ctx);
+    syncChartMetricToggle(ctx);
     fontPopover?.localize();
+    pricingModal.localize();
   };
 
   const closeSubPopovers = (): boolean => {
@@ -171,16 +217,19 @@ export function bindUsageModalEvents(
       dimPicker.close();
       closed = true;
     }
-    if (modelViewPicker?.isOpen()) {
-      modelViewPicker.close();
-      closed = true;
-    }
     if (fontPopover?.element.matches(':popover-open')) {
       fontPopover.close();
       closed = true;
     }
     return closed;
   };
+
+  $('pricing-settings')?.addEventListener('click', () => {
+    closeSubPopovers();
+    heatmap.closeYear(false);
+    tooltip.hide();
+    pricingModal.open();
+  });
 
   const dismissGuide = (): void => {
     if (state.disposed) return;
@@ -216,6 +265,17 @@ export function bindUsageModalEvents(
   $('overview-tab')?.addEventListener('click', () => changeTab('overview'));
   $('details-tab')?.addEventListener('click', () => changeTab('details'));
 
+  for (const b of view.querySelectorAll<HTMLElement>('[data-heat-metric]')) {
+    b.addEventListener('click', () => {
+      const next: UsageMetricMode = b.dataset.heatMetric === 'cost' ? 'cost' : 'tokens';
+      if (state.heatMetric === next) return;
+      state.heatMetric = next;
+      for (const btn of view.querySelectorAll<HTMLElement>('[data-heat-metric]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.heatMetric === state.heatMetric));
+      }
+      heatmap.renderHeat();
+    });
+  }
   for (const b of view.querySelectorAll<HTMLElement>('[data-heat]')) {
     b.addEventListener('click', () => {
       state.heatMode = (b.dataset.heat as UsageHeatMode) || 'day';
@@ -278,6 +338,27 @@ export function bindUsageModalEvents(
       chart.renderChart();
     });
   }
+  for (const btn of view.querySelectorAll<HTMLButtonElement>('#style-switcher [data-theme-style]')) {
+    btn.addEventListener('click', async () => {
+      const nextStyle = resolveThemeStyle(btn.dataset.themeStyle, DEFAULT_THEME_STYLE);
+      if (nextStyle === state.themeStyle) return;
+      applyThemeStyle(nextStyle);
+      if (state.value && dialog.open) render();
+      const bridge = resolveUsageBridge(options);
+      try {
+        if (typeof bridge?.setPreferences === 'function') {
+          const saved = await bridge.setPreferences({ themeStyle: nextStyle });
+          if (saved && typeof saved === 'object' && !('error' in saved)) {
+            if ('themeStyle' in saved) applyThemeStyle(saved.themeStyle);
+            options.onPreferencesSaved?.(saved);
+          }
+        }
+      } catch {
+        // Keep optimistic style preview if persistence fails transiently.
+      }
+    });
+  }
+
   $('locale')?.addEventListener('click', () => void options.onLanguage(zh() ? 'en' : 'zh-CN'));
 
   let refreshMotion: Animation | null = null;
@@ -302,7 +383,7 @@ export function bindUsageModalEvents(
       await options.onRefresh();
     } catch {
       if (!state.disposed) {
-        text('alert', w('暂时无法刷新，请稍后重试', 'Refresh unavailable. Try again shortly.'));
+        text('alert-text', w('暂时无法刷新，请稍后重试', 'Refresh unavailable. Try again shortly.'));
         const alertEl = $('alert');
         if (alertEl) alertEl.hidden = false;
       }
@@ -336,6 +417,9 @@ export function bindUsageModalEvents(
       prefsLoaded = true;
       fontPopover?.sync(prefs);
       if ('usageFontScale' in prefs) applyUsageFontScale(prefs.usageFontScale);
+      const costChanged = applyCostPreferences(prefs);
+      const styleChanged = 'themeStyle' in prefs ? applyThemeStyle(prefs.themeStyle) : false;
+      if ((costChanged || styleChanged) && state.value && dialog.open) render();
     },
     closeSubPopovers,
     loadPreferencesIfNeeded,
@@ -344,7 +428,6 @@ export function bindUsageModalEvents(
       finishRefresh?.();
       refreshMotion?.cancel();
       dimPicker?.dispose();
-      modelViewPicker?.dispose();
       fontPopover?.dispose();
     },
   };

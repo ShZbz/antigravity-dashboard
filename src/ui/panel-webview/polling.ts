@@ -1,8 +1,38 @@
-import type { PreferencesSnapshot, PreferencesUpdateInput } from '../../contracts/index.ts';
-import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
+import type { InlineCardVisibility, PreferencesSnapshot, PreferencesUpdateInput, ThemeStyle } from '../../contracts/index.ts';
+import {
+  DEFAULT_THEME_STYLE,
+  resolveFontScale,
+  resolveHeaderQuotaVisible,
+  resolveInlineCardVisibility,
+  resolveThemeStyle,
+} from '../../contracts/preferences.ts';
 import { setAttr, setText } from '../../shared/dom.ts';
 import { renderTimeline, renderTimelineStatus } from './swimlane-timeline.ts';
 import type { PanelDomContext, PanelMetricsSnapshot, PanelWindow } from './types.ts';
+
+function themeConfigSignature(theme: PanelMetricsSnapshot['theme']): string {
+  if (!theme) return 'null';
+  const d = theme.dark;
+  const l = theme.light;
+  return `${theme.mode ?? ''}|${d?.primary ?? ''},${d?.background ?? ''},${d?.foregroundOverride ?? ''}|${l?.primary ?? ''},${l?.background ?? ''},${l?.foregroundOverride ?? ''}`;
+}
+
+function inlineCardsSignature(vis: InlineCardVisibility): string {
+  return `${vis.inlineShowSpeed ? '1' : '0'}${vis.inlineShowCache ? '1' : '0'}${vis.inlineShowContext ? '1' : '0'}`;
+}
+
+function parseInitialInlineCardsSig(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<InlineCardVisibility> | null;
+    if (parsed && typeof parsed === 'object') {
+      return inlineCardsSignature(resolveInlineCardVisibility(parsed));
+    }
+  } catch {
+    // Ignore malformed legacy storage values.
+  }
+  return null;
+}
 
 export function createPanelController(
   ctx: PanelDomContext,
@@ -11,6 +41,7 @@ export function createPanelController(
     updateCountdowns: () => void;
     isUsageOpen?: () => boolean;
     onTheme?: (theme: PanelMetricsSnapshot['theme']) => void;
+    onThemeStyle?: (style: ThemeStyle) => void;
     onUsage?: (usage: PanelMetricsSnapshot['usage']) => void;
   },
 ) {
@@ -27,7 +58,8 @@ export function createPanelController(
   let queuedForceIncludesUsage = false;
   let refreshSeq = 0;
   let lastAppliedFontScale: number | null = resolveFontScale(ctx.localGet('ag-pulse-sidebar-font-scale'));
-  let lastCachedInlineCards: string | null = ctx.localGet('ag-pulse-inline-cards');
+  let lastAppliedThemeStyle: ThemeStyle = resolveThemeStyle(ctx.localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  let lastCachedInlineCardsSig: string | null = parseInitialInlineCardsSig(ctx.localGet('ag-pulse-inline-cards'));
   let lastCachedHeaderQuota: string | null = ctx.localGet('ag-pulse-header-quota');
   let hasConnectedPrefsOnce = false;
   let resolveInitialPrefs: ((prefs: PreferencesSnapshot) => void) | null = null;
@@ -251,7 +283,7 @@ export function createPanelController(
 
         state.snapshot = value;
         if (Object.hasOwn(value, 'theme')) {
-          const themeKey = JSON.stringify(value.theme ?? null);
+          const themeKey = themeConfigSignature(value.theme);
           if (themeKey !== state.lastThemeKey) {
             state.lastThemeKey = themeKey;
             ctx.themeController.setHostTheme(value.theme ?? undefined);
@@ -278,10 +310,11 @@ export function createPanelController(
                 'inlineShowCache' in value.preferences ||
                 'inlineShowContext' in value.preferences)
             ) {
-              const nextCardsJson = JSON.stringify(resolveInlineCardVisibility(value.preferences));
-              if (nextCardsJson !== lastCachedInlineCards) {
-                lastCachedInlineCards = nextCardsJson;
-                ctx.localSet('ag-pulse-inline-cards', nextCardsJson);
+              const nextVis = resolveInlineCardVisibility(value.preferences);
+              const nextCardsSig = inlineCardsSignature(nextVis);
+              if (nextCardsSig !== lastCachedInlineCardsSig) {
+                lastCachedInlineCardsSig = nextCardsSig;
+                ctx.localSet('ag-pulse-inline-cards', JSON.stringify(nextVis));
               }
             }
             if (!('error' in value.preferences) && 'inlineShowHeaderQuota' in value.preferences) {
@@ -289,6 +322,14 @@ export function createPanelController(
               if (nextHeaderStr !== lastCachedHeaderQuota) {
                 lastCachedHeaderQuota = nextHeaderStr;
                 ctx.localSet('ag-pulse-header-quota', nextHeaderStr);
+              }
+            }
+            if (!('error' in value.preferences) && 'themeStyle' in value.preferences) {
+              const nextStyle = resolveThemeStyle(value.preferences.themeStyle, DEFAULT_THEME_STYLE);
+              if (nextStyle !== lastAppliedThemeStyle) {
+                lastAppliedThemeStyle = nextStyle;
+                ctx.localSet('ag-pulse-theme-style', nextStyle);
+                handlers.onThemeStyle?.(nextStyle);
               }
             }
             ctx.settingsPopover?.syncPreferences(value.preferences);
@@ -491,6 +532,9 @@ export function createPanelController(
     resumeTimers,
     syncFontScaleCache: (scale: number) => {
       lastAppliedFontScale = resolveFontScale(scale);
+    },
+    syncThemeStyleCache: (style: ThemeStyle) => {
+      lastAppliedThemeStyle = resolveThemeStyle(style, DEFAULT_THEME_STYLE);
     },
   };
 }

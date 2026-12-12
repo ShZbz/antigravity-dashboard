@@ -22,14 +22,17 @@ export interface MutableTokens {
 }
 
 export interface CacheAccumulator {
-  inputTokens: number;
-  cachedTokens: number;
-  cacheWriteTokens: number;
-  uncachedTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  cachedTokens: number | null;
+  cacheWriteTokens: number | null;
+  uncachedTokens: number | null;
+  outputTokens: number | null;
   measuredRequests: number;
   missingRequests: number;
 }
+
+const addTokenCount = (current: number | null, value: number): number | null =>
+  current === null ? null : tokenCount(current + value);
 
 export interface TrajectoryAccumulator {
   counts: TokenCounts;
@@ -97,11 +100,11 @@ export function accumulateGeneratorUsage(
   const { counts, cache, tokens, modelBuckets } = acc;
   const cached = requestCacheMetrics(usage);
   if (cached) {
-    cache.inputTokens += cached.inputTokens;
-    cache.cachedTokens += cached.cachedTokens;
-    cache.cacheWriteTokens += cached.cacheWriteTokens;
-    cache.uncachedTokens += cached.uncachedTokens;
-    cache.outputTokens += tokenCount(usage.outputTokens) ?? 0;
+    cache.inputTokens = addTokenCount(cache.inputTokens, cached.inputTokens);
+    cache.cachedTokens = addTokenCount(cache.cachedTokens, cached.cachedTokens);
+    cache.cacheWriteTokens = addTokenCount(cache.cacheWriteTokens, cached.cacheWriteTokens);
+    cache.uncachedTokens = addTokenCount(cache.uncachedTokens, cached.uncachedTokens);
+    cache.outputTokens = addTokenCount(cache.outputTokens, tokenCount(usage.outputTokens) ?? 0);
     cache.measuredRequests++;
   } else {
     cache.missingRequests++;

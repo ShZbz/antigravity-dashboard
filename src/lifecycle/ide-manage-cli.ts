@@ -1,14 +1,7 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { takeFlagValue } from './cli-args.ts';
 import { manageIde } from './installer.ts';
-
-function takeFlagValue(argv: string[], index: number, flag: string): string {
-  const next = argv[index + 1];
-  if (!next || next.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return next;
-}
 
 export function runIdeManageCli(argv = process.argv.slice(2)): number {
   let action: 'install' | 'launch' | 'uninstall' | undefined;

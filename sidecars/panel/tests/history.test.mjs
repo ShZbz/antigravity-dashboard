@@ -107,7 +107,7 @@ test('legacy rates are masked offline, then fully recalculated without dropping 
   const fixed=await new MetricsStore(client(async()=>good),{history}).snapshot({conversationId:id});
   assert.equal(fixed.speed.tps,50);assert.equal(fixed.speed.excludedTiming,1);assert.equal(fixed.speed.measuredRequests,1);
   assert.equal(fixed.speed.cache.outputTokens,17876);assert.equal(fixed.speed.restoredFromHistory,false);
-  const saved=await history.load(a,id);assert.equal(saved.metrics.rateVersion,3);assert.equal(saved.metrics.tps,50);
+  const saved=await history.load(a,id);assert.equal(saved.metrics.rateVersion,4);assert.equal(saved.metrics.tps,50);
 });
 
 test('same coverage quality correction with fewer eligible samples replaces saved rates',async t=>{
@@ -116,4 +116,18 @@ test('same coverage quality correction with fewer eligible samples replaces save
   assert.equal((await history.load(a,id)).metrics.tps,40);
   const incomplete={...fresh,complete:false,tps:1};await history.save(a,id,incomplete);
   assert.equal((await history.load(a,id)).metrics.tps,40);
+});
+
+test('cache accumulator avoids unsafe integer overflow in trajectoryMetrics',()=>{
+  const overflow=trajectoryMetrics({trajectory:{cascadeId:id,steps:[],generatorMetadata:[
+    {chatModel:{usage:{messageId:'a',apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:String(Number.MAX_SAFE_INTEGER),outputTokens:'10'},streamingDuration:'2s'}},
+    {chatModel:{usage:{messageId:'b',apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'1',outputTokens:'20'},streamingDuration:'2s'}},
+  ]}});
+  assert.equal(overflow.cache.inputTokens,null);
+  assert.equal(overflow.cache.uncachedTokens,null);
+  assert.equal(overflow.cache.cachedTokens,0);
+  assert.equal(overflow.cache.outputTokens,30);
+  assert.equal(overflow.cache.totalTokens,null);
+  assert.equal(overflow.cache.hitRate,null);
+  assert.equal(overflow.cache.complete,false);
 });

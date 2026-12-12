@@ -36,13 +36,18 @@ const aliases = new Map<string, string>([
   ['model_placeholder_m417', 'Gemini 4 Argon (High)'],
   ['model_placeholder_m418', 'Gemini 4 Argon (Medium)'],
   ['model_placeholder_m419', 'Gemini 4 Argon (Low)'],
+  ['model_placeholder_m461', 'Gemini 4 Hydrogen (High)'],
+  ['model_placeholder_m463', 'Gemini 4 Hydrogen (Low)'],
   ['model_placeholder_m525', 'Gemini 4 Hydrogen (High)'],
   ['model_placeholder_m526', 'Gemini 4 Hydrogen (Medium)'],
   ['model_placeholder_m527', 'Gemini 4 Hydrogen (Low)'],
   ['model_placeholder_m528', 'Gemini 4 Hydrogen (XHigh)'],
   ['model_placeholder_m530', 'Gemini 4 Hydrogen (High)'],
   ['model_placeholder_m532', 'Gemini 4 Neon (High)'],
+  ['model_placeholder_m533', 'Gemini 4 Neon (Medium)'],
   ['model_placeholder_m535', 'Gemini 4 Neon (XHigh)'],
+  ['model_placeholder_m537', 'Orchestrator (Neon)'],
+  ['model_placeholder_m427', 'Gemini 4 Carbon (High)'],
   ['model_placeholder_m437', 'Gemini 4 Carbon (Medium)'],
   ['model_placeholder_m400', 'Claude Opus 5.5 (Low)'],
   ['model_placeholder_m401', 'Claude Opus 5.5 (Medium)'],
@@ -50,9 +55,12 @@ const aliases = new Map<string, string>([
   ['model_placeholder_m403', 'Claude Sonnet 5.5 (Low)'],
   ['model_placeholder_m404', 'Claude Sonnet 5.5 (Medium)'],
   ['model_placeholder_m405', 'Claude Sonnet 5.5 (High)'],
+  ['model_placeholder_m198', 'Gemini 3.5 Flash Lite'],
+  ['model_placeholder_m299', 'Gemini 3.7 Flash (Medium)'],
   ['model_placeholder_m318', 'Gemini 3.8 Flash (High)'],
   ['model_placeholder_m319', 'Gemini 3.8 Flash (Medium)'],
   ['model_placeholder_m320', 'Gemini 3.8 Flash (Low)'],
+  ['model_placeholder_m322', 'Gemini 3.8 Flash'],
   ['model_placeholder_m35', 'Claude Sonnet 4.6 (Thinking)'],
   ['model_placeholder_m26', 'Claude Opus 4.6 (Thinking)'],
   ['model_openai_gpt_oss_120b_medium', 'GPT-OSS 120B (Medium)'],
@@ -73,7 +81,9 @@ const titleCase = (word: string): string =>
   tierLabels[word] || (word ? word[0].toUpperCase() + word.slice(1) : '');
 
 // Placeholder aliases above were checked against the installed host's model
-// catalog on 2026-11-14. Unknown placeholders stay unknown, not a family guess.
+// catalog on 2026-11-14 (m198, m299, m322, m427, m461, m463, m533, m537
+// verified against local Pro/Vertex/CLI host DBs on 2026-12-07). Unknown
+// placeholders stay unknown, not a family guess.
 function identify(model: unknown): { key: string | null; display: string } | null {
   if (typeof model !== 'string') return null;
   let name = model.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 256);
@@ -87,21 +97,33 @@ function identify(model: unknown): { key: string | null; display: string } | nul
   if (normalized === 'orchestrator-argon') {
     return { key: 'orchestrator-argon', display: 'Orchestrator (Argon)' };
   }
+  if (normalized === 'orchestrator-neon') {
+    return { key: 'orchestrator-neon', display: 'Orchestrator (Neon)' };
+  }
   if (normalized === 'gemini-flash') {
     return { key: 'gemini-flash', display: 'Gemini Flash' };
   }
-  let match = normalized.match(/^gemini-4-(argon|hydrogen|carbon|neon)(?:-(xhigh|high|medium|low))?$/);
+  let match = normalized.match(
+    /^gemini-4-(argon|hydrogen|carbon|neon)(?:-(?:s|c|trial|tiered))?(?:-(xhigh|high|medium|low))?$/,
+  );
   if (match) {
     return {
       key: `gemini-4-${match[1]}`,
       display: `Gemini 4 ${titleCase(match[1])}` + (match[2] ? ` (${titleCase(match[2])})` : ''),
     };
   }
-  match = normalized.match(/^gemini-3\.8-flash(?:-(n|high|medium|low))?$/);
+  match = normalized.match(/^gemini-(3\.7|3\.8)-flash(?:-(?:n|tiered))?(?:-(high|medium|low))?$/);
   if (match) {
     return {
-      key: 'gemini-3.8-flash',
-      display: 'Gemini 3.8 Flash' + (match[1] && match[1] !== 'n' ? ` (${titleCase(match[1])})` : ''),
+      key: `gemini-${match[1]}-flash`,
+      display: `Gemini ${match[1]} Flash` + (match[2] ? ` (${titleCase(match[2])})` : ''),
+    };
+  }
+  match = normalized.match(/^gemini-3\.5-flash-lite(?:-(high|medium|low))?$/);
+  if (match) {
+    return {
+      key: 'gemini-3.5-flash-lite',
+      display: 'Gemini 3.5 Flash Lite' + (match[1] ? ` (${titleCase(match[1])})` : ''),
     };
   }
   match = normalized.match(/^claude-(sonnet|opus)-(4\.6|5\.5)(?:-(thinking|high|medium|low))?(?:-\d{8})?$/);
@@ -138,7 +160,11 @@ export function normalizeModelId(model: unknown): string | null {
 
 export function isOrchestratorModel(model: unknown): boolean {
   const info = identify(model);
-  return info?.key === 'orchestrator-argon' || /\borchestrator\b/i.test(info?.display || '');
+  return (
+    info?.key === 'orchestrator-argon' ||
+    info?.key === 'orchestrator-neon' ||
+    /\borchestrator\b/i.test(info?.display || '')
+  );
 }
 
 export function modelContextReference(model: unknown): ModelContextReference | null {

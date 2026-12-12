@@ -3,6 +3,8 @@ import type { UsageDomContext } from './types.ts';
 export interface FocusTrapHandlers {
   onCloseYear: (restore?: boolean) => void;
   onIsYearOpen: () => boolean;
+  onIsPricingOpen?: () => boolean;
+  onClosePricingModal?: (restore?: boolean) => void;
   onCloseSubPopovers?: () => boolean;
   onCloseManualModal: (restore?: boolean) => void;
 }
@@ -31,7 +33,11 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
     if (state.disposed || !dialog.open) return;
     if (event.key === 'Escape') {
       const manualModal = $('manual-modal');
-      if (manualModal && !manualModal.hidden) {
+      if (handlers.onIsPricingOpen?.()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handlers.onClosePricingModal?.(true);
+      } else if (manualModal && !manualModal.hidden) {
         event.preventDefault();
         event.stopImmediatePropagation();
         handlers.onCloseManualModal();
@@ -49,7 +55,7 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
       }
       return;
     }
-    if (isFullpage || event.key !== 'Tab') return;
+    if (isFullpage || event.key !== 'Tab' || handlers.onIsPricingOpen?.()) return;
     if (handlers.onIsYearOpen()) handlers.onCloseYear(false);
     const controls = [...view.querySelectorAll<HTMLElement>('button,input,select,a[href],[tabindex]')].filter(
       (n) => n.tabIndex >= 0 && !(n as HTMLButtonElement).disabled && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden',
@@ -133,6 +139,7 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
   };
 
   const close = (): void => {
+    handlers.onClosePricingModal?.(false);
     handlers.onCloseYear(false);
     handlers.onCloseSubPopovers?.();
     const tip = $('tip');

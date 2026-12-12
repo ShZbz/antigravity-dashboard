@@ -4,51 +4,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { PreferencesStore } from '../../../compat/preferences.mjs';
+import * as debugLaunch from '../../../src/lifecycle/debug-launch.ts';
+import * as installer from '../../../src/lifecycle/installer.ts';
+import * as paths from '../../../src/platform/paths.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-let esbuildPromise;
-async function loadEsbuild() {
-  if (!esbuildPromise) {
-    esbuildPromise = import('esbuild').catch(() => null);
-  }
-  return esbuildPromise;
-}
-
-async function loadLifecycleModules(t) {
-  const esbuild = await loadEsbuild();
-  if (!esbuild) {
-    t.skip('esbuild is absent in zero-dependency release environment');
-    return null;
-  }
-  const outDir = mkdtempSync(join(tmpdir(), 'pulse-debug-launch-mod-'));
-  t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  await esbuild.build({
-    entryPoints: {
-      'debug-launch': join(ROOT, 'src/lifecycle/debug-launch.ts'),
-      installer: join(ROOT, 'src/lifecycle/installer.ts'),
-      paths: join(ROOT, 'src/platform/paths.ts'),
-    },
-    outdir: outDir,
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node20',
-    outExtension: { '.js': '.mjs' },
-  });
-  const debugLaunch = await import(pathToFileURL(join(outDir, 'debug-launch.mjs')).href);
-  const installer = await import(pathToFileURL(join(outDir, 'installer.mjs')).href);
-  const paths = await import(pathToFileURL(join(outDir, 'paths.mjs')).href);
-  return { debugLaunch, installer, paths };
-}
-
-test('argument tokenization, appending, and stripping preserve user args', async (t) => {
-  const mods = await loadLifecycleModules(t);
-  if (!mods) return;
-  const { debugLaunch } = mods;
-  const { tokenizeArgs, hasDebugFlags, appendDebugFlags, stripDebugFlags, DEBUG_PORT_FLAG, DEBUG_ADDR_FLAG } = debugLaunch;
+test('argument tokenization, appending, and stripping preserve user args', () => {
+  const { tokenizeArgs, hasDebugFlags, appendDebugFlags, stripDebugFlags, DEBUG_PORT_FLAG, DEBUG_ADDR_FLAG } =
+    debugLaunch;
 
   assert.deepEqual(tokenizeArgs('--user-data-dir="C:\\My Folder\\data" --enable-features=Foo'), [
     '--user-data-dir="C:\\My Folder\\data"',
@@ -72,10 +38,7 @@ test('argument tokenization, appending, and stripping preserve user args', async
   assert.equal(hasDebugFlags(stripped.next), false);
 });
 
-test('Windows shortcut injection patches matching .lnk targets and reverts cleanly on disable', async (t) => {
-  const mods = await loadLifecycleModules(t);
-  if (!mods) return;
-  const { debugLaunch } = mods;
+test('Windows shortcut injection patches matching .lnk targets and reverts cleanly on disable', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pulse-win-lnk-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const appData = join(home, 'AppData', 'Roaming');
@@ -92,8 +55,8 @@ test('Windows shortcut injection patches matching .lnk targets and reverts clean
 
   const store = new Map([[shortcutPath, { path: shortcutPath, targetPath: exe, arguments: '--custom-flag' }]]);
   const windowsDriver = {
-    readShortcuts(paths) {
-      return paths.map((p) => store.get(p) || { path: p, targetPath: '', arguments: '' });
+    readShortcuts(pathsList) {
+      return pathsList.map((p) => store.get(p) || { path: p, targetPath: '', arguments: '' });
     },
     writeShortcuts(updates) {
       for (const u of updates) {
@@ -123,10 +86,7 @@ test('Windows shortcut injection patches matching .lnk targets and reverts clean
   assert.equal(store.get(shortcutPath).arguments, '--custom-flag');
 });
 
-test('Windows creates fallback shortcut when none exist and removes it when disabled', async (t) => {
-  const mods = await loadLifecycleModules(t);
-  if (!mods) return;
-  const { debugLaunch } = mods;
+test('Windows creates fallback shortcut when none exist and removes it when disabled', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pulse-win-fallback-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const appData = join(home, 'AppData', 'Roaming');
@@ -141,8 +101,8 @@ test('Windows creates fallback shortcut when none exist and removes it when disa
 
   const store = new Map();
   const windowsDriver = {
-    readShortcuts(paths) {
-      return paths.map((p) => store.get(p) || { path: p, targetPath: '', arguments: '' });
+    readShortcuts(pathsList) {
+      return pathsList.map((p) => store.get(p) || { path: p, targetPath: '', arguments: '' });
     },
     writeShortcuts(updates) {
       for (const u of updates) {
@@ -162,11 +122,7 @@ test('Windows creates fallback shortcut when none exist and removes it when disa
   assert.equal(existsSync(onRes.createdTargets[0]), false);
 });
 
-test('Linux .desktop override backs up existing entry and restores cleanly; macOS creates/removes .command script', async (t) => {
-  const mods = await loadLifecycleModules(t);
-  if (!mods) return;
-  const { debugLaunch } = mods;
-
+test('Linux .desktop override backs up existing entry and restores cleanly; macOS creates/removes .command script', (t) => {
   // Linux test
   const linuxHome = mkdtempSync(join(tmpdir(), 'pulse-linux-dl-'));
   t.after(() => rmSync(linuxHome, { recursive: true, force: true }));
@@ -190,7 +146,12 @@ test('Linux .desktop override backs up existing entry and restores cleanly; macO
   const fakeAsar = join(fakeApp, 'Contents', 'Resources', 'app.asar');
   mkdirSync(dirname(fakeAsar), { recursive: true });
   writeFileSync(fakeAsar, '');
-  const macOn = debugLaunch.applyDebugLaunch(true, { platform: 'darwin', home: macHome, env: { HOME: macHome }, appPath: fakeAsar });
+  const macOn = debugLaunch.applyDebugLaunch(true, {
+    platform: 'darwin',
+    home: macHome,
+    env: { HOME: macHome },
+    appPath: fakeAsar,
+  });
   assert.equal(macOn.configured, true);
   assert.equal(existsSync(macOn.launcherPath), true);
   const cmdBody = readFileSync(macOn.launcherPath, 'utf8');
@@ -201,9 +162,6 @@ test('Linux .desktop override backs up existing entry and restores cleanly; macO
 });
 
 test('installDesktop leaves debug launch OFF by default and preferences/installer preserve opt-in and cleanup', async (t) => {
-  const mods = await loadLifecycleModules(t);
-  if (!mods) return;
-  const { installer, paths } = mods;
   const home = mkdtempSync(join(tmpdir(), 'pulse-install-dl-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const appAsar = join(home, 'fake-app', 'resources', 'app.asar');

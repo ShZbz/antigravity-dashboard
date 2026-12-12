@@ -1,5 +1,6 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { takeFlagValue } from './cli-args.ts';
 import {
   auditPrivacy,
   buildForbiddenPatterns,
@@ -9,14 +10,6 @@ import {
 } from './sanitizer.ts';
 
 export { auditPrivacy, buildForbiddenPatterns, collectSanitizedFiles, exportOpenSource, loadLocalExportConfig };
-
-function takeFlagValue(argv: string[], index: number, flag: string): string {
-  const next = argv[index + 1];
-  if (!next || next.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return next;
-}
 
 export function runExportOpenSourceCli(argv = process.argv.slice(2)): number {
   let destDir: string | undefined;

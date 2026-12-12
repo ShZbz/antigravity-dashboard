@@ -1,4 +1,11 @@
-import { addDays, startOfWeek, type AggregationQuery, type UsageDayIndex } from './aggregator.ts';
+import {
+  addDays,
+  modelCostInBucket,
+  modelsMapCostInBucket,
+  startOfWeek,
+  type AggregationQuery,
+  type UsageDayIndex,
+} from './aggregator.ts';
 import { renderChartSummaryAndTable } from './breakdown-table.ts';
 import { createDomNode } from './dom-shell.ts';
 import { renderHourlySpline } from './hourly-spline.ts';
@@ -9,6 +16,7 @@ import type { UsageDomContext, UsageTotalsResult } from './types.ts';
 export interface StackedBarController {
   renderChart(): void;
   updateDrilldownView(): void;
+  dispose(): void;
 }
 
 export interface StackedBarHandlers {
@@ -27,13 +35,18 @@ export function createStackedBarController(
   getQuery: () => AggregationQuery,
   handlers: StackedBarHandlers = {},
 ): StackedBarController {
-  const { $, view, state, root, text, w, compactNum } = ctx;
+  const { $, view, state, root, text, w, full, compactNum } = ctx;
 
   const chartSummary = createDomNode('div', 'chart-summary');
   const resetDrilldown = createDomNode('button', 'reset-drilldown', w('显示全部时段', 'Show all'));
   resetDrilldown.id = 'reset-drilldown';
   resetDrilldown.hidden = true;
   $('detail-summary-row')?.append(chartSummary, resetDrilldown);
+
+  let renderedBuckets: UsageTotalsResult[] = [];
+  let otherModelsCount = 0;
+  let hoveredLegendBtn: HTMLButtonElement | null = null;
+  let hoveredBarBtn: HTMLButtonElement | null = null;
 
   const updateDrilldownView = (): void => {
     for (const col of $('plot')?.querySelectorAll<HTMLElement>('.bar-column') || []) {
@@ -57,7 +70,7 @@ export function createStackedBarController(
 
   const renderChart = (): void => {
     if (!state.value || !state.anchor) return;
-    palette.sync(state.value, state.modelViewMode, root.host);
+    palette.sync(state.value, state.modelViewMode, root.host, state.themeStyle);
     tooltip.hide();
 
     if (state.period === 'custom') {
@@ -83,7 +96,7 @@ export function createStackedBarController(
     const wrapEl = view.querySelector<HTMLElement>('.chart-wrap');
     if (buckets.length > 31) {
       if (plotEl) plotEl.style.minWidth = `${buckets.length * 24}px`;
-      if (chartEl) chartEl.style.minWidth = `${buckets.length * 24 + 60}px`;
+      if (chartEl) chartEl.style.minWidth = `${buckets.length * 24 + 66}px`;
       if (wrapEl) wrapEl.style.scrollBehavior = 'smooth';
     } else {
       if (plotEl) plotEl.style.minWidth = '';
@@ -156,6 +169,8 @@ export function createStackedBarController(
         ? []
         : [...new Set([...(state.value.models || []).map((m) => effectiveModelKey(m, state.modelViewMode)), ...Object.keys(allRangeTotals.models)])];
 
+    otherModelsCount = 0;
+    hoveredLegendBtn = null;
     if (state.dimension === 'project') {
       const projList = (state.projectOverview?.projects || []).filter(
         (p) => (allRangeTotals.projects?.[p.projectKey]?.total ?? 0) > 0 || p.total > 0,
@@ -166,16 +181,8 @@ export function createStackedBarController(
         dot.style.setProperty('--model-color', palette.projectColor(p.projectKey));
         button.append(dot, document.createTextNode(p.name));
         button.type = 'button';
+        button.dataset.legendKey = p.projectKey;
         button.setAttribute('aria-pressed', String(!state.disabledProjects.has(p.projectKey)));
-        button.addEventListener('click', () => {
-          if (state.disabledProjects.has(p.projectKey)) state.disabledProjects.delete(p.projectKey);
-          else state.disabledProjects.add(p.projectKey);
-          renderChart();
-        });
-        button.addEventListener('pointerenter', () =>
-          tooltip.highlightItem(state.disabledProjects.has(p.projectKey) ? null : p.projectKey),
-        );
-        button.addEventListener('pointerleave', () => tooltip.highlightItem(null));
         legendFrag.append(button);
       }
     } else if (state.dimension === 'user') {
@@ -187,34 +194,23 @@ export function createStackedBarController(
         if (u === 'legacy') dot.classList.add('legacy');
         button.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
         button.type = 'button';
+        button.dataset.legendKey = u;
         button.setAttribute('aria-pressed', String(!state.disabledUsers.has(u)));
-        button.addEventListener('click', () => {
-          if (state.disabledUsers.has(u)) state.disabledUsers.delete(u);
-          else state.disabledUsers.add(u);
-          renderChart();
-        });
-        button.addEventListener('pointerenter', () => tooltip.highlightItem(state.disabledUsers.has(u) ? null : u));
-        button.addEventListener('pointerleave', () => tooltip.highlightItem(null));
         legendFrag.append(button);
       }
     } else {
       const activeModelSet = new Set(Object.keys(allRangeTotals.models).filter((m) => allRangeTotals.models[m].total > 0));
       const inRangeModels = modelKeys.filter((m) => activeModelSet.has(m));
       const otherModels = modelKeys.filter((m) => !activeModelSet.has(m));
+      otherModelsCount = otherModels.length;
       const makeModelBtn = (model: string): HTMLButtonElement => {
         const button = createDomNode('button');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.modelColor(model, state.modelViewMode));
         button.append(dot, document.createTextNode(modelLabel(model, state.modelViewMode)));
         button.type = 'button';
+        button.dataset.legendKey = model;
         button.setAttribute('aria-pressed', String(!state.disabledModels.has(model)));
-        button.addEventListener('click', () => {
-          if (state.disabledModels.has(model)) state.disabledModels.delete(model);
-          else state.disabledModels.add(model);
-          renderChart();
-        });
-        button.addEventListener('pointerenter', () => tooltip.highlightItem(state.disabledModels.has(model) ? null : model));
-        button.addEventListener('pointerleave', () => tooltip.highlightItem(null));
         return button;
       };
       for (const model of inRangeModels) legendFrag.append(makeModelBtn(model));
@@ -222,34 +218,79 @@ export function createStackedBarController(
         const toggleBtn = createDomNode('button', 'toggle-all-models');
         toggleBtn.id = 'toggle-all-models';
         toggleBtn.type = 'button';
-        const updateToggleLabel = (btn: HTMLButtonElement) => {
-          btn.textContent = state.showAllModels
-            ? w('收起历史模型 ▲', 'Collapse historical models ▲')
-            : w(`更多历史模型 (${otherModels.length}) ▼`, `More historical models (${otherModels.length}) ▼`);
-          btn.setAttribute('aria-expanded', String(state.showAllModels));
-        };
-        updateToggleLabel(toggleBtn);
+        toggleBtn.textContent = state.showAllModels
+          ? w('收起历史模型 ▲', 'Collapse historical models ▲')
+          : w(`更多历史模型 (${otherModels.length}) ▼`, `More historical models (${otherModels.length}) ▼`);
+        toggleBtn.setAttribute('aria-expanded', String(state.showAllModels));
         const otherContainer = createDomNode('div', 'other-models');
         otherContainer.hidden = !state.showAllModels;
-        toggleBtn.addEventListener('click', () => {
-          state.showAllModels = !state.showAllModels;
-          updateToggleLabel(toggleBtn);
-          otherContainer.hidden = !state.showAllModels;
-        });
         for (const model of otherModels) otherContainer.append(makeModelBtn(model));
         legendFrag.append(toggleBtn, otherContainer);
       }
     }
     $('legend')?.replaceChildren(legendFrag);
 
-    const max = Math.max(1, ...buckets.map((b) => b.total));
-    const mag = 10 ** Math.floor(Math.log10(max));
-    const ceiling = max > 1 ? Math.ceil(max / mag) * mag : 1;
+    const isCostMode = state.chartMetric === 'cost';
+    const useVariants = state.modelViewMode === 'simple';
+    const bucketItemCosts: Array<Map<string, number>> = [];
+    const bucketCosts = isCostMode
+      ? buckets.map((bucket) => {
+          const itemMap = new Map<string, number>();
+          bucketItemCosts.push(itemMap);
+          let sum = 0;
+          if (state.dimension === 'project') {
+            for (const pKey of Object.keys(bucket.projects || {})) {
+              if (!state.disabledProjects.has(pKey)) {
+                const c = modelsMapCostInBucket(bucket.projectModels?.[pKey], 0, state.customModelPrices).costUsd;
+                itemMap.set(pKey, c);
+                sum += c;
+              }
+            }
+          } else if (state.dimension === 'user') {
+            for (const u of Object.keys(bucket.users || {})) {
+              if (!state.disabledUsers.has(u)) {
+                const c = modelsMapCostInBucket(bucket.userModels?.[u], 0, state.customModelPrices).costUsd;
+                itemMap.set(u, c);
+                sum += c;
+              }
+            }
+          } else {
+            for (const model of Object.keys(bucket.models)) {
+              if (!state.disabledModels.has(model)) {
+                const c = modelCostInBucket(bucket, model, state.customModelPrices, useVariants).costUsd;
+                itemMap.set(model, c);
+                sum += c;
+              }
+            }
+          }
+          return sum;
+        })
+      : [];
+
+    let ceiling: number;
+    if (isCostMode) {
+      const rawMax = Math.max(0, ...bucketCosts);
+      if (rawMax <= 0) {
+        ceiling = 1;
+      } else {
+        const mag = 10 ** Math.floor(Math.log10(rawMax));
+        const norm = rawMax / mag;
+        const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+        ceiling = step * mag;
+      }
+    } else {
+      const max = Math.max(1, ...buckets.map((b) => b.total));
+      const mag = 10 ** Math.floor(Math.log10(max));
+      ceiling = max > 1 ? Math.ceil(max / mag) * mag : 1;
+    }
+
     const axisFrag = document.createDocumentFragment();
     const plotFrag = document.createDocumentFragment();
     for (let i = 0; i <= 4; i++) {
       const bottom = `${19 + ((246 - 19) * i) / 4}px`;
-      const label = createDomNode('span', '', compactNum((ceiling * i) / 4));
+      const tickVal = (ceiling * i) / 4;
+      const tickLabel = isCostMode ? ctx.formatMoney(tickVal, { compact: true }) : compactNum(tickVal);
+      const label = createDomNode('span', '', tickLabel);
       label.style.bottom = bottom;
       axisFrag.append(label);
       const line = createDomNode('i', 'grid-line');
@@ -257,22 +298,34 @@ export function createStackedBarController(
       plotFrag.append(line);
     }
 
+    renderedBuckets = buckets;
+    hoveredBarBtn = null;
     for (const [i, bucket] of buckets.entries()) {
       const button = createDomNode('button', 'bar-column');
       button.type = 'button';
+      button.dataset.barIdx = String(i);
       button.dataset.from = bucket.from;
       button.dataset.to = bucket.to;
+      button.setAttribute(
+        'aria-label',
+        `${bucket.from === bucket.to ? bucket.from : `${bucket.from} – ${bucket.to}`}: ${full(bucket.total)} Token`,
+      );
       const isDrilled = Boolean(state.selectedBar && state.selectedBar.from === bucket.from && state.selectedBar.to === bucket.to);
       if (isDrilled) button.classList.add('selected');
       button.setAttribute('aria-pressed', String(isDrilled));
       const stack = createDomNode('div', 'stack');
+      const costMap = isCostMode ? bucketItemCosts[i] : null;
 
       if (state.dimension === 'project') {
         const projEntries = Object.entries(bucket.projects || {})
-          .filter(([pKey, b]) => b.total > 0 && !state.disabledProjects.has(pKey))
-          .sort((a, b) => b[1].total - a[1].total);
-        for (const [j, [pKey, b]] of projEntries.entries()) {
-          const height = (b.total / ceiling) * 227;
+          .map(([pKey, b]) => ({
+            pKey,
+            val: isCostMode ? (costMap?.get(pKey) ?? 0) : b.total,
+          }))
+          .filter((entry) => entry.val > 0 && !state.disabledProjects.has(entry.pKey))
+          .sort((a, b) => b.val - a.val);
+        for (const [j, { pKey, val }] of projEntries.entries()) {
+          const height = (val / ceiling) * 227;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.project = pKey;
           bar.setAttribute('aria-hidden', 'true');
@@ -282,14 +335,32 @@ export function createStackedBarController(
           stack.append(bar);
         }
       } else if (state.dimension === 'user') {
-        const segments = (state.value.users || []).filter((u) => bucket.users[u]?.total > 0 && !state.disabledUsers.has(u));
-        for (const [j, u] of segments.entries()) {
-          const height = (bucket.users[u].total / ceiling) * 227;
+        const userEntries = (state.value.users || [])
+          .filter((u) => !state.disabledUsers.has(u))
+          .map((u) => ({
+            u,
+            val: isCostMode ? (costMap?.get(u) ?? 0) : bucket.users[u]?.total || 0,
+          }))
+          .filter((entry) => entry.val > 0);
+        for (const [j, { u, val }] of userEntries.entries()) {
+          const height = (val / ceiling) * 227;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.user = u;
           bar.setAttribute('aria-hidden', 'true');
           bar.style.setProperty('--model-color', palette.userColor(u));
           if (u === 'legacy') bar.classList.add('legacy');
+          bar.style.height = `${height}px`;
+          if (j && height >= 3) bar.style.boxShadow = 'inset 0 -1px 0 color-mix(in srgb,var(--pulse-background) 48%,transparent)';
+          stack.append(bar);
+        }
+      } else if (isCostMode) {
+        const segments = modelKeys.filter((model) => !state.disabledModels.has(model) && (costMap?.get(model) ?? 0) > 0);
+        for (const [j, model] of segments.entries()) {
+          const height = ((costMap?.get(model) ?? 0) / ceiling) * 227;
+          const bar = createDomNode('i', 'bar-segment');
+          bar.dataset.model = model;
+          bar.setAttribute('aria-hidden', 'true');
+          bar.style.setProperty('--model-color', palette.modelColor(model, state.modelViewMode));
           bar.style.height = `${height}px`;
           if (j && height >= 3) bar.style.boxShadow = 'inset 0 -1px 0 color-mix(in srgb,var(--pulse-background) 48%,transparent)';
           stack.append(bar);
@@ -308,7 +379,7 @@ export function createStackedBarController(
         }
       }
 
-      if (!bucket.total) stack.append(createDomNode('i', 'empty-bar'));
+      if (isCostMode ? bucketCosts[i] <= 0 : !bucket.total) stack.append(createDomNode('i', 'empty-bar'));
       button.append(stack);
 
       const showX =
@@ -333,28 +404,22 @@ export function createStackedBarController(
         button.append(createDomNode('span', 'x-label', xTxt));
       }
 
-      tooltip.bindBucket(button, bucket, (picked: UsageTotalsResult) => {
-        state.selected = picked;
-        state.anchor = picked.from;
-      });
-      button.addEventListener('click', (event) => {
-        event.stopPropagation();
-        state.selectedBar =
-          state.selectedBar && state.selectedBar.from === bucket.from && state.selectedBar.to === bucket.to ? null : bucket;
-        updateDrilldownView();
-      });
       plotFrag.append(button);
     }
 
-    if (!buckets.some((b) => b.total)) {
+    const hasVisibleData = isCostMode ? bucketCosts.some((c) => c > 0) : buckets.some((b) => b.total);
+    if (!hasVisibleData) {
       const emptyMsg =
         state.dimension === 'project' && state.projectLoading
           ? w('正在加载所选范围项目用量…', 'Loading project statistics…')
-          : w('所选时段暂无用量记录', 'No usage recorded in this period');
+          : isCostMode && buckets.some((b) => b.total > 0)
+            ? w('所选时段模型均未配置价格', 'No priced models in this period')
+            : w('所选时段暂无用量记录', 'No usage recorded in this period');
       plotFrag.append(createDomNode('div', 'chart-empty', emptyMsg));
     }
     $('axis')?.replaceChildren(axisFrag);
     plotEl?.replaceChildren(plotFrag);
+    tooltip.invalidateHighlightCache();
 
     renderChartSummaryAndTable(ctx, dayIndex, palette, chartSummary, getQuery, handlers.onSelectProject);
     for (const b of view.querySelectorAll<HTMLElement>('[data-period]')) {
@@ -364,5 +429,143 @@ export function createStackedBarController(
     else renderHourlySpline(ctx, dayIndex, tooltip);
   };
 
-  return { renderChart, updateDrilldownView };
+  // Container-level delegation on #legend
+  const legendContainer = $('legend');
+  const getDisabledSet = (): Set<string> =>
+    state.dimension === 'project'
+      ? state.disabledProjects
+      : state.dimension === 'user'
+        ? state.disabledUsers
+        : state.disabledModels;
+  const onLegendClick = (event: MouseEvent): void => {
+    const target = event.target as Element | null;
+    const toggleBtn = target?.closest<HTMLButtonElement>('#toggle-all-models');
+    if (toggleBtn) {
+      state.showAllModels = !state.showAllModels;
+      toggleBtn.textContent = state.showAllModels
+        ? w('收起历史模型 ▲', 'Collapse historical models ▲')
+        : w(`更多历史模型 (${otherModelsCount}) ▼`, `More historical models (${otherModelsCount}) ▼`);
+      toggleBtn.setAttribute('aria-expanded', String(state.showAllModels));
+      const otherContainer = legendContainer?.querySelector<HTMLElement>('.other-models');
+      if (otherContainer) otherContainer.hidden = !state.showAllModels;
+      return;
+    }
+    const btn = target?.closest<HTMLButtonElement>('button[data-legend-key]');
+    const key = btn?.dataset.legendKey;
+    if (!key) return;
+    const disabled = getDisabledSet();
+    if (disabled.has(key)) disabled.delete(key);
+    else disabled.add(key);
+    renderChart();
+  };
+  const onLegendPointerOver = (event: PointerEvent): void => {
+    const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-legend-key]');
+    if (!btn || btn === hoveredLegendBtn) return;
+    hoveredLegendBtn = btn;
+    const key = btn.dataset.legendKey;
+    if (!key) return;
+    tooltip.highlightItem(getDisabledSet().has(key) ? null : key);
+  };
+  const onLegendPointerOut = (event: PointerEvent): void => {
+    if (!hoveredLegendBtn) return;
+    const related = event.relatedTarget as Node | null;
+    if (related && hoveredLegendBtn.contains(related)) return;
+    hoveredLegendBtn = null;
+    tooltip.highlightItem(null);
+  };
+  const onLegendPointerLeave = (): void => {
+    hoveredLegendBtn = null;
+    tooltip.highlightItem(null);
+  };
+  legendContainer?.addEventListener('click', onLegendClick);
+  legendContainer?.addEventListener('pointerover', onLegendPointerOver);
+  legendContainer?.addEventListener('pointerout', onLegendPointerOut);
+  legendContainer?.addEventListener('pointerleave', onLegendPointerLeave);
+
+  // Container-level delegation on #plot
+  const plotContainer = $('plot');
+  const resolveBarButton = (target: EventTarget | null): HTMLButtonElement | null =>
+    (target as Element | null)?.closest?.<HTMLButtonElement>('button.bar-column[data-bar-idx]') ?? null;
+  const resolveSegmentItem = (target: EventTarget | null): string | null => {
+    const seg = (target as Element | null)?.closest?.<HTMLElement>('.bar-segment');
+    if (!seg) return null;
+    return state.dimension === 'user'
+      ? seg.dataset.user || null
+      : state.dimension === 'project'
+        ? seg.dataset.project || null
+        : seg.dataset.model || null;
+  };
+  const onPlotPointerOver = (event: PointerEvent): void => {
+    const btn = resolveBarButton(event.target);
+    if (!btn) return;
+    hoveredBarBtn = btn;
+    const bucket = renderedBuckets[Number(btn.dataset.barIdx)];
+    if (bucket) tooltip.show(bucket, btn, resolveSegmentItem(event.target));
+  };
+  const onPlotPointerMove = (event: PointerEvent): void => {
+    const btn = resolveBarButton(event.target);
+    if (!btn) return;
+    const bucket = renderedBuckets[Number(btn.dataset.barIdx)];
+    if (bucket) tooltip.show(bucket, btn, resolveSegmentItem(event.target));
+  };
+  const onPlotPointerOut = (event: PointerEvent): void => {
+    if (!hoveredBarBtn) return;
+    const related = event.relatedTarget as Node | null;
+    if (related && hoveredBarBtn.contains(related)) return;
+    hoveredBarBtn = null;
+    tooltip.hide();
+  };
+  const onPlotPointerLeave = (): void => {
+    hoveredBarBtn = null;
+    tooltip.hide();
+  };
+  const onPlotFocusIn = (event: FocusEvent): void => {
+    const btn = resolveBarButton(event.target);
+    if (!btn) return;
+    const bucket = renderedBuckets[Number(btn.dataset.barIdx)];
+    if (bucket) tooltip.show(bucket, btn);
+  };
+  const onPlotFocusOut = (): void => {
+    tooltip.hide();
+  };
+  const onPlotClick = (event: MouseEvent): void => {
+    const btn = resolveBarButton(event.target);
+    if (!btn) return;
+    const bucket = renderedBuckets[Number(btn.dataset.barIdx)];
+    if (!bucket) return;
+    event.stopPropagation();
+    state.selected = bucket;
+    state.anchor = bucket.from;
+    state.selectedBar =
+      state.selectedBar && state.selectedBar.from === bucket.from && state.selectedBar.to === bucket.to ? null : bucket;
+    updateDrilldownView();
+  };
+  plotContainer?.addEventListener('pointerover', onPlotPointerOver);
+  plotContainer?.addEventListener('pointermove', onPlotPointerMove);
+  plotContainer?.addEventListener('pointerout', onPlotPointerOut);
+  plotContainer?.addEventListener('pointerleave', onPlotPointerLeave);
+  plotContainer?.addEventListener('focusin', onPlotFocusIn);
+  plotContainer?.addEventListener('focusout', onPlotFocusOut);
+  plotContainer?.addEventListener('click', onPlotClick);
+
+  return {
+    renderChart,
+    updateDrilldownView,
+    dispose() {
+      renderedBuckets = [];
+      hoveredLegendBtn = null;
+      hoveredBarBtn = null;
+      legendContainer?.removeEventListener('click', onLegendClick);
+      legendContainer?.removeEventListener('pointerover', onLegendPointerOver);
+      legendContainer?.removeEventListener('pointerout', onLegendPointerOut);
+      legendContainer?.removeEventListener('pointerleave', onLegendPointerLeave);
+      plotContainer?.removeEventListener('pointerover', onPlotPointerOver);
+      plotContainer?.removeEventListener('pointermove', onPlotPointerMove);
+      plotContainer?.removeEventListener('pointerout', onPlotPointerOut);
+      plotContainer?.removeEventListener('pointerleave', onPlotPointerLeave);
+      plotContainer?.removeEventListener('focusin', onPlotFocusIn);
+      plotContainer?.removeEventListener('focusout', onPlotFocusOut);
+      plotContainer?.removeEventListener('click', onPlotClick);
+    },
+  };
 }

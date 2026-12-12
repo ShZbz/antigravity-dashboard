@@ -1,11 +1,23 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { readJsonObjectSync } from './fs-helpers.ts';
 
 export const LEGACY_ADAPTER_MARKER = '// AG_PULSE_INLINE_V1';
 
-interface AsarFileEntry {
+const MAX_ASAR_HEADER_BYTES = 16 * 1024 * 1024;
+const SMALL_NON_ASAR_SCAN_CAP = 1024 * 1024;
+
+export interface AsarFileEntry {
   offset?: string;
   size?: number;
   unpacked?: boolean;
@@ -35,6 +47,84 @@ export function parseAsarArchive(data: Buffer): { header: AsarFileEntry; baseOff
   }
   const header = JSON.parse(data.subarray(16, 16 + headerLen).toString('utf8')) as AsarFileEntry;
   return { header, baseOffset: 8 + size1 };
+}
+
+function lookupAsarEntry(header: AsarFileEntry, segments: readonly string[]): AsarFileEntry | null {
+  let cursor: AsarFileEntry | undefined = header;
+  for (const segment of segments) {
+    cursor = cursor?.files?.[segment];
+    if (!cursor) return null;
+  }
+  return cursor;
+}
+
+/**
+ * Reads a single bounded file entry directly from an `app.asar` on disk without loading
+ * the entire archive into memory.
+ */
+export function readAsarEntryFromFile(
+  appAsarPath: string,
+  entrySegments: readonly string[],
+  maxEntryBytes = 2 * 1024 * 1024,
+): Buffer | null {
+  if (!appAsarPath || !existsSync(appAsarPath)) return null;
+  let fd: number | null = null;
+  try {
+    fd = openSync(appAsarPath, 'r');
+    const head = Buffer.alloc(16);
+    if (readSync(fd, head, 0, 16, 0) < 16) return null;
+    const size1 = head.readUInt32LE(4);
+    const headerLen = head.readUInt32LE(12);
+    if (headerLen <= 0 || headerLen > MAX_ASAR_HEADER_BYTES) return null;
+    const headerBuf = Buffer.alloc(headerLen);
+    if (readSync(fd, headerBuf, 0, headerLen, 16) < headerLen) return null;
+    const header = JSON.parse(headerBuf.toString('utf8')) as AsarFileEntry;
+    const entry = lookupAsarEntry(header, entrySegments);
+    if (
+      !entry ||
+      entry.offset === undefined ||
+      typeof entry.size !== 'number' ||
+      entry.size < 0 ||
+      entry.size > maxEntryBytes
+    ) {
+      return null;
+    }
+    const entryBuf = Buffer.alloc(entry.size);
+    const offset = 8 + size1 + Number(entry.offset);
+    if (readSync(fd, entryBuf, 0, entry.size, offset) < entry.size) return null;
+    return entryBuf;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+/**
+ * Checks whether an `app.asar` on disk carries the legacy preload marker without loading
+ * multi-hundred-MB archives into memory.
+ */
+export function hasLegacyPreloadMarkerFromFile(appAsarPath: string): boolean {
+  if (!appAsarPath || !existsSync(appAsarPath)) return false;
+  const preload = readAsarEntryFromFile(appAsarPath, ['dist', 'preload.js'], 4 * 1024 * 1024);
+  if (preload !== null) {
+    return preload.includes(LEGACY_ADAPTER_MARKER);
+  }
+  try {
+    const st = statSync(appAsarPath);
+    if (st.isFile() && st.size > 0 && st.size <= SMALL_NON_ASAR_SCAN_CAP) {
+      return readFileSync(appAsarPath).includes(LEGACY_ADAPTER_MARKER);
+    }
+  } catch {
+    // Ignore unreadable archive.
+  }
+  return false;
 }
 
 /**

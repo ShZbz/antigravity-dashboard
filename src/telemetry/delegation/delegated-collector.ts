@@ -6,10 +6,7 @@ import {
   readSqliteTrajectory,
 } from '../../platform/native-bridge.ts';
 import { trajectoryMetrics } from '../metrics/index.ts';
-import {
-  defaultConversationsDir,
-  resolveLocalConversationDbPath,
-} from '../reader/local-conversations.ts';
+import { resolveClientConversationDbPath } from '../reader/local-conversations.ts';
 import type {
   ChildTimelineSummary,
   DelegatedClientLike,
@@ -18,25 +15,17 @@ import type {
 } from './delegated-types.ts';
 import { delegatedHints, delegatedIds } from './delegation.ts';
 import {
+  cleanRole,
   extractChildTimeRange,
   findSummaryEntry,
   mergeTaskHint,
   resolveTaskHint,
 } from './hints.ts';
 import {
-  taskModelRecords,
-  taskRecords,
+  extractTaskRecordsBundle,
   type TaskModelRecord,
   type TaskUsageRecord,
 } from './task-usage.ts';
-
-const PLACEHOLDER_ROLES = new Set(['未命名会话', 'Untitled Session']);
-const cleanRole = (value: unknown): string | null => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || PLACEHOLDER_ROLES.has(trimmed)) return null;
-  return trimmed;
-};
 
 export function buildTimelineChildren(
   task: DelegatedTaskState,
@@ -103,39 +92,6 @@ export interface CollectContext {
   onUpdate: NonNullable<DelegatedUsageOptions['onUpdate']>;
 }
 
-function resolveChildDbPath(client: DelegatedClientLike, id: string): string | null {
-  const c = client as {
-    conversationsDir?: string | null;
-    reader?: { conversationsDir?: string | null; resolveDbPath?: (id: string) => string | null } | null;
-    paths?: () => { home?: string; conversationsDir?: string };
-    profile?: string;
-    call?: unknown;
-  };
-  if (typeof c?.reader?.resolveDbPath === 'function') {
-    return c.reader.resolveDbPath(id);
-  }
-  const explicitDir = c?.conversationsDir ?? c?.reader?.conversationsDir ?? null;
-  if (explicitDir) {
-    return resolveLocalConversationDbPath(id, explicitDir);
-  }
-  if (!c || Object.hasOwn(c, 'call') || typeof c.paths !== 'function') {
-    return null;
-  }
-  try {
-    const p = c.paths();
-    if (typeof p?.conversationsDir === 'string' && p.conversationsDir) {
-      return resolveLocalConversationDbPath(id, p.conversationsDir);
-    }
-    if (typeof p?.home === 'string' && p.home) {
-      const host = typeof c.profile === 'string' && c.profile.length > 0 ? 'ide' : 'app';
-      return resolveLocalConversationDbPath(id, defaultConversationsDir(host, p.home));
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export async function fetchChildTrajectory(
   ctx: CollectContext,
   id: string,
@@ -143,7 +99,7 @@ export async function fetchChildTrajectory(
   force: boolean,
   current: () => boolean,
 ): Promise<unknown> {
-  const dbPath = resolveChildDbPath(ctx.client, id);
+  const dbPath = resolveClientConversationDbPath(ctx.client, id, { delegateReader: true });
   const status = typeof summary.status === 'string' ? summary.status : '';
   const isRunning = /RUNNING|ACTIVE|GENERATING/i.test(status);
   const hasReader = typeof (ctx.client.reader as { read?: unknown } | null)?.read === 'function';
@@ -254,8 +210,9 @@ export async function collectTaskChildren(
         }
         const { role, parentId, depth, specRole, meta } = resolveTaskHint(task, id, summaries, raw);
         mergeTaskHint(task.hints, task.id, id, { role: specRole || role, parentId, depth });
-        ctx.addChildren(task, delegatedIds(id, raw, summaries));
-        for (const [cid, h] of delegatedHints(id, raw, summaries, depth)) {
+        const childIds = delegatedIds(id, raw, summaries);
+        ctx.addChildren(task, childIds);
+        for (const [cid, h] of delegatedHints(id, raw, summaries, depth, childIds)) {
           mergeTaskHint(task.hints, task.id, cid, h);
         }
         for (const child of task.children) {
@@ -264,12 +221,13 @@ export async function collectTaskChildren(
             queue.push(child);
           }
         }
-        if (!ctx.put(task, id, taskRecords(raw, id))) {
+        const { usageRows, modelRows } = extractTaskRecordsBundle(raw, id);
+        if (!ctx.put(task, id, usageRows)) {
           task.truncated = true;
           failed = true;
           break;
         }
-        ctx.putModels(task, id, taskModelRecords(raw, id));
+        ctx.putModels(task, id, modelRows);
         const m = trajectoryMetrics(raw);
         const context = m.context
           ? {

@@ -4,11 +4,13 @@ import type {
   ProjectConversationDetail,
   ProjectUsageOverview,
   RuntimeBridgeApi,
+  ThemeStyle,
   UsageBucketCounts,
   UsageDayBucket,
   UsageSummarySnapshot,
   UsageUserBucket,
 } from '../../contracts/index.ts';
+import type { CostCurrency, ModelPriceRate } from '../../shared/pricing.ts';
 
 export type UsageTab = 'overview' | 'details';
 export type UsageHeatMode = 'day' | 'week';
@@ -16,6 +18,9 @@ export type UsagePeriod = 'day' | 'week' | 'month' | 'custom';
 export type UsageDimension = 'model' | 'user' | 'project';
 export type ModelViewMode = 'simple' | 'detailed';
 export type HourlyMode = 'combined' | 'today';
+export type OverviewRange = '30d' | 'month' | 'all';
+export type UsageMetricMode = 'tokens' | 'cost';
+export type OverviewModelSort = 'cost' | 'tokens';
 
 export interface UsageDashboardLanguage {
   readonly language: LanguageCode;
@@ -55,7 +60,9 @@ export interface UsageTotalsResult {
   models: Record<string, UsageBucketCounts>;
   modelVariants: Record<string, Record<string, UsageBucketCounts>>;
   users: Record<string, UsageUserBucket>;
+  userModels?: Record<string, Record<string, UsageBucketCounts>>;
   projects?: Record<string, UsageBucketCounts>;
+  projectModels?: Record<string, Record<string, UsageBucketCounts>>;
   legacyTokens: number;
   total: number;
   requests: number;
@@ -110,6 +117,14 @@ export interface UsageModalState {
   guideSignature: string | null;
   lastManualSig: string;
   lastAccQueryKey: string;
+  overviewRange: OverviewRange;
+  overviewModelSort: OverviewModelSort;
+  heatMetric: UsageMetricMode;
+  chartMetric: UsageMetricMode;
+  costCurrency: CostCurrency;
+  costExchangeRate: number;
+  customModelPrices: Record<string, ModelPriceRate>;
+  themeStyle: ThemeStyle;
 }
 
 export interface UsageDomContext {
@@ -126,4 +141,5 @@ export interface UsageDomContext {
   w: (cn: string, en: string) => string;
   full: (n: number | null | undefined) => string;
   compactNum: (n: number | null | undefined) => string;
+  formatMoney: (usd: number, opts?: { compact?: boolean; approx?: boolean; unpriced?: boolean }) => string;
 }

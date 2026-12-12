@@ -21,6 +21,7 @@ import {
 } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isErrnoCode } from './runtime-utils.ts';
 
 export interface FileStatLike {
   size?: number | bigint;
@@ -128,11 +129,6 @@ export interface AtomicWriteJsonOptions extends AtomicWriteOptions {
 export interface AtomicWriteJsonSyncOptions extends AtomicWriteSyncOptions {
   space?: number | string;
   trailingNewline?: boolean;
-}
-
-function isErrnoCode(error: unknown, ...codes: string[]): boolean {
-  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-  return typeof code === 'string' && codes.includes(code);
 }
 
 /**

@@ -191,6 +191,10 @@ test('project stats scope to current account, map cli/conversations/worktrees/re
   assert.equal(dash.kind, 'project');
   assert.equal(dash.total, 1200);
   assert.equal(dash.conversationCount, 3);
+  assert.equal(dash.models?.['Gemini 3.8 Flash']?.total, 1200);
+  assert.equal(dash.models?.['Gemini 3.8 Flash']?.requests, 3);
+  const oct11Day = overview.days.find((d) => d.date === '2026-10-11');
+  assert.equal(oct11Day?.projects['project:c:/repo/antigrative-dashboard']?.models?.['Gemini 3.8 Flash']?.total, 1200);
 
   const cli = byKey.get('cli');
   assert.ok(cli, 'default-cli-project should map to cli');
@@ -348,7 +352,7 @@ test('dateTimeParts matches Intl.DateTimeFormat across fixed offsets, DST Americ
   }
 });
 
-test('queryProjectConversationDetail("conversations") does not read files belonging to other workspace projects', async (t) => {
+test('queryProjectConversationDetail("conversations") caches incremental scan across repeat detail and overview queries', async (t) => {
   const { ledger, profileDir } = await setupFixture(t);
   const readPaths = [];
   const spyLedger = new UsageLedger(ledger.directory, {
@@ -372,21 +376,10 @@ test('queryProjectConversationDetail("conversations") does not read files belong
   assert.equal(detail.conversations.length, 2);
   assert.equal(detail.totalTokens, 300);
 
-  const excludedCids = [
-    CID_MAIN,
-    CID_WORKTREE,
-    CID_SUBAGENT,
-    CID_CLI,
-    'remote-box/99999999-aaaa-bbbb-cccc-dddddddddddd',
-  ];
-  for (const cid of excludedCids) {
-    const h = scope(cid.toLowerCase());
-    assert.equal(
-      readPaths.some((p) => p.includes(h)),
-      false,
-      `Did not expect conversations detail query to read ${cid} (${h})`,
-    );
-  }
+  // Global cross-file record.id deduplication scans each file at most once when non-colliding
+  // (no second-pass validated doc reads).
+  const ledgerReads = readPaths.filter((p) => p.endsWith('.json') && p.includes(acctA));
+  assert.equal(new Set(ledgerReads).size, ledgerReads.length, 'Non-colliding files should be read at most once');
   assert.ok(readPaths.some((p) => p.includes(scope(CID_GENERAL.toLowerCase()))));
   assert.ok(readPaths.some((p) => p.includes(scope(CID_FALLBACK.toLowerCase()))));
 
@@ -402,6 +395,17 @@ test('queryProjectConversationDetail("conversations") does not read files belong
   });
   assert.equal(detail2.totalTokens, 300);
   assert.equal(readPaths.length, countAfterFirst, 'Repeat detail query should reuse stat-validated cache');
+
+  const overviewAfter = await queryProjectUsageOverview({
+    ledger: spyLedger,
+    profileDir,
+    scope: acctA,
+    from: '2026-10-11',
+    to: '2026-10-11',
+    timeZone: 'Asia/Shanghai',
+  });
+  assert.equal(overviewAfter.totalTokens, 2100);
+  assert.equal(readPaths.length, countAfterFirst, 'Follow-up overview query should reuse stat-validated cache');
 });
 
 test('incremental cache invalidates on same-size file rewrite (projectDirtyRelPaths) and SQLite DB/WAL updates', async (t) => {
@@ -568,7 +572,16 @@ test('native and JS fallback produce identical results across all project kinds 
     assert.deepEqual(stripUpdatedAt(nativeFull), stripUpdatedAt(jsFull));
     assert.deepEqual(stripUpdatedAt(nativeDay), stripUpdatedAt(jsDay));
     assert.equal(nativeFull.totalTokens, 3160);
+    assert.equal(nativeFull.unknownTokens, 60);
+    assert.equal(nativeFull.unknownRequests, 1);
+    assert.equal(
+      nativeFull.days.some((d) => d.date === '1970-01-01' || d.date === '1969-12-31'),
+      false,
+      `Undated at:null record must not fabricate epoch day bucket (${timeZone})`,
+    );
     assert.equal(nativeDay.totalTokens, 3100);
+    assert.equal(nativeDay.unknownTokens, 0);
+    assert.equal(nativeDay.unknownRequests, 0);
 
     for (const p of nativeFull.projects) {
       delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
@@ -1046,6 +1059,9 @@ test('native shared-file deduplication parity, owner metadata priority, dirty in
     timeZone: 'Asia/Shanghai',
   });
   assert.equal(jsOverviewAll.totalTokens, 500);
+  assert.equal(jsOverviewAll.unknownTokens, 100);
+  assert.equal(jsOverviewAll.unknownRequests, 1);
+  assert.equal(jsOverviewAll.days.some((d) => d.date === '1970-01-01'), false);
   assert.equal(jsDetailRemote.conversations[0]?.title, 'Owner Note B');
 
   delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
@@ -1086,11 +1102,14 @@ test('native shared-file deduplication parity, owner metadata priority, dirty in
   assert.equal(directShared.files.length, 2);
 
   const softRes = releaseNativeCaches('soft');
+  assert.ok(softRes);
+  assert.equal(typeof softRes.sharedCacheClosed, 'boolean');
   assert.deepEqual(softRes, {
     released: true,
     mode: 'soft',
     ledgerCleared: true,
     projectCleared: true,
+    sharedCacheClosed: softRes.sharedCacheClosed,
   });
 
   // Subsequent queries after soft release still produce identical results
@@ -1105,11 +1124,14 @@ test('native shared-file deduplication parity, owner metadata priority, dirty in
   assert.deepEqual(stripUpdatedAt(afterSoftOverview), stripUpdatedAt(nativeOverviewAll));
 
   const fullRes = releaseNativeCaches('full');
+  assert.ok(fullRes);
+  assert.equal(typeof fullRes.sharedCacheClosed, 'boolean');
   assert.deepEqual(fullRes, {
     released: true,
     mode: 'full',
     ledgerCleared: true,
     projectCleared: true,
+    sharedCacheClosed: fullRes.sharedCacheClosed,
   });
 
   const afterFullOverview = await queryProjectUsageOverview({
@@ -1136,4 +1158,298 @@ test('native shared-file deduplication parity, owner metadata priority, dirty in
   });
   assert.equal(updatedOverview.totalTokens, 1200);
   assert.equal(nativeLedger.projectDirtyRelPaths.size, 0);
+});
+
+test('global record.id deduplication handles same-scope forks, cross-scope forks, cold L2 cross-project forks, and JS/Rust parity', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-proj-fork-dedup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ledgerDir = join(root, 'ledger');
+  const profileDir = join(root, 'profile');
+  await mkdir(join(ledgerDir, acctA), { recursive: true });
+  await mkdir(join(ledgerDir, acctB), { recursive: true });
+  await mkdir(profileDir, { recursive: true });
+
+  const knownAccounts = {
+    [acctA]: { email: 'a@example.test', name: 'Account A', primary: true },
+    [acctB]: { email: 'b@example.test', name: 'Account B', primary: false },
+  };
+  const ledger = new UsageLedger(ledgerDir, { timeZone: 'UTC', knownAccounts });
+  await ledger.registerAccount(acctA, knownAccounts[acctA]);
+  await ledger.registerAccount(acctB, knownAccounts[acctB]);
+
+  const CID_PARENT = '10000000-0000-4000-8000-000000000001';
+  const CID_FORK_SAME_PROJ = '10000000-0000-4000-8000-000000000002';
+  const CID_FORK_PURE_DUP = '10000000-0000-4000-8000-000000000003';
+  const CID_FORK_OTHER_PROJ = '10000000-0000-4000-8000-000000000004';
+  const CID_CROSS_ORIG_B = '20000000-0000-4000-8000-000000000001';
+  const CID_CROSS_FORK_A = '20000000-0000-4000-8000-000000000002';
+
+  const t1 = Date.parse('2026-10-11T01:00:00Z');
+  const t2 = Date.parse('2026-10-11T02:00:00Z');
+  const t3 = Date.parse('2026-10-11T03:00:00Z');
+  const t4 = Date.parse('2026-10-11T04:00:00Z');
+
+  const rPrefix1 = scope('fork-prefix-1');
+  const rPrefix2 = scope('fork-prefix-2');
+  const rSameSuffix = scope('fork-same-suffix');
+  const rOtherSuffix = scope('fork-other-suffix');
+  const rCrossOrig = scope('cross-orig-only');
+  const rCrossShared = scope('cross-shared');
+  const rCrossSuffix = scope('cross-suffix-a');
+
+  const writeDoc = async (acct, cid, records) => {
+    await writeFile(
+      join(ledgerDir, acct, `${scope(cid.toLowerCase())}.json`),
+      JSON.stringify({ schema: 1, account: acct, id: cid, records }),
+    );
+  };
+  const rec = (id, at, uncached, output = 0) => ({
+    id,
+    at,
+    model: 'Gemini 3.8 Flash',
+    uncached,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output,
+    partial: false,
+    timeBasis: at === null ? 'unknown' : 'request-start',
+  });
+
+  // Same-scope forks in acctA:
+  // CID_PARENT has earliest minAt (t1) -> wins rPrefix1 (500); loses rPrefix2 to CID_FORK_SAME_PROJ (higher recordSum 600 > 400).
+  await writeDoc(acctA, CID_PARENT, [rec(rPrefix1, t1, 500), rec(rPrefix2, t2, 400)]);
+  await writeDoc(acctA, CID_FORK_SAME_PROJ, [
+    rec(rPrefix1, t2, 500),
+    rec(rPrefix2, t2, 600),
+    rec(rSameSuffix, t3, 250),
+  ]);
+  // Pure duplicate fork -> 0 winning records -> omitted from conversationCount and L2 detail.
+  await writeDoc(acctA, CID_FORK_PURE_DUP, [rec(rPrefix1, t3, 500)]);
+  // Cross-project fork (in proj-beta) sharing rPrefix1 with CID_PARENT (in proj-alpha).
+  await writeDoc(acctA, CID_FORK_OTHER_PROJ, [rec(rPrefix1, t3, 500), rec(rOtherSuffix, t4, 150)]);
+
+  // Cross-scope fork where BOTH distinct files have matching explicit ownership in their own scope:
+  // CID_CROSS_ORIG_B has earlier minAt (t1 < t2), so acctB wins rCrossShared (700).
+  await writeDoc(acctB, CID_CROSS_ORIG_B, [rec(rCrossOrig, t1, 300), rec(rCrossShared, t2, 700)]);
+  await writeDoc(acctA, CID_CROSS_FORK_A, [rec(rCrossShared, t2, 700), rec(rCrossSuffix, t3, 100)]);
+  await ledger.registerOwnership(CID_CROSS_ORIG_B, acctB, { overwrite: true });
+  await ledger.registerOwnership(CID_CROSS_FORK_A, acctA, { overwrite: true });
+
+  createSummaryDb(join(profileDir, 'conversation_summaries.db'), [
+    { conversationId: CID_PARENT, title: 'Parent Conv', workspaceUris: JSON.stringify(['file:///C:/repo/proj-alpha']) },
+    { conversationId: CID_FORK_SAME_PROJ, title: 'Fork Same Proj', workspaceUris: JSON.stringify(['file:///C:/repo/proj-alpha']) },
+    { conversationId: CID_FORK_PURE_DUP, title: 'Pure Dup Fork', workspaceUris: JSON.stringify(['file:///C:/repo/proj-alpha']) },
+    { conversationId: CID_FORK_OTHER_PROJ, title: 'Fork Other Proj', workspaceUris: JSON.stringify(['file:///C:/repo/proj-beta']) },
+    { conversationId: CID_CROSS_ORIG_B, title: 'Cross Orig B', workspaceUris: JSON.stringify(['file:///C:/repo/proj-gamma']) },
+    { conversationId: CID_CROSS_FORK_A, title: 'Cross Fork A', workspaceUris: JSON.stringify(['file:///C:/repo/proj-gamma']) },
+  ]);
+
+  const stripUpdatedAt = (obj) => {
+    const copy = structuredClone(obj);
+    delete copy.updatedAt;
+    return copy;
+  };
+  const prevDisable = process.env.PULSE_DISABLE_NATIVE_ACCEL;
+  t.after(() => {
+    if (prevDisable === undefined) delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+    else process.env.PULSE_DISABLE_NATIVE_ACCEL = prevDisable;
+  });
+
+  const runMode = async (disableNative) => {
+    if (disableNative) process.env.PULSE_DISABLE_NATIVE_ACCEL = '1';
+    else delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+
+    // Cold L2 cross-project detail query BEFORE any L1 overview call
+    const coldLedger = new UsageLedger(ledgerDir, { timeZone: 'UTC', knownAccounts });
+    const coldBeta = await queryProjectConversationDetail({
+      ledger: coldLedger,
+      profileDir,
+      scope: acctA,
+      projectKey: 'project:c:/repo/proj-beta',
+      timeZone: 'UTC',
+    });
+
+    const fresh = new UsageLedger(ledgerDir, { timeZone: 'UTC', knownAccounts });
+    const sumAll = await fresh.summary('all', t4);
+    const ovA = await queryProjectUsageOverview({ ledger: fresh, profileDir, scope: acctA, timeZone: 'UTC' });
+    const ovB = await queryProjectUsageOverview({ ledger: fresh, profileDir, scope: acctB, timeZone: 'UTC' });
+    const ovAll = await queryProjectUsageOverview({ ledger: fresh, profileDir, scope: 'all', timeZone: 'UTC' });
+
+    // acctA: alpha(500 + 600 + 250 = 1350) + beta(150) + gamma(100) = 1600, 5 unique reqs
+    assert.equal(ovA.totalTokens, 1600);
+    assert.equal(ovA.requests, 5);
+    // acctB: gamma(300 + 700 = 1000), 2 unique reqs
+    assert.equal(ovB.totalTokens, 1000);
+    assert.equal(ovB.requests, 2);
+    // Additivity & parity with UsageLedger.summary('all')
+    assert.equal(ovA.totalTokens + ovB.totalTokens, ovAll.totalTokens);
+    assert.equal(ovA.requests + ovB.requests, ovAll.requests);
+    assert.equal(ovAll.totalTokens, sumAll.totalTokens);
+    assert.equal(ovAll.requests, sumAll.requests);
+    assert.equal(ovAll.totalTokens, 2600);
+
+    // Cold L2 matches L1 exactly (deduplicated rPrefix1 against proj-alpha)
+    assert.equal(coldBeta.totalTokens, 150);
+    assert.equal(coldBeta.requests, 1);
+
+    // L1 === sum(L2) for every project in ovAll and ovA
+    const detailsAll = {};
+    for (const p of ovAll.projects) {
+      const det = await queryProjectConversationDetail({
+        ledger: fresh,
+        profileDir,
+        scope: 'all',
+        projectKey: p.projectKey,
+        timeZone: 'UTC',
+      });
+      assert.equal(det.totalTokens, p.total);
+      assert.equal(det.requests, p.requests);
+      assert.equal(det.conversations.length, p.conversationCount);
+      assert.equal(
+        det.conversations.reduce((s, c) => s + c.total, 0),
+        p.total,
+      );
+      detailsAll[p.projectKey] = stripUpdatedAt(det);
+    }
+
+    // Pure duplicate fork omitted from proj-alpha
+    const alpha = ovA.projects.find((p) => p.projectKey === 'project:c:/repo/proj-alpha');
+    assert.equal(alpha?.conversationCount, 2);
+    assert.deepEqual(
+      detailsAll['project:c:/repo/proj-alpha'].conversations.map((c) => [c.id, c.total]),
+      [
+        [CID_FORK_SAME_PROJ, 850],
+        [CID_PARENT, 500],
+      ],
+    );
+
+    return {
+      coldBeta: stripUpdatedAt(coldBeta),
+      ovA: stripUpdatedAt(ovA),
+      ovB: stripUpdatedAt(ovB),
+      ovAll: stripUpdatedAt(ovAll),
+      detailsAll,
+    };
+  };
+
+  const jsRes = await runMode(true);
+  delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+  if (isNativeAccelAvailable()) {
+    const nativeRes = await runMode(false);
+    assert.deepEqual(nativeRes, jsRes);
+  }
+});
+
+test('at:null is excluded from 1970-01-01 days and explicit epoch filters while genuine at:0 maps to zeroAtDate', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-proj-null-vs-zero-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ledgerDir = join(root, 'ledger');
+  const profileDir = join(root, 'profile');
+  await mkdir(join(ledgerDir, acctA), { recursive: true });
+  await mkdir(profileDir, { recursive: true });
+
+  const cid = '30000000-0000-4000-8000-000000000001';
+  const rDup = scope('intra-dup');
+  await writeFile(
+    join(ledgerDir, acctA, `${scope(cid)}.json`),
+    JSON.stringify({
+      schema: 1,
+      account: acctA,
+      id: cid,
+      records: [
+        { id: scope('rec-null'), at: null, model: 'Gemini 3.8 Flash', uncached: 40, cacheRead: 0, cacheWrite: 0, output: 10 },
+        { id: scope('rec-zero'), at: 0, model: 'Gemini 3.8 Flash', uncached: 20, cacheRead: 0, cacheWrite: 0, output: 5 },
+        // Intra-file duplicate record.id (keeps 300 over 100)
+        { id: rDup, at: Date.parse('2026-10-11T04:00:00Z'), model: 'Gemini 3.8 Flash', uncached: 100, cacheRead: 0, cacheWrite: 0, output: 0 },
+        { id: rDup, at: Date.parse('2026-10-11T05:00:00Z'), model: 'Gemini 3.8 Flash', uncached: 300, cacheRead: 0, cacheWrite: 0, output: 0 },
+      ],
+    }),
+  );
+
+  const prevDisable = process.env.PULSE_DISABLE_NATIVE_ACCEL;
+  t.after(() => {
+    if (prevDisable === undefined) delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+    else process.env.PULSE_DISABLE_NATIVE_ACCEL = prevDisable;
+  });
+
+  const stripUpdatedAt = (obj) => {
+    const copy = structuredClone(obj);
+    delete copy.updatedAt;
+    return copy;
+  };
+
+  for (const [timeZone, expectedEpochDate] of [
+    ['UTC', '1970-01-01'],
+    ['America/New_York', '1969-12-31'],
+  ]) {
+    const run = async (disableNative) => {
+      if (disableNative) process.env.PULSE_DISABLE_NATIVE_ACCEL = '1';
+      else delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+      const fresh = new UsageLedger(ledgerDir, { timeZone });
+      const full = await queryProjectUsageOverview({ ledger: fresh, profileDir, scope: acctA, timeZone });
+      const epochOnly = await queryProjectUsageOverview({
+        ledger: fresh,
+        profileDir,
+        scope: acctA,
+        from: expectedEpochDate,
+        to: expectedEpochDate,
+        timeZone,
+      });
+      const detFull = await queryProjectConversationDetail({
+        ledger: fresh,
+        profileDir,
+        scope: acctA,
+        projectKey: 'conversations',
+        timeZone,
+      });
+      const detEpoch = await queryProjectConversationDetail({
+        ledger: fresh,
+        profileDir,
+        scope: acctA,
+        projectKey: 'conversations',
+        from: expectedEpochDate,
+        to: expectedEpochDate,
+        timeZone,
+      });
+
+      assert.equal(full.totalTokens, 375); // 300 dated + 25 (at:0) + 50 (at:null)
+      assert.equal(full.requests, 3);
+      assert.equal(full.unknownTokens, 50);
+      assert.equal(full.unknownRequests, 1);
+      assert.deepEqual(
+        full.days.map((d) => [d.date, d.projects.conversations.total, d.projects.conversations.requests]),
+        [
+          [expectedEpochDate, 25, 1],
+          ['2026-10-11', 300, 1],
+        ],
+      );
+
+      // Explicit epoch date filter matches ONLY at:0 (25), NEVER at:null (50)
+      assert.equal(epochOnly.totalTokens, 25);
+      assert.equal(epochOnly.requests, 1);
+      assert.equal(epochOnly.unknownTokens, 0);
+      assert.equal(epochOnly.unknownRequests, 0);
+
+      assert.equal(detFull.totalTokens, 375);
+      assert.equal(detFull.unknownTokens, 50);
+      assert.equal(detFull.unknownRequests, 1);
+      assert.equal(detEpoch.totalTokens, 25);
+      assert.equal(detEpoch.unknownTokens, 0);
+      assert.equal(detEpoch.unknownRequests, 0);
+
+      return {
+        full: stripUpdatedAt(full),
+        epochOnly: stripUpdatedAt(epochOnly),
+        detFull: stripUpdatedAt(detFull),
+        detEpoch: stripUpdatedAt(detEpoch),
+      };
+    };
+
+    const jsOut = await run(true);
+    delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+    if (isNativeAccelAvailable()) {
+      const nativeOut = await run(false);
+      assert.deepEqual(nativeOut, jsOut);
+    }
+  }
 });

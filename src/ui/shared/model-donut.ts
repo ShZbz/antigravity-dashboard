@@ -9,12 +9,12 @@ export const ROLE_COLORS: Record<string, string> = {
 };
 
 export const PANEL_MIX_PALETTE = [
-  'var(--pulse-accent)',
-  'var(--pulse-success)',
-  'var(--pulse-warning)',
-  '#c084fc',
-  '#38bdf8',
-  '#fb7185',
+  'var(--pulse-g-blue, var(--pulse-accent))',
+  'var(--pulse-g-green, var(--pulse-success))',
+  'var(--pulse-g-yellow, var(--pulse-warning))',
+  'var(--pulse-g-red, #fb7185)',
+  'var(--pulse-g-cyan, #38bdf8)',
+  'var(--pulse-g-purple, #c084fc)',
 ] as const;
 
 export const INLINE_MIX_PALETTE = [

@@ -2,6 +2,11 @@ import type { ModelUsageBucket } from '../../contracts/index.ts';
 import { createEl, setAttr, setHidden, setStyle, setText } from '../../shared/dom.ts';
 import { compact, count } from '../../shared/format.ts';
 import {
+  bindInteractiveDonutEvents,
+  syncInteractiveDonutFocus,
+  type DonutFocusState,
+} from '../shared/interactive-donut.ts';
+import {
   createDonutSegment,
   partitionModelSlices,
   type MixMetricKind,
@@ -23,9 +28,7 @@ interface ModelMixDomCache {
   rows: Map<string, MixRowRef>;
   scopeBtns: HTMLElement[] | null;
   metricBtns: HTMLElement[] | null;
-  activeSeg: SVGCircleElement | null;
-  activeRow: HTMLButtonElement | null;
-  pressedRow: HTMLButtonElement | null;
+  focusState: DonutFocusState;
   lastCenterSig: string | null;
 }
 
@@ -39,9 +42,7 @@ function getModelMixCache(state: PanelState): ModelMixDomCache {
       rows: new Map(),
       scopeBtns: null,
       metricBtns: null,
-      activeSeg: null,
-      activeRow: null,
-      pressedRow: null,
+      focusState: { activeSeg: null, activeRow: null, pressedRow: null },
       lastCenterSig: null,
     };
     modelMixCaches.set(state, cache);
@@ -87,28 +88,15 @@ export function updateModelMixFocus(ctx: PanelDomContext): void {
   const cache = getModelMixCache(state);
   const focusId = state.mixHoverId || state.mixActiveId;
   const focused = focusId ? state.mixDisplayModels.find((m) => m.id === focusId) : null;
-  svg.classList.toggle('has-focus', Boolean(focused));
 
-  const nextSeg = focused ? cache.segments.get(focused.id) ?? null : null;
-  if (cache.activeSeg !== nextSeg) {
-    cache.activeSeg?.classList.remove('is-active');
-    nextSeg?.classList.add('is-active');
-    cache.activeSeg = nextSeg;
-  }
-
-  const nextRow = focused ? cache.rows.get(focused.id)?.row ?? null : null;
-  if (cache.activeRow !== nextRow) {
-    cache.activeRow?.classList.remove('is-active');
-    nextRow?.classList.add('is-active');
-    cache.activeRow = nextRow;
-  }
-
-  const nextPressedRow = state.mixActiveId ? cache.rows.get(state.mixActiveId)?.row ?? null : null;
-  if (cache.pressedRow !== nextPressedRow) {
-    if (cache.pressedRow) setAttr(cache.pressedRow, 'aria-pressed', 'false');
-    if (nextPressedRow) setAttr(nextPressedRow, 'aria-pressed', 'true');
-    cache.pressedRow = nextPressedRow;
-  }
+  syncInteractiveDonutFocus({
+    svg,
+    focusedId: focused?.id ?? null,
+    pinnedId: state.mixActiveId,
+    getSegment: (id) => cache.segments.get(id) ?? null,
+    getRow: (id) => cache.rows.get(id)?.row ?? null,
+    focusState: cache.focusState,
+  });
 
   if (focused) {
     const pctText = `${Math.round(focused.share * 100)}%`;
@@ -220,7 +208,7 @@ export function renderModelMix(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
     }
     for (const [id, circle] of cache.segments) {
       if (!desiredSegIds.has(id)) {
-        if (cache.activeSeg === circle) cache.activeSeg = null;
+        if (cache.focusState.activeSeg === circle) cache.focusState.activeSeg = null;
         circle.remove();
         cache.segments.delete(id);
       }
@@ -262,11 +250,8 @@ export function renderModelMix(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
         setAttr(circle, 'aria-label', ariaLabel);
         setStyle(circle, 'stroke', item.color);
       }
-      if (circle !== cursor) {
-        segHost.insertBefore(circle, cursor);
-      } else {
-        cursor = cursor.nextElementSibling;
-      }
+      if (circle !== cursor) segHost.insertBefore(circle, cursor);
+      else cursor = cursor.nextElementSibling;
       offset += pct;
     }
   }
@@ -275,8 +260,8 @@ export function renderModelMix(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
     const desiredRowIds = new Set(display.map((m) => m.id));
     for (const [id, ref] of cache.rows) {
       if (!desiredRowIds.has(id)) {
-        if (cache.activeRow === ref.row) cache.activeRow = null;
-        if (cache.pressedRow === ref.row) cache.pressedRow = null;
+        if (cache.focusState.activeRow === ref.row) cache.focusState.activeRow = null;
+        if (cache.focusState.pressedRow === ref.row) cache.focusState.pressedRow = null;
         ref.row.remove();
         cache.rows.delete(id);
       }
@@ -311,11 +296,8 @@ export function renderModelMix(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
       setText(ref.share, pctText);
       setText(ref.stats, `${compact(statTok)} tok · ${t('modelCallsCount', { count: item.requests || 0 })}`);
 
-      if (ref.row !== cursor) {
-        listHost.insertBefore(ref.row, cursor);
-      } else {
-        cursor = cursor.nextElementSibling;
-      }
+      if (ref.row !== cursor) listHost.insertBefore(ref.row, cursor);
+      else cursor = cursor.nextElementSibling;
     }
   }
 
@@ -324,72 +306,42 @@ export function renderModelMix(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
 
 export function bindModelMixEvents(ctx: PanelDomContext, _rerender?: () => void): void {
   const { $, state } = ctx;
-  const mixCard = $('panel-model-mix');
-  mixCard?.addEventListener('click', (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    const scopeBtn = target.closest<HTMLElement>('[data-mix-scope]');
-    if (scopeBtn) {
-      const nextScope = (scopeBtn.dataset.mixScope as MixScopeKind) || 'session';
-      if (state.mixScope === nextScope && state.mixScopeManual) return;
-      state.mixScope = nextScope;
-      state.mixScopeManual = true;
-      state.lastMixSig = null;
-      renderModelMix(ctx, state.snapshot?.speed);
-      return;
-    }
-    const metricBtn = target.closest<HTMLElement>('[data-mix-metric]');
-    if (metricBtn) {
-      const nextMetric = (metricBtn.dataset.mixMetric as MixMetricKind) || 'total';
-      if (state.mixMetric === nextMetric) return;
-      state.mixMetric = nextMetric;
-      state.lastMixSig = null;
-      renderModelMix(ctx, state.snapshot?.speed);
-      return;
-    }
-    const modelTarget = target.closest<HTMLElement>('[data-model-id]');
-    if (modelTarget?.dataset.modelId) {
-      const id = modelTarget.dataset.modelId;
+  bindInteractiveDonutEvents({
+    clickHost: $('panel-model-mix'),
+    hoverHosts: [$('model-mix-segments'), $('model-mix-list')],
+    datasetKey: 'modelId',
+    itemSelector: '[data-model-id]',
+    segmentSelector: '.model-mix-segment[data-model-id]',
+    getHoverId: () => state.mixHoverId,
+    setHoverId: (id) => { state.mixHoverId = id; },
+    onTogglePin: (id) => {
       state.mixActiveId = state.mixActiveId === id ? null : id;
       updateModelMixFocus(ctx);
-    }
-  });
-  mixCard?.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const target = event.target instanceof Element ? event.target : null;
-    const seg = target?.closest<SVGElement>('.model-mix-segment[data-model-id]');
-    if (!seg?.dataset.modelId) return;
-    event.preventDefault();
-    const id = seg.dataset.modelId;
-    state.mixActiveId = state.mixActiveId === id ? null : id;
-    updateModelMixFocus(ctx);
-  });
-  for (const focusHost of [$('model-mix-segments'), $('model-mix-list')]) {
-    focusHost?.addEventListener('pointerover', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const item = target?.closest<HTMLElement | SVGElement>('[data-model-id]');
-      if (!item?.dataset.modelId || state.mixHoverId === item.dataset.modelId) return;
-      state.mixHoverId = item.dataset.modelId;
-      updateModelMixFocus(ctx);
-    });
-    focusHost?.addEventListener('pointerleave', () => {
-      if (!state.mixHoverId) return;
-      state.mixHoverId = null;
-      updateModelMixFocus(ctx);
-    });
-    focusHost?.addEventListener('focusin', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const item = target?.closest<HTMLElement | SVGElement>('[data-model-id]');
-      if (!item?.dataset.modelId) return;
-      state.mixHoverId = item.dataset.modelId;
-      updateModelMixFocus(ctx);
-    });
-    focusHost?.addEventListener('focusout', (event) => {
-      if (focusHost.contains(event.relatedTarget as Node | null)) return;
-      if (state.mixHoverId) {
-        state.mixHoverId = null;
-        updateModelMixFocus(ctx);
+    },
+    onFocusChange: () => updateModelMixFocus(ctx),
+    onCustomClick: (target) => {
+      const scopeBtn = target.closest<HTMLElement>('[data-mix-scope]');
+      if (scopeBtn) {
+        const nextScope = (scopeBtn.dataset.mixScope as MixScopeKind) || 'session';
+        if (state.mixScope !== nextScope || !state.mixScopeManual) {
+          state.mixScope = nextScope;
+          state.mixScopeManual = true;
+          state.lastMixSig = null;
+          renderModelMix(ctx, state.snapshot?.speed);
+        }
+        return true;
       }
-    });
-  }
+      const metricBtn = target.closest<HTMLElement>('[data-mix-metric]');
+      if (metricBtn) {
+        const nextMetric = (metricBtn.dataset.mixMetric as MixMetricKind) || 'total';
+        if (state.mixMetric !== nextMetric) {
+          state.mixMetric = nextMetric;
+          state.lastMixSig = null;
+          renderModelMix(ctx, state.snapshot?.speed);
+        }
+        return true;
+      }
+      return false;
+    },
+  });
 }

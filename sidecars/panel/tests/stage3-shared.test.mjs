@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Script } from 'node:vm';
 import {
   platformPaths,
   instancePaths,
@@ -21,7 +22,7 @@ import {
   elapsed,
   countdown,
   resetDate,
-} from '../format.mjs';
+} from '../../../src/shared/format.ts';
 import { panelAppSource } from '../panel-source.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -103,27 +104,26 @@ function createMockDom() {
   return { doc, target };
 }
 
-test('compiled Stage 3 outputs have zero src/ or node_modules dependencies and valid panel format', async () => {
+test('compiled Stage 3 outputs have zero src/ or node_modules dependencies and retired format.mjs', async () => {
   const targets = [
+    'compat/atomic-fs.mjs',
+    'compat/native-bridge.mjs',
     'compat/platform.mjs',
     'compat/preferences.mjs',
     'compat/sidecar-owner.mjs',
-    'sidecars/panel/format.mjs',
   ];
   for (const rel of targets) {
     const text = await readFile(join(REPO, rel), 'utf8');
-    assert.doesNotMatch(text, /from\s+['"][^'"]*src\//, `${rel} must not import src/`);
-    assert.doesNotMatch(text, /from\s+['"](?!node:|\.)[^'"]+['"]/, `${rel} must only import node:* or relative`);
+    assert.doesNotMatch(text, /from\s*['"][^'"]*src\//, `${rel} must not import src/`);
+    assert.doesNotMatch(text, /from\s*['"](?!node:|\.)[^'"]+['"]/, `${rel} must only import node:* or relative`);
     assert.doesNotMatch(text, /node_modules/, `${rel} must not reference node_modules`);
   }
 
-  const formatSrc = await readFile(join(REPO, 'sidecars/panel/format.mjs'), 'utf8');
-  assert.doesNotMatch(formatSrc, /^\s*import\b/m, 'panel format.mjs must have zero imports');
-  assert.doesNotMatch(formatSrc, /^\s*export\s*\{/m, 'panel format.mjs must have no trailing export block');
-  for (const fn of ['percent', 'rate', 'count', 'elapsed', 'countdown', 'resetDate']) {
-    assert.match(formatSrc, new RegExp(`^export function ${fn}\\(`, 'm'));
-  }
-  assert.ok(panelAppSource().includes('function percent('));
+  assert.equal(existsSync(join(REPO, 'sidecars/panel/format.mjs')), false, 'retired sidecars/panel/format.mjs must be removed');
+  const appSrc = panelAppSource();
+  assert.ok(appSrc.length > 1000, 'panel app.js must be non-empty');
+  assert.doesNotMatch(appSrc, /node_modules/, 'panel app.js must not reference node_modules');
+  assert.doesNotThrow(() => new Script(appSrc, { filename: 'sidecars/panel/app.js' }));
 });
 
 test('compiled runtime exports preserve formatting, preferences, ownership, and dual-instance paths', async (t) => {

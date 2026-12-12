@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {UsageLedger,DesktopUsage,usageRecords,dateKey} from '../usage.mjs';
 import {MetricsStore} from '../store.mjs';
+import {extractRequestIdentity} from '../../../src/telemetry/identity.ts';
+import {baseModelName} from '../../../src/ui/usage-modal/palette.ts';
 const scope=s=>createHash('sha256').update(s).digest('hex'),account=scope('account A');
 const id='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222';
 const raw=(options={})=>({trajectory:{steps:[{type:'CORTEX_STEP_TYPE_PLANNER_RESPONSE',metadata:{createdAt:'2026-10-10T16:05:00Z',...options.metadata}}],generatorMetadata:[{stepIndices:[0],chatModel:{modelDisplayName:options.model||'Gemini 3.8',...(options.start?{chatStartMetadata:{createdAt:options.start}}:{}),usage:{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',responseId:'private-request-id',inputTokens:'100',cacheReadTokens:'900',cacheWriteTokens:'20',outputTokens:'80',thinkingOutputTokens:'30',...options.usage}}}]}});
@@ -30,7 +32,9 @@ test('request time wins, planner-created is fallback, and unknown dates stay out
 test('thinking is included once, anomalous TPS is irrelevant, partial fields do not destroy known counts',async t=>{
  const r=usageRecords(raw(),id)[0];assert.equal(r.output,80);assert.equal(r.uncached+r.cacheRead+r.cacheWrite+r.output,1100);
  const ledger=await fixture(t);await ledger.ingest(account,id,raw());await ledger.ingest(account,id,raw({usage:{outputTokens:'invalid'}}));
- const summary=await ledger.summary(account);assert.equal(summary.totalTokens,1100);assert.equal(summary.partialRequests,1);
+ const summary=await ledger.summary(account);assert.equal(summary.totalTokens,1100);assert.equal(summary.partialRequests,0);
+ await ledger.ingest(account,other,raw({usage:{responseId:'partial-only',outputTokens:'invalid'}}));
+ assert.equal((await ledger.summary(account)).partialRequests,1);
  const invalid=raw({usage:{inputTokens:'bad',cacheReadTokens:'bad',outputTokens:'50'}});assert.equal(usageRecords(invalid,id)[0].partial,true);
 });
 test('weekly/monthly buckets use the configured calendar, unreadable records are reported',async t=>{
@@ -283,4 +287,148 @@ test('read operations (summary/getAccounts) are not head-of-line blocked by in-f
  await Promise.all([firstWrite,secondWrite]);
  assert.equal(writeOrder.length,2);
  assert.equal((await ledger.summary(account)).totalTokens,1200);
+});
+
+test('ingestRows merges monotonically, fills nulls, preserves document metadata, and recomputes partial',async t=>{
+ const ledger=await fixture(t);
+ const file=ledger.file(account,id);
+ const recMono=scope('rec-mono');
+ const recFill=scope('rec-fill');
+ const recTie=scope('rec-tie');
+ const recUnsupported=scope('rec-unsupported');
+ const recStillNull=scope('rec-still-null');
+ const t1=Date.parse('2026-10-10T16:05:00Z');
+ const t2=Date.parse('2026-10-10T16:06:00Z');
+ await ledger.ingestRows(account,id,[
+  {id:recMono,at:null,model:'Gemini 4 Neon (High)',uncached:100,cacheRead:900,cacheWrite:20,output:2000,partial:false,timeBasis:'unknown'},
+ ]);
+ const seeded=JSON.parse(await readFile(file,'utf8'));
+ seeded.metadata={source:'remote-manual',projectName:'keep-meta',note:'persist'};
+ seeded.isLegacy=true;
+ seeded.id=id;
+ seeded.hash=scope(id);
+ await writeFile(file,JSON.stringify(seeded));
+
+ // Smaller regressed snapshot must not overwrite output: 2000, yet fills non-null at/timeBasis and preserves top-level doc keys.
+ await ledger.ingestRows(account,id,[
+  {id:recMono,at:t1,model:'Gemini 4 Neon (Low)',uncached:100,cacheRead:900,cacheWrite:20,output:100,partial:true,timeBasis:'request-start'},
+  {id:recFill,at:t1,model:'Gemini 4 Neon (High)',uncached:100,cacheRead:null,cacheWrite:20,output:2000,partial:true,timeBasis:'request-start'},
+  {id:recTie,at:t1,model:'Gemini 4 Neon (Medium)',uncached:100,cacheRead:200,cacheWrite:0,output:50,partial:false,timeBasis:'planner-created'},
+  {id:recUnsupported,at:t1,model:'Custom Model',uncached:100,cacheRead:0,cacheWrite:0,output:50,partial:true,timeBasis:'request-start'},
+  {id:recStillNull,at:t1,model:'Gemini 4 Neon (High)',uncached:100,cacheRead:0,cacheWrite:0,output:null,partial:false,timeBasis:'request-start'},
+ ]);
+ await ledger.ingestRows(account,id,[
+  {id:recFill,at:null,model:'Gemini 4 Neon (Low)',uncached:100,cacheRead:900,cacheWrite:20,output:100,partial:false,timeBasis:'unknown'},
+  {id:recTie,at:t2,model:'Gemini 4 Neon (High)',uncached:100,cacheRead:200,cacheWrite:0,output:50,partial:false,timeBasis:'request-start'},
+  {id:recUnsupported,at:t1,model:'Custom Model',uncached:100,cacheRead:0,cacheWrite:0,output:80,partial:true,timeBasis:'request-start'},
+ ]);
+
+ const doc=JSON.parse(await readFile(file,'utf8'));
+ assert.deepEqual(doc.metadata,{source:'remote-manual',projectName:'keep-meta',note:'persist'});
+ assert.equal(doc.isLegacy,true);
+ assert.equal(doc.id,id);
+ assert.equal(doc.hash,scope(id));
+
+ const byId=new Map(doc.records.map(r=>[r.id,r]));
+ assert.equal(byId.get(recMono).output,2000);
+ assert.equal(byId.get(recMono).model,'Gemini 4 Neon (High)');
+ assert.equal(byId.get(recMono).at,t1);
+ assert.equal(byId.get(recMono).timeBasis,'request-start');
+ assert.equal(byId.get(recMono).partial,false);
+
+ assert.equal(byId.get(recFill).output,2000);
+ assert.equal(byId.get(recFill).cacheRead,900);
+ assert.equal(byId.get(recFill).at,t1);
+ assert.equal(byId.get(recFill).partial,false);
+
+ assert.equal(byId.get(recTie).model,'Gemini 4 Neon (High)');
+ assert.equal(byId.get(recTie).at,t2);
+ assert.equal(byId.get(recTie).timeBasis,'request-start');
+
+ assert.equal(byId.get(recUnsupported).output,80);
+ assert.equal(byId.get(recUnsupported).partial,true);
+
+ assert.equal(byId.get(recStillNull).output,null);
+ assert.equal(byId.get(recStillNull).partial,true);
+});
+
+test('extractRequestIdentity and usageRecords do not collide on empty stepIndices: []',()=>{
+ const first=extractRequestIdentity({stepIndices:[],chatModel:{usage:{}}}, {index:0,conversationId:id,fallback:'conversation'});
+ const second=extractRequestIdentity({stepIndices:[],chatModel:{usage:{}}}, {index:1,conversationId:id,fallback:'conversation'});
+ assert.equal(first.key,`fallback:${id}:[0]:undated`);
+ assert.equal(second.key,`fallback:${id}:[1]:undated`);
+ assert.notEqual(first.hash,second.hash);
+ const populated=extractRequestIdentity({stepIndices:[3,4],chatModel:{usage:{}}}, {index:0,conversationId:id,fallback:'conversation'});
+ assert.equal(populated.key,`fallback:${id}:[3,4]:undated`);
+
+ const rows=usageRecords({
+  trajectory:{
+   steps:[],
+   generatorMetadata:[
+    {stepIndices:[],chatModel:{modelDisplayName:'Gemini 4 Neon (High)',usage:{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'10',outputTokens:'20'}}},
+    {stepIndices:[],chatModel:{modelDisplayName:'Gemini 4 Neon (High)',usage:{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'30',outputTokens:'40'}}},
+   ],
+  },
+ },id);
+ assert.equal(rows.length,2);
+ assert.notEqual(rows[0].id,rows[1].id);
+});
+
+test('usageRecords marks partial when uncached is 0 and cacheRead or cacheWrite > 0 on unsupported provider',()=>{
+ const readUnsupported=usageRecords(raw({
+  usage:{apiProvider:'API_PROVIDER_UNKNOWN',inputTokens:'0',cacheReadTokens:'500',cacheWriteTokens:'0',outputTokens:'50'},
+ }),id);
+ assert.equal(readUnsupported[0].partial,true);
+
+ const writeUnsupported=usageRecords(raw({
+  usage:{apiProvider:'API_PROVIDER_UNKNOWN',inputTokens:'0',cacheReadTokens:'0',cacheWriteTokens:'200',outputTokens:'50'},
+ }),id);
+ assert.equal(writeUnsupported[0].partial,true);
+
+ const missingProvider=usageRecords(raw({
+  usage:{apiProvider:undefined,inputTokens:'0',cacheReadTokens:'500',cacheWriteTokens:'0',outputTokens:'50'},
+ }),id);
+ assert.equal(missingProvider[0].partial,true);
+
+ const supported=usageRecords(raw({
+  usage:{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'0',cacheReadTokens:'500',cacheWriteTokens:'0',outputTokens:'50'},
+ }),id);
+ assert.equal(supported[0].partial,false);
+});
+
+test('addManualUsage rejects negative and invalid numeric token fields without writing corrupt rows',async t=>{
+ const ledger=await fixture(t);
+ const badPayloads=[
+  {tokens:{prompt:-1}},
+  {prompt:-1},
+  {tokens:{prompt:100},prompt:-5},
+  {tokens:{candidates:-1}},
+  {candidates:-1},
+  {output:-1},
+  {tokens:{total:-1}},
+  {total:-1},
+  {cacheRead:-1},
+  {cacheWrite:-1},
+  {prompt:1.5},
+  {output:Number.NaN},
+  {total:Number.MAX_SAFE_INTEGER+1},
+  {prompt:Number.MAX_SAFE_INTEGER,output:1},
+ ];
+ for(const payload of badPayloads){
+  await assert.rejects(()=>ledger.addManualUsage(account,payload),/Invalid manual usage token count/);
+ }
+ const summary=await ledger.summary(account);
+ assert.equal(summary.unreadableFiles,0);
+ assert.equal(summary.totalTokens,0);
+
+ const validZero=await ledger.addManualUsage(account,{id:'manual-zero',prompt:0,output:0,cacheRead:0,cacheWrite:0,model:'Manual'});
+ assert.equal(validZero.tokens.total,0);
+ assert.equal((await ledger.summary(account)).unreadableFiles,0);
+});
+
+test('baseModelName formats gemini-4-neon as Gemini 4 Neon',()=>{
+ assert.equal(baseModelName('gemini-4-neon'),'Gemini 4 Neon');
+ assert.equal(baseModelName('gemini-4-neon-high'),'Gemini 4 Neon');
+ assert.equal(baseModelName('gemini-4-neon-xhigh'),'Gemini 4 Neon');
+ assert.equal(baseModelName('Gemini 4 Neon (High)'),'Gemini 4 Neon');
 });

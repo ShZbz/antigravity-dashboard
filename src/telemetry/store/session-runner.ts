@@ -272,9 +272,20 @@ export async function runSessionPoll(
     if (sameRaw && !host.usagePersistenceError && !host.persistenceError) {
       const prev = entry.data!;
       let nextTranscript = prev.transcriptStats;
-      try { if (scope && host.transcripts) nextTranscript = host.transcripts.request(scope, id, raw); } catch {}
+      try { if (scope && host.transcripts) nextTranscript = host.transcripts.request(scope, id, raw, { sameRaw: true }); } catch {}
       const { taskUsage: nextTaskUsage, delegatedConversations: nextDelegated } = await resolveTaskUsageIn(
-        host, scope, epoch, id, raw, { existingData: prev, force, current },
+        host,
+        scope,
+        epoch,
+        id,
+        raw,
+        {
+          existingData: prev,
+          force,
+          current,
+          planModel: entry.baseMetrics?.planModel ?? prev.planModel ?? null,
+          activeModel: entry.baseMetrics?.activeModel ?? prev.activeModel ?? null,
+        },
       );
       if (!current()) throw new Error('后台已重新连接，请等待刷新');
       if (sameTranscriptStats(nextTranscript, prev.transcriptStats) && sameTaskUsage(nextTaskUsage, prev.taskUsage) && sameStringList(nextDelegated, prev.delegatedConversations)) {
@@ -308,7 +319,18 @@ export async function runSessionPoll(
     // Optional background I/O cannot delay or fail the core metrics request.
     try { if (scope && host.transcripts) fresh.transcriptStats = host.transcripts.request(scope, id, raw); } catch {}
     const { taskUsage, delegatedConversations } = await resolveTaskUsageIn(
-      host, scope, epoch, id, raw, { existingData: entry.data, force, current },
+      host,
+      scope,
+      epoch,
+      id,
+      raw,
+      {
+        existingData: entry.data,
+        force,
+        current,
+        planModel: baseMetrics.planModel ?? null,
+        activeModel: baseMetrics.activeModel ?? null,
+      },
     );
     if (!current()) throw new Error('后台已重新连接，请等待刷新');
     if (taskUsage) fresh.taskUsage = taskUsage;

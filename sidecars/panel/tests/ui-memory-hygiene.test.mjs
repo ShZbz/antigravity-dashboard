@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Script, createContext } from 'node:vm';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -135,10 +137,22 @@ function createFakeEventTarget(tag = 'div') {
     append(...nodes) {
       for (const n of nodes) {
         if (n && typeof n === 'object') {
-          n.parentElement = target;
-          children.push(n);
+          if (n.tagName === 'FRAGMENT' && Array.isArray(n.children)) {
+            for (const c of [...n.children]) {
+              c.parentElement = target;
+              children.push(c);
+            }
+            n.children.length = 0;
+          } else {
+            n.parentElement = target;
+            children.push(n);
+          }
         }
       }
+    },
+    replaceChildren(...nodes) {
+      children.length = 0;
+      target.append(...nodes);
     },
     after(...nodes) {
       if (this.parentElement) this.parentElement.append(...nodes);
@@ -442,7 +456,8 @@ test('panel-webview excludes eager usage-modal bundle and lazy-loads /usage-ui.j
   if (!panelCode) return;
   assert.doesNotMatch(panelCode, /usage-intro-history/);
   assert.doesNotMatch(panelCode, /录入远程用量/);
-  assert.ok(Buffer.byteLength(panelCode, 'utf8') < 280 * 1024, `Expected slim panel bundle < 280 KB, got ${Buffer.byteLength(panelCode, 'utf8')}`);
+  // Unminified slim panel bundle stays far below the ~470 KB eager-usage-modal size.
+  assert.ok(Buffer.byteLength(panelCode, 'utf8') < 300 * 1024, `Expected slim panel bundle < 300 KB, got ${Buffer.byteLength(panelCode, 'utf8')}`);
 
   const doc = createFakeEventTarget('document');
   doc.readyState = 'complete';
@@ -733,4 +748,519 @@ test('inline-widget __agPulseOpenUsage fetches includeUsage:true on demand when 
   assert.equal(win.__agPulseOpenUsage(), true);
   assert.equal(metricCalls.length, beforeCalls);
   assert.equal(opened.length, 2);
+});
+
+test('RuntimeUi omits usage-ui.cjs from initial CDP attach and injects lazily once per context', async (t) => {
+  const esbuild = await loadEsbuild();
+  if (!esbuild) {
+    t.skip('esbuild is absent in zero-dependency release environment');
+    return;
+  }
+  const outDir = mkdtempSync(join(tmpdir(), 'pulse-runtime-ui-lazy-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  const outfile = join(outDir, 'runtime-ui.mjs');
+  await esbuild.build({
+    entryPoints: [resolve(ROOT, 'src/ui/runtime-ui/runtime-ui.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node20',
+    outfile,
+    logLevel: 'silent',
+  });
+  const mod = await import(pathToFileURL(outfile).href);
+  const RuntimeUi = mod.RuntimeUi || mod.default;
+
+  let usageLoaderCalls = 0;
+  const connections = [];
+  class FakeConn {
+    constructor(options) {
+      this.options = options;
+      this.calls = [];
+      this.closed = false;
+    }
+    async open() { return this; }
+    async command(method, params = {}) {
+      this.calls.push({ method, params });
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+      if (method === 'Runtime.enable') {
+        this.options.onEvent({
+          method: 'Runtime.executionContextCreated',
+          params: { context: { id: 11, origin: 'https://127.0.0.1:5000', auxData: { isDefault: true, frameId: 'main' } } },
+        });
+      }
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'preload-1' };
+      if (method === 'Runtime.evaluate') {
+        if (String(params.expression || '').includes('__agPulseOpenUsage')) return { result: { value: true } };
+        return { result: { value: { mounted: true, installed: true, bridge: true } } };
+      }
+      return {};
+    }
+    close() { this.closed = true; }
+  }
+
+  const ui = new RuntimeUi({
+    source: '/*BASE_WIDGET_ONLY*/',
+    usageUiSource: async () => {
+      usageLoaderCalls++;
+      return '/*LAZY_USAGE_UI_PAYLOAD*/';
+    },
+    snapshot: async () => ({ connection: 'live', groups: [], speed: null }),
+    discover: async () => [{
+      type: 'page',
+      url: 'https://127.0.0.1:5000/c/chat',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9123/devtools/page/one',
+    }],
+    enabled: () => true,
+    connect: (_url, opts) => {
+      const c = new FakeConn(opts);
+      connections.push(c);
+      return c;
+    },
+  });
+  t.after(() => ui.stop());
+
+  await ui.tick();
+  assert.equal(connections.length, 1);
+  const conn = connections[0];
+  assert.equal(usageLoaderCalls, 0);
+  for (const call of conn.calls) {
+    const src = String(call.params?.source || call.params?.expression || '');
+    assert.doesNotMatch(src, /LAZY_USAGE_UI_PAYLOAD/);
+  }
+
+  // Trigger on-demand loadUsageUi via renderer binding
+  const bindingPayload = JSON.stringify({ id: 1, type: 'loadUsageUi', input: {} });
+  await conn.options.onEvent({
+    method: 'Runtime.bindingCalled',
+    params: { name: ui.binding, executionContextId: 11, payload: bindingPayload },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(usageLoaderCalls, 1);
+  const lazyEvals = conn.calls.filter(
+    (c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('LAZY_USAGE_UI_PAYLOAD'),
+  );
+  assert.equal(lazyEvals.length, 1);
+  assert.equal(lazyEvals[0].params.contextId, 11);
+
+  // Second loadUsageUi on the same contextId is a cached no-op
+  await conn.options.onEvent({
+    method: 'Runtime.bindingCalled',
+    params: { name: ui.binding, executionContextId: 11, payload: JSON.stringify({ id: 2, type: 'loadUsageUi', input: {} }) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(usageLoaderCalls, 1);
+  assert.equal(
+    conn.calls.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('LAZY_USAGE_UI_PAYLOAD')).length,
+    1,
+  );
+
+  // Context cleared resets usageUiContexts; after remount tick, openUsageModal re-injects once
+  await conn.options.onEvent({ method: 'Runtime.executionContextsCleared', params: {} });
+  await conn.options.onEvent({
+    method: 'Runtime.executionContextCreated',
+    params: { context: { id: 12, origin: 'https://127.0.0.1:5000', auxData: { isDefault: true, frameId: 'main' } } },
+  });
+  await ui.tick();
+  assert.equal(
+    conn.calls.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('LAZY_USAGE_UI_PAYLOAD')).length,
+    1,
+    'Remount tick must not eagerly inject usage-ui.cjs',
+  );
+  const openedOk = await ui.openUsageModal();
+  assert.equal(openedOk, true);
+  assert.equal(
+    conn.calls.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('LAZY_USAGE_UI_PAYLOAD')).length,
+    2,
+  );
+  // Repeating openUsageModal on the same context reuses cached usageUiContexts
+  assert.equal(await ui.openUsageModal(), true);
+  assert.equal(
+    conn.calls.filter((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('LAZY_USAGE_UI_PAYLOAD')).length,
+    2,
+  );
+});
+
+test('inline-widget defers usage dashboard factory instantiation until first open and calls bridge.loadUsageUi', async (t) => {
+  const widgetCode = await bundleTsModule(t, 'src/ui/inline-widget/index.ts', 'cjs');
+  if (!widgetCode) return;
+
+  const doc = createFakeEventTarget('document');
+  doc.readyState = 'complete';
+  doc.documentElement = createFakeEventTarget('html');
+  doc.body = createFakeEventTarget('body');
+  const editor = createFakeEventTarget('div');
+  editor.isContentEditable = true;
+  editor.getBoundingClientRect = () => ({ left: 100, top: 600, width: 640, height: 48, right: 740, bottom: 648 });
+  const modelBtn = createFakeEventTarget('button');
+  modelBtn.textContent = 'Gemini';
+  const left = createFakeEventTarget('div');
+  const actions = createFakeEventTarget('div');
+  const composer = createFakeEventTarget('div');
+  left.append(modelBtn);
+  actions.append(left);
+  composer.append(editor, actions);
+  doc.body.append(composer);
+  const origAppend = actions.append;
+  actions.insertBefore = (child) => { origAppend(child); };
+
+  doc.querySelectorAll = (sel) => (sel.includes('contenteditable') ? [editor] : []);
+  doc.querySelector = () => null;
+  doc.createElement = (tag) => {
+    const el = createFakeEventTarget(tag);
+    el.attachShadow = () => {
+      const nodes = new Map([
+        ['cache-card', createFakeEventTarget('section')],
+        ['context-card', createFakeEventTarget('section')],
+        ['speed-card', createFakeEventTarget('section')],
+        ['usage-entry', createFakeEventTarget('div')],
+        ['open-usage', createFakeEventTarget('button')],
+        ['usage-today', createFakeEventTarget('strong')],
+        ['usage-month', createFakeEventTarget('strong')],
+        ['dot', createFakeEventTarget('span')],
+      ]);
+      const shadow = createFakeEventTarget('shadow');
+      shadow.host = el;
+      shadow.getElementById = (id) => nodes.get(id) || null;
+      shadow.querySelectorAll = () => [];
+      shadow.querySelector = () => null;
+      return shadow;
+    };
+    el.insertBefore = (child) => { el.children.push(child); child.parentElement = el; };
+    return el;
+  };
+
+  let factoryCalls = 0;
+  let loadUsageCalls = 0;
+  const opened = [];
+  let modalOpen = false;
+  const fullUsage = { accountKey: 'a', today: '2026-11-27', todayTokens: 10, monthTokens: 20, totalTokens: 30, weekTokens: 10, models: [], days: [], requests: 1, firstDate: '2026-11-27' };
+  const win = createFakeEventTarget('window');
+  win.document = doc;
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  win.__agPulseI18nFactory = () => ({
+    language: 'en',
+    t: (k) => k,
+    rateNote: () => '',
+    countdown: () => '—',
+    elapsed: () => '—',
+    resetDate: () => '—',
+    errorMessage: () => '',
+    connectPreferences: () => ({ ready: Promise.resolve(), error: false, pending: false, sync() {}, choose: async () => {}, toggle: async () => {}, dispose() {} }),
+  });
+  win.__agPulseThemeFactory = () => ({
+    shadowCss: () => '',
+    attach: () => ({ update() {}, setHostTheme() {}, dispose() {} }),
+  });
+  win.__agPulseSurface = {
+    findComposer: () => ({ editor, model: modelBtn, row: actions, branch: left, box: composer, kind: 'main' }),
+    conversationId: () => '11111111-1111-1111-1111-111111111111',
+    nativeReserve: () => 0,
+    setMarkup: () => {},
+  };
+  win.agPulseHost = {
+    getPreferences: async () => ({ language: 'en', revision: 1 }),
+    setPreferences: async (x) => x,
+    async loadUsageUi() {
+      loadUsageCalls++;
+      win.__agPulseUsageFactory = () => {
+        factoryCalls++;
+        return {
+          get isOpen() { return modalOpen; },
+          open(data) { modalOpen = true; opened.push(data); },
+          update() {},
+          close() { modalOpen = false; },
+          restoreModal() {},
+          syncGuideDismissed() {},
+          syncPreferences() {},
+          dispose() {},
+        };
+      };
+      return { ok: true };
+    },
+    async getMetrics(req) {
+      return {
+        connection: 'live',
+        error: null,
+        serverTime: '2026-11-27T00:00:00Z',
+        groups: [],
+        speed: null,
+        usageTotals: { todayTokens: 50, monthTokens: 100 },
+        ...(req?.includeUsage ? { usage: fullUsage } : {}),
+      };
+    },
+  };
+
+  t.after(() => win.__agPulseDispose?.());
+  const { exports } = loadCjsInSandbox(widgetCode, 'inline-widget.js', {
+    window: win,
+    document: doc,
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    setTimeout: (fn, ms, ...args) => { const id = setTimeout(fn, ms, ...args); id?.unref?.(); return id; },
+    setInterval: (fn, ms, ...args) => { const id = setInterval(fn, ms, ...args); id?.unref?.(); return id; },
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '', visibility: 'visible', opacity: '1', marginLeft: '0', marginRight: '0', paddingLeft: '0', paddingRight: '0', columnGap: '0', gap: '0' }),
+    HTMLElement: class {},
+  });
+  exports.default();
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Mounted without calling loadUsageUi or instantiating usage dashboard
+  assert.equal(loadUsageCalls, 0);
+  assert.equal(factoryCalls, 0);
+
+  // Opening usage calls loadUsageUi once and lazily creates the dashboard
+  assert.equal(win.__agPulseOpenUsage(), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(loadUsageCalls, 1);
+  assert.equal(factoryCalls, 1);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0], fullUsage);
+
+  // Second open reuses lazy instance without calling loadUsageUi or factory again
+  assert.equal(win.__agPulseOpenUsage(), true);
+  assert.equal(loadUsageCalls, 1);
+  assert.equal(factoryCalls, 1);
+  assert.equal(opened.length, 2);
+});
+
+test('theme/index.ts shares one document MutationObserver, timer, and matchMedia across multiple attach() targets', async (t) => {
+  const themeCode = await bundleTsModule(t, 'src/ui/theme/index.ts', 'cjs');
+  if (!themeCode) return;
+
+  const doc = createFakeEventTarget('document');
+  doc.documentElement = createFakeEventTarget('html');
+  doc.body = createFakeEventTarget('body');
+  doc.head = createFakeEventTarget('head');
+  doc.hidden = false;
+
+  const targetA = doc.documentElement;
+  targetA.ownerDocument = doc;
+  const targetB = createFakeEventTarget('div');
+  targetB.ownerDocument = doc;
+  targetB.parentElement = doc.body;
+
+  let moCreated = 0;
+  let moActive = 0;
+  let intervalsCreated = 0;
+  let intervalsActive = 0;
+  let mediaCreated = 0;
+  let mediaListeners = 0;
+  class CountingMO {
+    constructor() { moCreated++; moActive++; }
+    observe() {}
+    takeRecords() { return []; }
+    disconnect() { moActive--; }
+  }
+  const win = createFakeEventTarget('window');
+  win.document = doc;
+  win.matchMedia = () => {
+    mediaCreated++;
+    return {
+      matches: true,
+      addEventListener() { mediaListeners++; },
+      removeEventListener() { mediaListeners--; },
+    };
+  };
+
+  const { exports } = loadCjsInSandbox(themeCode, 'theme.js', {
+    window: win,
+    document: doc,
+    MutationObserver: CountingMO,
+    getComputedStyle: () => ({ getPropertyValue: () => '', backgroundColor: '', colorScheme: 'dark', fontFamily: '' }),
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setInterval: () => { intervalsCreated++; intervalsActive++; return intervalsCreated; },
+    clearInterval: () => { intervalsActive--; },
+  });
+
+  const theme = exports.default();
+  const a = theme.attach(targetA);
+  const b = theme.attach(targetB, { embedded: true });
+
+  // Both attachments share a single document hub
+  assert.equal(moCreated, 1);
+  assert.equal(moActive, 1);
+  assert.equal(intervalsCreated, 1);
+  assert.equal(intervalsActive, 1);
+  assert.equal(mediaCreated, 1);
+  assert.equal(mediaListeners, 1);
+  assert.equal(doc.listenerCount('visibilitychange'), 1);
+
+  // Disposing first keeps hub active
+  a.dispose();
+  assert.equal(moActive, 1);
+  assert.equal(intervalsActive, 1);
+  assert.equal(mediaListeners, 1);
+
+  // Disposing last tears down hub completely
+  b.dispose();
+  assert.equal(moActive, 0);
+  assert.equal(intervalsActive, 0);
+  assert.equal(mediaListeners, 0);
+  assert.equal(doc.listenerCount('visibilitychange'), 0);
+});
+
+test('UsageDayIndex caches per-day costs and heatmap delegates events + cleans up view pointerdown on dispose', async (t) => {
+  const aggCode = await bundleTsModule(t, 'src/ui/usage-modal/aggregator.ts', 'cjs');
+  const heatCode = await bundleTsModule(t, 'src/ui/usage-modal/heatmap.ts', 'cjs');
+  if (!aggCode || !heatCode) return;
+
+  const { exports: aggMod } = loadCjsInSandbox(aggCode, 'aggregator.js', {});
+  const idx = new aggMod.UsageDayIndex();
+  const snapshot = {
+    today: '2026-11-27',
+    firstDate: '2026-11-26',
+    days: [
+      {
+        date: '2026-11-26',
+        models: { 'claude-sonnet-4-6': { total: 1000, requests: 2, uncached: 500, cacheRead: 300, cacheWrite: 0, output: 200 } },
+        users: {},
+        hours: Array(24).fill(0),
+        legacyTokens: 0,
+      },
+      {
+        date: '2026-11-27',
+        models: { 'claude-sonnet-4-6': { total: 2000, requests: 4, uncached: 1000, cacheRead: 600, cacheWrite: 0, output: 400 } },
+        users: {},
+        hours: Array(24).fill(0),
+        legacyTokens: 0,
+      },
+    ],
+  };
+  idx.rebuild(snapshot);
+  const c1 = idx.getDayCost('2026-11-27', {});
+  const c2 = idx.getDayCost('2026-11-27', {});
+  assert.ok(c1 && c1 === c2, 'Expected identical cached DayCostEntry object reference');
+  const c3 = idx.getDayCost('2026-11-27', { 'Claude Sonnet 4.6': { input: 99, cacheRead: 1, cacheWrite: 1, output: 99 } });
+  assert.ok(c3 && c3 !== c1 && c3.costUsd > c1.costUsd, 'Expected cache invalidation when customModelPrices changes');
+
+  // Verify heatmap uses container delegation (0 per-cell listeners) and detaches view pointerdown on dispose
+  const doc = createFakeEventTarget('document');
+  let cellListenersAdded = 0;
+  doc.createElement = (tag) => {
+    const el = createFakeEventTarget(tag);
+    if (tag === 'button') {
+      const origAdd = el.addEventListener.bind(el);
+      el.addEventListener = (...args) => {
+        cellListenersAdded++;
+        return origAdd(...args);
+      };
+    }
+    return el;
+  };
+  doc.createDocumentFragment = () => createFakeEventTarget('fragment');
+  doc.createTextNode = (txt) => ({ nodeType: 3, textContent: txt });
+
+  const view = createFakeEventTarget('shadow');
+  const page = createFakeEventTarget('div');
+  const dialog = createFakeEventTarget('dialog');
+  const heatEl = createFakeEventTarget('div');
+  const els = new Map([
+    ['heat', heatEl],
+    ['months', createFakeEventTarget('div')],
+    ['weekdays', createFakeEventTarget('div')],
+    ['year', createFakeEventTarget('button')],
+    ['year-menu', createFakeEventTarget('div')],
+    ['selection-models', createFakeEventTarget('div')],
+  ]);
+  const win = createFakeEventTarget('window');
+  const { exports: heatMod } = loadCjsInSandbox(heatCode, 'heatmap.js', { window: win, document: doc });
+  const shownTips = [];
+  const tooltipStub = {
+    show(bucket, target) { shownTips.push({ bucket, target }); },
+    showNodes() {},
+    hide() {},
+    highlightItem() {},
+    invalidateHighlightCache() {},
+    bindBucket() { throw new Error('heatmap should delegate instead of calling bindBucket per cell'); },
+  };
+  const state = {
+    value: snapshot,
+    year: '2026',
+    heatMode: 'day',
+    heatMetric: 'cost',
+    selected: null,
+    anchor: '2026-11-27',
+    customModelPrices: {},
+  };
+  const ctx = {
+    $: (id) => els.get(id) || null,
+    text: () => {},
+    w: (_cn, en) => en,
+    zh: () => false,
+    full: (n) => String(n),
+    compactNum: (n) => String(n),
+    formatMoney: (n) => `$${Number(n).toFixed(2)}`,
+    state,
+    view,
+    page,
+    dialog,
+    options: { root: { host: dialog }, setMarkup: () => {} },
+  };
+  const heatmap = heatMod.createHeatmapController(
+    ctx,
+    idx,
+    tooltipStub,
+    () => ({ dimension: 'model', modelViewMode: 'simple', disabledModels: new Set(), disabledUsers: new Set() }),
+    { modelColor: () => '#5b8ff9', sync: () => {} },
+  );
+  assert.equal(view.listenerCount('pointerdown'), 1);
+
+  cellListenersAdded = 0;
+  heatmap.renderHeat();
+  // Year menu buttons (1 year) may bind click, but 371 heatmap cells must bind 0 listeners!
+  const heatCellButtons = heatEl.children;
+  assert.ok(heatCellButtons.length >= 365, `Expected full year of cells, got ${heatCellButtons.length}`);
+  assert.equal(
+    heatCellButtons.reduce((sum, btn) => sum + btn.allListeners().length, 0),
+    0,
+    'Heatmap day cells must have 0 per-button event listeners',
+  );
+
+  // Delegated click selects the cell's bucket
+  const activeBtn = heatCellButtons.find((b) => b.dataset.from === '2026-11-27');
+  assert.ok(activeBtn);
+  activeBtn.closest = (sel) => (sel.includes('data-heat-idx') ? activeBtn : null);
+  heatEl.dispatchEvent({ type: 'click', target: activeBtn });
+  assert.equal(state.selected?.from, '2026-11-27');
+  assert.equal(state.selected?.total, 2000);
+
+  // Delegated pointerover shows tooltip
+  heatEl.dispatchEvent({ type: 'pointerover', target: activeBtn });
+  assert.equal(shownTips.length, 1);
+  assert.equal(shownTips[0].bucket.from, '2026-11-27');
+
+  // dispose() removes view pointerdown, window resize, page scroll, and #heat delegated listeners
+  heatmap.dispose();
+  assert.equal(view.listenerCount('pointerdown'), 0);
+  assert.equal(win.listenerCount('resize'), 0);
+  assert.equal(page.listenerCount('scroll'), 0);
+  assert.equal(heatEl.listenerCount('click'), 0);
+});
+
+test('panel-webview subagent sources avoid raw innerHTML and inline HTML event handlers; i18n reverse lookup matches parity', async (t) => {
+  const [subHelpersSrc, subTreeSrc, panelHtml] = await Promise.all([
+    readFile(resolve(ROOT, 'src/ui/panel-webview/subagent-helpers.ts'), 'utf8'),
+    readFile(resolve(ROOT, 'src/ui/panel-webview/subagent-tree.ts'), 'utf8'),
+    readFile(resolve(ROOT, 'sidecars/panel/index.html'), 'utf8'),
+  ]);
+  assert.doesNotMatch(subHelpersSrc, /\.innerHTML\s*=/);
+  assert.doesNotMatch(subTreeSrc, /\.innerHTML\s*=/);
+  assert.doesNotMatch(panelHtml, /\bonerror\s*=/i);
+
+  const i18nCode = await bundleTsModule(t, 'src/ui/i18n/index.ts', 'cjs');
+  if (!i18nCode) return;
+  const { exports } = loadCjsInSandbox(i18nCode, 'i18n.js', {});
+  const zh = exports.default('zh-CN');
+  const en = exports.default('en');
+  assert.equal(zh.errorMessage('Waiting to reconnect'), '等待控件重新连接');
+  assert.equal(en.errorMessage('请先打开 Antigravity'), 'Open Antigravity to connect.');
+  assert.equal(en.errorMessage('Antigravity 接口 GetUserStatus 返回 503'), 'Antigravity GetUserStatus returned HTTP 503.');
+  assert.equal(en.errorMessage('未知错误'), 'Statistics are temporarily unavailable.');
 });

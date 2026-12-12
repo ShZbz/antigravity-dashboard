@@ -30,13 +30,14 @@ lifecycle_lock, linked = _lock_module.lifecycle_lock, _lock_module.linked
 # REPO source configuration:
 # Upstream repository: 'ATtacK030130/antigrative-dashboard' (formerly 'YOU-SHOULD-KNOW-ME/antigrative-dashboard')
 REPO = 'ShZbz/antigravity-dashboard'
-RUNTIME = ('assets', 'compat', 'sidecars', 'plugin.json')
+RUNTIME = ('assets', 'compat', 'mcp', 'sidecars', 'mcp_config.json', 'plugin.json')
 class RollbackError(RuntimeError):
     pass
 
 
 PRIVATE = {'data', 'history-v1', 'usage-v1', 'timeline-v1', 'sdk'}
-REQUIRED = ('plugin.json', 'compat/inline-widget.cjs', 'compat/runtime-ui.mjs',
+REQUIRED = ('plugin.json', 'mcp_config.json', 'mcp/server.mjs', 'mcp/apps/usage.html',
+            'compat/inline-widget.cjs', 'compat/runtime-ui.mjs',
             'compat/i18n.cjs', 'compat/theme.cjs', 'sidecars/panel/main.mjs',
             'sidecars/panel/metrics.mjs', 'sidecars/panel/history.mjs', 'assets/logo.svg')
 MAX_ZIP = 64 * 1024 * 1024
@@ -385,7 +386,7 @@ def install_staged(stage, target, backup, current, expected, fault=None, progres
     shutil.copytree(backup, working / 'recovery-backup')
     # Preserve old sidecar-local preferences/statistics if an older installer
     # stored them inside its runtime instead of the current external data root.
-    for name in RUNTIME[:3]:
+    for name in RUNTIME:
         old = target / name
         if old.is_dir():
             for directory, dirs, _ in os.walk(old):

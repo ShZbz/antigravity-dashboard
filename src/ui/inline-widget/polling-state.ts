@@ -303,7 +303,6 @@ export class WidgetPollingState {
     ] as const) {
       const b = group?.windows?.[windowKey];
       const resetAt = b?.available ? b.resetAt : null;
-      setText(root.getElementById(`${name}-timer`), language.countdown(resetAt, Date.now(), true));
       setText(root.getElementById(`${name}-countdown`), language.countdown(resetAt));
       if (resetAt && Date.parse(resetAt) <= Date.now() && Date.now() - this.lastExpiredRefresh > 30000) {
         this.lastExpiredRefresh = Date.now();

@@ -85,10 +85,33 @@ export const states: readonly CliAgentState[] = [
 ];
 
 const BUSY_STATES = new Set<string>(['thinking', 'working', 'tool_use', 'initializing']);
-const VERIFIED_CLI_VERSIONS = new Set<string>(['1.3.2', '1.3.3']);
+const VERIFIED_CLI_VERSIONS = new Set<string>(['1.3.2', '1.3.3', '1.5.20']);
 
-// Empirical statusLine policy: Sonnet 4.6 / GPT-OSS 120B / Gemini 3.8 Flash High,
-// cache writes zero. Do not reuse desktop or cumulative token semantics.
+function matchesVerified15Model(identity: string): boolean {
+  const s = identity.trim();
+  return (
+    /^claude(?:-| )(?:sonnet|opus)(?:-| )(?:4(?:-|\.)6|5(?:-|\.)5)(?:-(?:thinking|high|medium|low)| \((?:thinking|high|medium|low)\))?(?:-\d{8})?$/i.test(
+      s,
+    ) ||
+    /^gpt-oss(?:-| )120b(?:-(?:high|medium|low)| \((?:high|medium|low)\))?$/i.test(s) ||
+    /^gemini(?:-| )3(?:-|\.)(?:7|8)(?:-| )flash(?:-(?:n|tiered))?(?:-(?:high|medium|low)| \((?:high|medium|low)\))?$/i.test(
+      s,
+    ) ||
+    /^gemini(?:-| )3(?:-|\.)5(?:-| )flash(?:-| )lite(?:-(?:high|medium|low)| \((?:high|medium|low)\))?$/i.test(
+      s,
+    ) ||
+    /^gemini(?:-| )4(?:-| )(?:argon|hydrogen|carbon|neon)(?:-(?:s|c|trial|tiered))?(?:-(?:xhigh|high|medium|low)| \((?:xhigh|high|medium|low)\))?$/i.test(
+      s,
+    ) ||
+    /^(?:orchestrator \((?:argon|neon)\)|orchestrator-(?:argon|neon)|gemini-pro-orchestrator-(?:g1-pro|neon))$/i.test(
+      s,
+    )
+  );
+}
+
+// Empirical statusLine policy: cache writes zero. CLI 1.3.2 / 1.3.3 keep their
+// original tested models; CLI 1.5.20 covers the current separate-input family
+// catalog verified against official docs and local CLI/host SQLite trajectories.
 function cacheRate(
   model: Record<string, unknown>,
   version: unknown,
@@ -132,7 +155,10 @@ function cacheRate(
   const gemini =
     typeof identity === 'string' &&
     /^(?:gemini-3\.8-flash-high|gemini 3\.8 flash \(high\))$/i.test(identity);
-  const supported = sonnet || gpt || (gemini && version === '1.3.3');
+  const supported =
+    version === '1.5.20'
+      ? typeof identity === 'string' && matchesVerified15Model(identity)
+      : sonnet || gpt || (gemini && version === '1.3.3');
   if (!supported) return unavailable('unverified-model');
   return {
     percentage: (read / total) * 100,

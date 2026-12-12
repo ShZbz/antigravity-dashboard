@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { readFile, readdir, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import * as nativeBridge from '../platform/native-bridge.ts';
+import { tryDiscoverWin32ProcessesJson } from '../platform/native-bridge.ts';
+import { mapPool } from '../shared/runtime-utils.ts';
 
 export interface DiscoveredProcessRow {
   ProcessId: number;
@@ -49,24 +50,6 @@ interface RawNetTcpItem {
 const exec = promisify(execFile) as unknown as CommandRunner;
 const LANGUAGE_SERVER_RE =
   /(?:^|[\/\\])language_server(?:_(?:linux|macos|darwin)(?:_(?:x64|arm64))?)?(?:\.exe)?(?:\s|$)/;
-
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const worker = async (): Promise<void> => {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      results[idx] = await fn(items[idx], idx);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 
 /**
  * Parse macOS `ps` output into standalone `language_server` process rows for `uid`.
@@ -151,7 +134,7 @@ export async function linuxPorts(pid: number | string, { proc = '/proc' }: Linux
       }
     })),
   ]);
-  const links = await mapLimit(fds, 32, async (fd) => {
+  const links = await mapPool(fds, 32, async (fd) => {
     try {
       return await readlink(join(fdDir, fd));
     } catch {
@@ -265,9 +248,7 @@ async function discoverWin32Processes(
   nativeDiscover?: () => string | null,
 ): Promise<DiscoveredProcess[]> {
   if (process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1' && (nativeDiscover || run === exec)) {
-    const tryNative =
-      nativeDiscover ??
-      (nativeBridge as { tryDiscoverWin32ProcessesJson?: () => string | null }).tryDiscoverWin32ProcessesJson;
+    const tryNative = nativeDiscover ?? tryDiscoverWin32ProcessesJson;
     if (typeof tryNative === 'function') {
       try {
         const rawJson = tryNative();
@@ -342,7 +323,7 @@ export async function discoverProcesses({
   }
   if (platform === 'linux') {
     const pids = (await readdir(proc)).filter((p) => /^\d+$/.test(p));
-    const found = await mapLimit(pids, 16, async (pid): Promise<DiscoveredProcess | null> => {
+    const found = await mapPool(pids, 16, async (pid): Promise<DiscoveredProcess | null> => {
       try {
         const status = await readFile(join(proc, pid, 'status'), 'utf8');
         if (Number(status.match(/^Uid:\s+(\d+)/m)?.[1]) !== uid) return null;

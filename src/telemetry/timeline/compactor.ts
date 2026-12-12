@@ -86,16 +86,19 @@ function sanitizeSwimlane(s: unknown): TimelineSwimlaneItem | null {
   };
 }
 
-function foldNodeTools(node: TimelineNode): boolean {
-  if (!Array.isArray(node.children) || !node.children.length) return false;
+function foldNodeTools(node: TimelineNode): number {
+  if (!Array.isArray(node.children) || !node.children.length) return 0;
   const toolChildren = node.children.filter((c) => c.kind === 'tool_group');
   if (toolChildren.length > 1) {
     let totalCount = 0, okCount = 0, errorCount = 0, dur = 0;
-    for (const tc of toolChildren) {
+    let removed = toolChildren.length - 1;
+    for (let i = 0; i < toolChildren.length; i++) {
+      const tc = toolChildren[i];
       totalCount += tc.meta?.count || 1;
       okCount += tc.meta?.okCount || 0;
       errorCount += tc.meta?.errorCount || 0;
       dur += tc.durationMs || 0;
+      if (i > 0 && tc.children.length) removed += countTimelineNodes(tc.children);
     }
     const merged: TimelineNode = {
       ...toolChildren[0],
@@ -107,85 +110,165 @@ function foldNodeTools(node: TimelineNode): boolean {
       },
     };
     node.children = [merged, ...node.children.filter((c) => c.kind !== 'tool_group')];
-    return true;
+    return removed;
   }
   if (toolChildren.length === 1 && node.kind === 'model_call') {
+    const removed = 1 + countTimelineNodes(toolChildren[0].children);
     node.meta = { ...(node.meta || {}), compactedTools: (node.meta?.compactedTools || 0) + (toolChildren[0].meta?.count || 1) };
     node.children = node.children.filter((c) => c.kind !== 'tool_group');
-    return true;
+    return removed;
   }
-  return false;
+  return 0;
 }
 
-function compactPass(nodes: TimelineNode[], target: number): boolean {
-  let count = countTimelineNodes(nodes);
-  if (count <= target) return false;
+function compactPass(nodes: TimelineNode[], target: number, initialCount?: number): { changed: boolean; count: number } {
+  let count = initialCount ?? countTimelineNodes(nodes);
+  if (count <= target) return { changed: false, count };
   let changed = false;
   // Pass 1: collapse tool_groups from oldest turns forward, keeping newest turn last
   for (let ti = 0; ti < nodes.length && count > target; ti++) {
     const stack: TimelineNode[] = [nodes[ti]];
-    while (stack.length && count > target) {
-      const cur = stack.shift()!;
-      if (foldNodeTools(cur)) { changed = true; count = countTimelineNodes(nodes); }
-      for (const ch of cur.children || []) stack.push(ch);
+    let head = 0;
+    while (head < stack.length && count > target) {
+      const cur = stack[head++];
+      const removed = foldNodeTools(cur);
+      if (removed > 0) {
+        changed = true;
+        count -= removed;
+      }
+      const chList = cur.children;
+      if (chList) {
+        for (let ci = 0; ci < chList.length; ci++) stack.push(chList[ci]);
+      }
     }
   }
   // Pass 2: collapse oldest phase children into phase summary (preserve subagent/handoff if space)
   for (let ti = 0; ti < nodes.length && count > target; ti++) {
-    for (const ch of nodes[ti].children || []) {
-      if (count <= target) break;
+    const children = nodes[ti].children;
+    if (!children) continue;
+    for (let ci = 0; ci < children.length && count > target; ci++) {
+      const ch = children[ci];
       if (ch.kind === 'phase' && ch.children.length) {
+        const removed = countTimelineNodes(ch.children);
         ch.meta = { ...(ch.meta || {}), compactedCalls: (ch.meta?.compactedCalls || 0) + ch.children.length };
         ch.children = [];
         changed = true;
-        count = countTimelineNodes(nodes);
+        count -= removed;
       }
     }
   }
   // Pass 3: drop children on oldest turns, then trim oldest turns cleanly
   for (let ti = 0; ti < nodes.length && count > target; ti++) {
     if (nodes[ti].children.length) {
+      const removed = countTimelineNodes(nodes[ti].children);
       nodes[ti].meta = { ...(nodes[ti].meta || {}), compactedChildren: nodes[ti].children.length };
       nodes[ti].children = [];
       changed = true;
-      count = countTimelineNodes(nodes);
+      count -= removed;
     }
   }
-  while (nodes.length > 1 && count > target) {
-    nodes.shift();
+  let dropTurns = 0;
+  while (nodes.length - dropTurns > 1 && count > target) {
+    const dropped = nodes[dropTurns++];
+    count -= 1 + countTimelineNodes(dropped.children);
     changed = true;
-    count = countTimelineNodes(nodes);
   }
-  return changed;
+  if (dropTurns > 0) {
+    nodes.splice(0, dropTurns);
+  }
+  return { changed, count };
+}
+
+interface CompactedTimelineMeta {
+  maxNodes: number;
+  byteLength: number;
+  json: string;
+}
+
+const compactedTimelineMeta = new WeakMap<ModelTimelineSnapshot, CompactedTimelineMeta>();
+
+export function compactTimelineWithJson(
+  rawTimeline: unknown,
+  {
+    maxNodes = MAX_TIMELINE_NODES,
+    maxBytes = MAX_TIMELINE_BYTES,
+    fallbackCascadeId,
+  }: CompactTimelineOptions & { fallbackCascadeId?: string } = {},
+): { timeline: ModelTimelineSnapshot; json: string; byteLength: number } | null {
+  if (rawTimeline && typeof rawTimeline === 'object' && !Array.isArray(rawTimeline)) {
+    const existing = compactedTimelineMeta.get(rawTimeline as ModelTimelineSnapshot);
+    if (
+      existing &&
+      existing.maxNodes <= maxNodes &&
+      existing.byteLength <= maxBytes &&
+      (rawTimeline as ModelTimelineSnapshot).savedAt === null &&
+      ((rawTimeline as ModelTimelineSnapshot).cascadeId || !fallbackCascadeId)
+    ) {
+      return {
+        timeline: rawTimeline as ModelTimelineSnapshot,
+        json: existing.json,
+        byteLength: existing.byteLength,
+      };
+    }
+  }
+  const input =
+    fallbackCascadeId &&
+    rawTimeline &&
+    typeof rawTimeline === 'object' &&
+    !Array.isArray(rawTimeline) &&
+    (!(rawTimeline as Record<string, unknown>).cascadeId || (rawTimeline as Record<string, unknown>).savedAt !== null)
+      ? {
+          ...(rawTimeline as Record<string, unknown>),
+          cascadeId: (rawTimeline as Record<string, unknown>).cascadeId || fallbackCascadeId,
+          savedAt: null,
+        }
+      : rawTimeline;
+  const safe = safeTimeline(input);
+  if (!safe) return null;
+  let truncated = safe.truncated === true;
+  let nodeCount = countTimelineNodes(safe.nodes);
+  if (nodeCount > maxNodes) {
+    const pass = compactPass(safe.nodes, maxNodes, nodeCount);
+    nodeCount = pass.count;
+    if (pass.changed) truncated = true;
+  }
+  safe.truncated = truncated;
+  let text = JSON.stringify(safe);
+  let byteLength = Buffer.byteLength(text, 'utf8');
+  while (byteLength > maxBytes) {
+    safe.truncated = true;
+    if (nodeCount > 4) {
+      const pass = compactPass(safe.nodes, Math.max(1, Math.floor(nodeCount * 0.7)), nodeCount);
+      nodeCount = pass.count;
+    } else if (safe.swimlanes.length > 8) {
+      safe.swimlanes = safe.swimlanes.filter((l) => l.kind !== 'tool').slice(-16);
+    } else if (safe.nodes.length > 1) {
+      const dropped = safe.nodes.shift()!;
+      nodeCount -= 1 + countTimelineNodes(dropped.children);
+    } else {
+      if (safe.nodes[0]) {
+        nodeCount -= countTimelineNodes(safe.nodes[0].children);
+        safe.nodes[0].children = [];
+      }
+      safe.swimlanes = safe.swimlanes.slice(0, 4);
+      text = JSON.stringify(safe);
+      byteLength = Buffer.byteLength(text, 'utf8');
+      break;
+    }
+    text = JSON.stringify(safe);
+    byteLength = Buffer.byteLength(text, 'utf8');
+  }
+  if (safe.savedAt === null) {
+    compactedTimelineMeta.set(safe, { maxNodes, byteLength, json: text });
+  }
+  return { timeline: safe, json: text, byteLength };
 }
 
 export function compactTimeline(
   rawTimeline: unknown,
-  { maxNodes = MAX_TIMELINE_NODES, maxBytes = MAX_TIMELINE_BYTES }: CompactTimelineOptions = {},
+  opts: CompactTimelineOptions = {},
 ): ModelTimelineSnapshot | null {
-  const safe = safeTimeline(rawTimeline);
-  if (!safe) return null;
-  let truncated = safe.truncated === true;
-  if (countTimelineNodes(safe.nodes) > maxNodes && compactPass(safe.nodes, maxNodes)) truncated = true;
-  safe.truncated = truncated;
-  let text = JSON.stringify(safe);
-  while (Buffer.byteLength(text, 'utf8') > maxBytes) {
-    safe.truncated = true;
-    const beforeNodes = countTimelineNodes(safe.nodes);
-    if (beforeNodes > 4) {
-      compactPass(safe.nodes, Math.max(1, Math.floor(beforeNodes * 0.7)));
-    } else if (safe.swimlanes.length > 8) {
-      safe.swimlanes = safe.swimlanes.filter((l) => l.kind !== 'tool').slice(-16);
-    } else if (safe.nodes.length > 1) {
-      safe.nodes.shift();
-    } else {
-      if (safe.nodes[0]) safe.nodes[0].children = [];
-      safe.swimlanes = safe.swimlanes.slice(0, 4);
-      break;
-    }
-    text = JSON.stringify(safe);
-  }
-  return safe;
+  return compactTimelineWithJson(rawTimeline, opts)?.timeline ?? null;
 }
 
 export function safeTimeline(value: unknown, opts: CompactTimelineOptions | null = null): ModelTimelineSnapshot | null {

@@ -20,11 +20,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const PLACEHOLDER_ROLES = new Set(['未命名会话', 'Untitled Session']);
 
-function cleanRole(value: unknown): string | null {
+export function cleanRole(value: unknown, maxLen?: number): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || PLACEHOLDER_ROLES.has(trimmed)) return null;
-  return trimmed;
+  return maxLen !== undefined ? trimmed.slice(0, maxLen) : trimmed;
 }
 
 function mergeTrajectoryMeta(

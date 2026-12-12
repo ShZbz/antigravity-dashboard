@@ -20,6 +20,7 @@ export interface DensityFitContext {
   language: WidgetLanguage;
   lastConversation: string | null;
   isUsageOpen: boolean;
+  force?: boolean;
   reserveNativeSpace: () => void;
   nativeComfortable: () => boolean;
   hide: () => void;
@@ -56,30 +57,52 @@ function canFitRibbon(
   if (composer.kind === 'subagent' && composer.anchor && intersects(composer.anchor.getBoundingClientRect())) {
     return false;
   }
-  for (const control of document.querySelectorAll(COLLISION_SELECTOR)) {
+
+  // 1. Check local composer siblings/controls only (never scan all messages in document).
+  const localScope = composer.box ?? composer.row.parentElement ?? composer.row;
+  for (const control of localScope.querySelectorAll(COLLISION_SELECTOR)) {
+    if (control === node || node.contains(control)) continue;
     const other = control.getBoundingClientRect();
     if (other.width <= 0 || other.height <= 0 || !intersects(other)) continue;
     if (control.closest('[hidden],[inert]') || getComputedStyle(control).visibility === 'hidden') {
       continue;
     }
-    // Scrolling messages can put clipped/covered links underneath the
-    // fixed composer. Their rectangles alone are not a visible collision.
-    // Always reserve local actions; other controls must actually paint at
-    // the intersection (e.g. a floating jump-to-bottom button).
-    if (composer.row.parentElement?.contains(control)) return false;
-    const left = Math.max(rect.left, other.left);
-    const right = Math.min(rect.right, other.right);
-    const top = Math.max(rect.top, other.top);
-    const bottom = Math.min(rect.bottom, other.bottom);
-    for (const [x, y] of [
-      [(left + right) / 2, (top + bottom) / 2],
-      [left + 0.5, top + 0.5],
-      [right - 0.5, top + 0.5],
-      [left + 0.5, bottom - 0.5],
-      [right - 0.5, bottom - 0.5],
-    ] as const) {
-      const hit = document.elementFromPoint(x, y);
-      if (hit === control || control.contains(hit)) return false;
+    return false;
+  }
+
+  // 2. O(1) hit-test for external floating controls actually painted on top of our ribbon
+  // (e.g. jump-to-bottom button), ignoring clipped/scrolled links behind the fixed composer.
+  if (typeof document.elementFromPoint === 'function') {
+    const midX = (rect.left + rect.right) / 2;
+    const midY = (rect.top + rect.bottom) / 2;
+    const xL = Math.min(midX, rect.left + 1);
+    const xR = Math.max(midX, rect.right - 1);
+    const yT = Math.min(midY, rect.top + 1);
+    const yB = Math.max(midY, rect.bottom - 1);
+    const points: readonly (readonly [number, number])[] = [
+      [midX, midY],
+      [xL, yT],
+      [xR, yT],
+      [xL, yB],
+      [xR, yB],
+      [midX, yT],
+      [midX, yB],
+      [xL, midY],
+      [xR, midY],
+    ];
+    for (let i = 0; i < points.length; i++) {
+      const hit = document.elementFromPoint(points[i][0], points[i][1]);
+      if (!hit || hit === node || node.contains(hit)) continue;
+      const control = hit.closest(COLLISION_SELECTOR);
+      if (
+        control &&
+        control !== node &&
+        !node.contains(control) &&
+        !control.closest('[hidden],[inert]') &&
+        getComputedStyle(control).visibility !== 'hidden'
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -90,6 +113,9 @@ export class DensityMotionController {
   private frame: DensitySnapshot | null = null;
   private motion: ActiveDensityMotion | null = null;
   private probe: DensityProbe | null = null;
+  private lastFitSig: string | null = null;
+  private lastFitRow: HTMLElement | null = null;
+  private lastFitBranch: HTMLElement | null = null;
   private readonly onMediaChange = (): void => {
     this.stop();
   };
@@ -116,6 +142,9 @@ export class DensityMotionController {
     this.stop(node);
     this.frame = null;
     this.probe = null;
+    this.lastFitSig = null;
+    this.lastFitRow = null;
+    this.lastFitBranch = null;
   }
 
   dispose(node?: HTMLElement | null): void {
@@ -150,6 +179,7 @@ export class DensityMotionController {
       this.stop(node);
       this.probe = null;
       this.frame = null;
+      this.lastFitSig = null;
       if (node.dataset.layout !== 'hidden') {
         node.dataset.layout = 'hidden';
       }
@@ -158,9 +188,25 @@ export class DensityMotionController {
       ctx.updateGuide();
       return;
     }
-    ctx.reserveNativeSpace();
     const bar = root.querySelector('.bar') as HTMLElement | null;
     if (!bar) return;
+    const chipNodes = root.querySelectorAll<HTMLElement>('.bar .chip');
+    let chipMask = '';
+    for (let i = 0; i < chipNodes.length; i++) {
+      chipMask += chipNodes[i].hidden ? '0' : '1';
+    }
+    const fitSig = `${innerWidth}x${innerHeight}|${composer.row.clientWidth}x${composer.row.clientHeight}|${composer.branch.offsetWidth}x${composer.branch.offsetHeight}|${node.offsetWidth}|${bar.scrollWidth}x${bar.clientWidth}|${ctx.language.language}|${ctx.lastConversation ?? ''}|${chipMask}|${bar.textContent ?? ''}|${node.dataset.density ?? ''}|${node.className}`;
+    if (
+      ctx.force === false &&
+      !this.motion &&
+      node.dataset.layout === 'ready' &&
+      this.lastFitRow === composer.row &&
+      this.lastFitBranch === composer.branch &&
+      this.lastFitSig === fitSig
+    ) {
+      return;
+    }
+    ctx.reserveNativeSpace();
     const oldDensity = node.dataset.density;
     const oldReady = node.dataset.layout === 'ready';
     let previous = this.frame;
@@ -269,6 +315,9 @@ export class DensityMotionController {
     }
 
     this.frame = next;
+    this.lastFitRow = composer.row;
+    this.lastFitBranch = composer.branch;
+    this.lastFitSig = `${innerWidth}x${innerHeight}|${composer.row.clientWidth}x${composer.row.clientHeight}|${composer.branch.offsetWidth}x${composer.branch.offsetHeight}|${node.offsetWidth}|${bar.scrollWidth}x${bar.clientWidth}|${ctx.language.language}|${ctx.lastConversation ?? ''}|${chipMask}|${bar.textContent ?? ''}|${node.dataset.density ?? ''}|${node.className}`;
     ctx.updateGuide();
   }
 }

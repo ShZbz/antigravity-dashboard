@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -144,8 +145,17 @@ test('Rust sanitizer matches pure-TS parity for file collection, transforms, pru
 });
 
 test('Rust sync skips unchanged non-transform files matching (mtime, size) and refreshes on mtime change', async (t) => {
-  if (!existsSync(EXPORTER_PATH) || !existsSync(ADDON_PATH)) {
-    t.skip('tools/export-opensource.mjs or pulse-accel.node not present in this tree');
+  let hasNativeSanitizer = false;
+  if (existsSync(ADDON_PATH)) {
+    try {
+      const rawAddon = createRequire(import.meta.url)(ADDON_PATH);
+      hasNativeSanitizer = typeof rawAddon?.syncAndAuditOpenSourceJson === 'function';
+    } catch {
+      hasNativeSanitizer = false;
+    }
+  }
+  if (!existsSync(EXPORTER_PATH) || !hasNativeSanitizer) {
+    t.skip('tools/export-opensource.mjs or pulse-accel dev-sanitizer export not present in this tree');
     return;
   }
 

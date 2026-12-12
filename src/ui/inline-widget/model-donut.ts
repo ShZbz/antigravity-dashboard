@@ -138,7 +138,6 @@ export function renderQuotaSection(
     const resetAt = available ? windowData.resetAt : null;
     const disabled = available ? windowData.disabled : false;
 
-    setText($(name), percent(remaining));
     setText($(`${name}-balance`), percent(remaining));
     setText($(`${name}-reset`), language.resetDate(resetAt));
 

@@ -59,7 +59,7 @@ export function usageRecords(raw: unknown, conversationId?: string | null): Usag
         read === null ||
         write === null ||
         output === null ||
-        (!cache && uncached > 0),
+        (!cache && (uncached > 0 || read > 0 || write > 0)),
       timeBasis: identity.timeBasis,
     };
 

@@ -51,10 +51,25 @@ test('cache policy validates version, model identity and unverified cache-write 
     { id: 'claude-opus-4-6' }, { id: 'gpt-oss-20b' }, { id: 'future-model' }, {}]) {
     assert.equal(normalize(cachePayload(1, 99, 0, model)).cacheRate.reason, 'unverified-model');
   }
-  for (const version of [undefined, '1.3.4', '1.4.0', 'v1.3.2', 1.3]) {
+  for (const version of [undefined, '1.3.4', '1.4.0', '1.5.19', '1.5.21', 'v1.3.2', 1.3]) {
     const payload = cachePayload(); payload.version = version;
     assert.equal(normalize(payload).cacheRate.reason, 'unverified-cli-version');
   }
+  for (const id of [
+    'gemini-4-neon-xhigh', 'Gemini 4 Neon (XHigh)', 'gemini-4-neon-s',
+    'Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-tiered-high', 'Gemini 4 Argon (High)', 'Gemini 4 Carbon (High)',
+    'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered', 'Gemini 3.7 Flash (Medium)', 'gemini-3.5-flash-lite',
+    'claude-sonnet-4-6', 'claude-opus-4-6', 'Claude Sonnet 5.5 (High)', 'claude-opus-5-5-medium',
+    'claude-sonnet-5-5-20261001', 'gpt-oss-120b-medium', 'Orchestrator (Neon)', 'gemini-pro-orchestrator-neon',
+  ]) {
+    const m = normalize(cachePayload(2251, 17127, 0, { id }, '1.5.20'));
+    assert.ok(Math.abs(m.cacheRate.percentage - (17127 / 19378) * 100) < 0.001, `1.5.20 ${id}`);
+    assert.equal(m.cacheRate.basis, 'separate-input-cli-1.5.20');
+  }
+  for (const model of [{ id: 'Gemini', display_name: 'Gemini 4 Neon (XHigh)' }, { id: 'gpt-oss-20b' }, { id: 'future-model' }, {}]) {
+    assert.equal(normalize(cachePayload(1, 99, 0, model, '1.5.20')).cacheRate.reason, 'unverified-model');
+  }
+  assert.equal(normalize(cachePayload(1, 99, 1, { id: 'gemini-4-neon-xhigh' }, '1.5.20')).cacheRate.reason, 'unverified-cache-write');
   assert.equal(normalize(cachePayload(1, 99, 1)).cacheRate.reason, 'unverified-cache-write');
   assert.equal(normalize(cachePayload(1, 0, 1, {}, 'future')).cacheRate.percentage, 0);
   assert.equal(normalize(cachePayload(0, 99)).cacheRate.percentage, 100);

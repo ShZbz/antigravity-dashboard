@@ -1,15 +1,12 @@
 import {
   resolveInlineCardVisibility,
   type InlineCardVisibility,
-  type SpeedMetrics,
-  type TokenSummary,
 } from '../../contracts/index.ts';
 import { setAttr, setStyle, setText } from '../../shared/dom.ts';
-import { compact, count, percent, rate } from '../../shared/format.ts';
+import { compact } from '../../shared/format.ts';
+import { buildSessionCardViewModel } from '../shared/session-view-model.ts';
 import { toggleHidden } from './cards.ts';
 import type { ComposerMatch, WidgetLanguage, WidgetMetricsSnapshot, WidgetSurface } from './types.ts';
-
-type ExtendedLatestRateStatus = SpeedMetrics['latestRateStatus'] | 'generating';
 
 export function renderSpeedContextCacheCards(params: {
   root: ShadowRoot;
@@ -82,7 +79,16 @@ export function renderSpeedContextCacheCards(params: {
   setAttr(contextTrack, 'aria-valuemin', '0');
   setAttr(contextTrack, 'aria-valuemax', '100');
 
-  setText($('tps'), rate(speed?.tps));
+  const vm = buildSessionCardViewModel({
+    speed,
+    language,
+    error: data.error,
+    sessionError: data.sessionError,
+    persistenceError: Boolean(data.persistenceError),
+    inlineLatestStyle: true,
+  });
+
+  setText($('tps'), vm.tpsText);
   setText(
     $('rounds'),
     speed ? t('rounds', { rounds: speed.rounds ?? 0, steps: speed.steps ?? 0 }) : '',
@@ -97,89 +103,33 @@ export function renderSpeedContextCacheCards(params: {
         })
       : t('waitingRequest'),
   );
-  setText($('model-time'), language.elapsed(speed?.modelSeconds));
-  setText($('tool-time'), language.elapsed(speed?.toolSeconds));
-  setText($('ttft'), language.elapsed(speed?.ttftSeconds));
-  setText($('session-rate'), `${rate(speed?.tps)} tok/s`);
+  setText($('model-time'), vm.modelTimeText);
+  setText($('tool-time'), vm.toolTimeText);
+  setText($('ttft'), vm.ttftText);
+  setText($('session-rate'), vm.sessionTpsText);
+  setText($('latest-rate'), vm.latestTpsText);
+  setText($('tokens'), vm.tokenDetailText);
 
-  const status = speed?.latestRateStatus as ExtendedLatestRateStatus | undefined;
-  const inlineLatestDisplay =
-    status === 'generating'
-      ? speed?.latestTps !== null && speed?.latestTps !== undefined
-        ? `~${rate(speed.latestTps)} tok/s`
-        : t('generating')
-      : status === 'unreliable'
-        ? t('timingUnreliable')
-        : status === 'legacy'
-          ? t('ratePending')
-          : `${rate(speed?.latestTps)} tok/s`;
-  setText($('latest-rate'), inlineLatestDisplay);
-  setText(
-    $('tokens'),
-    speed ? `${count(speed.counts.responseOutput)} / ${count(speed.counts.thinkingOutput)} tok` : '—',
-  );
-  if (status === 'legacy') setText($('session-rate'), t('ratePending'));
-
-  const savedNote = speed?.restoredFromHistory
-    ? ` ${t('savedStats', { time: speed.savedAt ? language.resetDate(speed.savedAt) : '—' })}`
-    : '';
-  const saveWarning = data.persistenceError ? ` ${t('saveFailed')}` : '';
-  setText(
-    $('rate-note'),
-    [language.errorMessage(data.error || data.sessionError), language.rateNote(speed)].filter(Boolean).join(' ') +
-      savedNote +
-      saveWarning,
-  );
+  setText($('rate-note'), vm.rateNoteText);
   const rateNoteEl = $('rate-note') as HTMLElement | null;
   if (rateNoteEl && !rateNoteEl.hidden) rateNoteEl.hidden = true;
 
-  const cache = speed?.cache;
-  setText($('cache-rate'), percent(cache?.hitRate));
-  setText($('cache-detail-rate'), percent(cache?.hitRate));
+  setText($('cache-rate'), vm.cacheRateText);
+  setText($('cache-detail-rate'), vm.cacheRateText);
+  setText($('cache-total'), vm.compactTotalText);
+  setText($('cache-coverage'), vm.fullTotalText);
+  setText($('cache-read'), vm.tokenRows.read);
+  setText($('cache-miss'), vm.tokenRows.miss);
+  setText($('cache-write'), vm.tokenRows.write);
+  setText($('cache-output'), vm.tokenRows.output);
+  toggleHidden($('cache-write-row') as HTMLElement | null, !vm.showCacheWriteRow);
 
-  const tokens = (speed?.tokens || cache) as Partial<TokenSummary> | undefined;
-  // Keep coverage in the data model; the compact card shows readable counters.
-  const hasTotal =
-    Boolean(tokens?.measuredRequests) &&
-    Number.isSafeInteger(tokens?.totalTokens) &&
-    (tokens?.totalTokens ?? -1) >= 0;
-  setText($('cache-total'), hasTotal ? `${compact(tokens?.totalTokens)} tok` : '— tok');
-  setText($('cache-coverage'), hasTotal ? `${count(tokens?.totalTokens)} tok` : '— tok');
-
-  const inputCoverage = {
-    uncachedTokens: 'uncachedRequests',
-    cachedTokens: 'cachedRequests',
-    cacheWriteTokens: 'cacheWriteRequests',
-  } as const;
-  for (const [field, id] of [
-    ['cachedTokens', 'cache-read'],
-    ['uncachedTokens', 'cache-miss'],
-    ['cacheWriteTokens', 'cache-write'],
-    ['outputTokens', 'cache-output'],
-  ] as const) {
-    const available =
-      field === 'outputTokens'
-        ? (tokens?.outputAvailable ?? tokens?.outputRequests ?? tokens?.measuredRequests)
-        : (tokens?.[inputCoverage[field]] ?? tokens?.inputRequests ?? tokens?.measuredRequests);
-    const val = tokens?.[field];
-    const known = Number.isSafeInteger(val) && (val ?? -1) >= 0;
-    setText($(id), available && known ? `${count(val)} tok` : '—');
-  }
-  toggleHidden($('cache-write-row') as HTMLElement | null, !((tokens?.cacheWriteTokens ?? 0) > 0));
-
-  const task = speed?.taskUsage;
-  if (task && task.subagents > 0) {
-    toggleHidden($('task-tokens-row') as HTMLElement | null, false);
-    toggleHidden($('subagent-tokens-row') as HTMLElement | null, false);
-    setText(
-      $('task-total-tokens'),
-      `${count(task.tokens?.totalTokens)} tok${task.state === 'loading' ? ` (${t('loading')})` : ''}`,
-    );
-    setText($('subagent-tokens'), `${count(task.subagentTokens)} tok`);
-    setText($('subagent-tokens-label'), t('taskTokensSubagents', { count: task.subagents }));
-  } else {
-    toggleHidden($('task-tokens-row') as HTMLElement | null, true);
-    toggleHidden($('subagent-tokens-row') as HTMLElement | null, true);
+  toggleHidden($('task-tokens-row') as HTMLElement | null, !vm.taskUsage.visible);
+  toggleHidden($('subagent-tokens-row') as HTMLElement | null, !vm.taskUsage.visible);
+  if (vm.taskUsage.visible) {
+    setText($('task-total-tokens'), vm.taskUsage.totalText);
+    setText($('subagent-tokens'), vm.taskUsage.subagentText);
+    setText($('subagent-tokens-label'), vm.taskUsage.subagentLabel);
   }
   toggleHidden($('cache-note') as HTMLElement | null, true);
   return { visibleCount };

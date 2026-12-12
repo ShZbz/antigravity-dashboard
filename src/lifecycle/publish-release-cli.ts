@@ -2,17 +2,10 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UPDATE_REPO } from '../platform/manifest.ts';
+import { takeFlagValue } from './cli-args.ts';
 import { createGitHubReleaseClient, publishRelease, verifyReleaseAssets } from './packager.ts';
 
 export { createGitHubReleaseClient, publishRelease, verifyReleaseAssets };
-
-function takeFlagValue(argv: string[], index: number, flag: string): string {
-  const next = argv[index + 1];
-  if (!next || next.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return next;
-}
 
 export async function runPublishReleaseCli(argv = process.argv.slice(2)): Promise<number> {
   let tag = (process.env.GITHUB_REF_NAME ?? '').trim();

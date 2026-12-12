@@ -76,6 +76,7 @@ export interface RuntimeSessionConnection {
   contextCandidates?: Map<number, CdpContextCandidate>;
   inflight?: number;
   mounted?: boolean;
+  usageUiContexts?: Set<number>;
   guardedSource?: string;
   script?: string;
   open(): Promise<this>;
@@ -95,7 +96,8 @@ export interface RuntimeUpdaterBridge {
 
 export interface RuntimeUiOptions {
   snapshot?: (input?: MetricsRequestInput) => Promise<MetricsSnapshot>;
-  source?: string;
+  source?: string | (() => string);
+  usageUiSource?: string | (() => string | Promise<string>) | null;
   profile?: string;
   dataDir?: string;
   preferences?: RuntimePreferencesBridge;
@@ -107,6 +109,10 @@ export interface RuntimeUiOptions {
   targetOrigin?: (target: DevToolsTarget) => string;
   connect?: (url: string, options: CdpConnectionOptions) => RuntimeSessionConnection;
   interval?: number;
+  mountedInterval?: number;
+  now?: () => number;
+  healthWriteThrottleMs?: number;
+  skipIdleHealthRefresh?: boolean;
   addManualUsage?:
     | ((
         input?: AddManualUsageRequest & { data?: ManualUsageInput },

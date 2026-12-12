@@ -36,7 +36,7 @@ async function serve() {
       else if(path==='/inline-widget.js')text=bindWindowFactory('__agPulseI18nFactory',i18n,'i18n')+bindWindowFactory('__agPulseThemeFactory',theme,'theme')+invokeCjsFactory(widget,'inline-widget');
       else if(path==='/preload.js')text='';
       else if(path.startsWith('/toolbar-preview')){text=await read('sidecars/panel/toolbar-preview.html');type='text/html';}
-      else if(['/','/app.js','/styles.css','/format.mjs'].includes(path)){text=await read('sidecars/panel/'+(path==='/'?'index.html':path.slice(1)));type=path==='/'?'text/html':path.endsWith('.css')?'text/css':'text/javascript';}
+      else if(['/','/app.js','/styles.css'].includes(path)){text=await read('sidecars/panel/'+(path==='/'?'index.html':path.slice(1)));type=path==='/'?'text/html':path.endsWith('.css')?'text/css':'text/javascript';}
       else {res.writeHead(404);res.end();return;}
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store'});res.end(text);
     }catch(error){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:error.message}));}

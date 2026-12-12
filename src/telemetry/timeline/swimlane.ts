@@ -1,5 +1,5 @@
 import type { ModelTimelineSnapshot, TimelineLane, TimelineRole, TimelineSwimlaneItem } from '../../contracts/timeline.ts';
-import * as nativeBridge from '../../platform/native-bridge.ts';
+import { tryCoalesceSwimlanesJson } from '../../platform/native-bridge.ts';
 import { formatModelName, isOrchestratorModel } from '../context.ts';
 import { normalizeConversationId } from '../delegation/delegation.ts';
 import { extractPlanModel } from '../metrics/index.ts';
@@ -34,10 +34,6 @@ interface TimelineBuildState {
 const VALID_LANES = new Set<TimelineLane>(['plan', 'worker', 'tool', 'subagent', 'handoff']);
 const SWIMLANE_COALESCE_THRESHOLD = 120;
 
-interface SwimlaneNativeBridge {
-  tryCoalesceSwimlanesJson?: (inputJson: string) => string | null;
-}
-
 /**
  * Coalesces swimlane segments via the Rust `pulse-accel` N-API bridge when available,
  * transparently falling back to `coalesceSwimlanesFallback` on error, null, or when
@@ -45,19 +41,16 @@ interface SwimlaneNativeBridge {
  */
 export function coalesceSwimlanes(input: CoalesceSwimlanesInput): CoalesceSwimlanesOutput {
   if (process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1') {
-    const tryCoalesceSwimlanesJson = (nativeBridge as SwimlaneNativeBridge).tryCoalesceSwimlanesJson;
-    if (typeof tryCoalesceSwimlanesJson === 'function') {
-      try {
-        const raw = tryCoalesceSwimlanesJson(JSON.stringify(input));
-        if (typeof raw === 'string' && raw.length > 0) {
-          const parsed = JSON.parse(raw) as Partial<CoalesceSwimlanesOutput> | null;
-          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.lanes)) {
-            return parsed as CoalesceSwimlanesOutput;
-          }
+    try {
+      const raw = tryCoalesceSwimlanesJson(JSON.stringify(input));
+      if (typeof raw === 'string' && raw.length > 0) {
+        const parsed = JSON.parse(raw) as Partial<CoalesceSwimlanesOutput> | null;
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.lanes)) {
+          return parsed as CoalesceSwimlanesOutput;
         }
-      } catch {
-        // Fall back to pure-TS coalescer on native error.
       }
+    } catch {
+      // Fall back to pure-TS coalescer on native error.
     }
   }
   return coalesceSwimlanesFallback(input);
@@ -69,24 +62,32 @@ function buildSwimlanes(
   genList: readonly TimelineGenerator[],
   subagentItems: readonly TimelineSubagentInput[],
 ): { swimlanes: TimelineSwimlaneItem[]; startedAt: string | null; endedAt: string | null; durationMs: number } {
-  const allTimes: number[] = [];
+  let hasTimes = false;
+  let minTimeMs = Infinity;
+  let maxTimeMs = -Infinity;
+  const recordTime = (t: number | null): void => {
+    if (t === null) return;
+    hasTimes = true;
+    if (t < minTimeMs) minTimeMs = t;
+    if (t > maxTimeMs) maxTimeMs = t;
+  };
   for (const s of steps) {
-    for (const k of ['createdAt', 'startedAt', 'completedAt'] as const) {
-      const t = parseTs(s?.metadata?.[k]);
-      if (t !== null) allTimes.push(t);
-    }
+    const meta = s?.metadata;
+    if (!meta) continue;
+    recordTime(parseTs(meta.createdAt));
+    recordTime(parseTs(meta.startedAt));
+    recordTime(parseTs(meta.completedAt));
   }
   for (const g of genList) {
-    if (g.startMs !== null) allTimes.push(g.startMs);
-    if (g.endMs !== null) allTimes.push(g.endMs);
+    recordTime(g.startMs);
+    recordTime(g.endMs);
   }
   for (const c of subagentItems) {
-    const s = parseTs(c.startedAt), e = parseTs(c.endedAt);
-    if (s !== null) allTimes.push(s);
-    if (e !== null) allTimes.push(e);
+    recordTime(parseTs(c.startedAt));
+    recordTime(parseTs(c.endedAt));
   }
-  const startedAtMs = allTimes.length ? Math.min(...allTimes) : 0;
-  const endedAtMs = allTimes.length ? Math.max(...allTimes) : Math.max(0, genList.length * 1000);
+  const startedAtMs = hasTimes ? minTimeMs : 0;
+  const endedAtMs = hasTimes ? maxTimeMs : Math.max(0, genList.length * 1000);
   const spanMs = Math.max(1, endedAtMs - startedAtMs);
   const swimlanes: TimelineSwimlaneItem[] = [];
   const pushLane = (
@@ -107,9 +108,20 @@ function buildSwimlanes(
     for (const ch of turn.children) {
       if (ch.kind === 'phase') {
         const calls = ch.children.filter((c) => c.kind === 'model_call');
-        const cTimes = calls.flatMap((c) => [c._startMs, c._endMs]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
-        const sMs = cTimes.length ? Math.min(...cTimes) : (ch._startMs ?? startedAtMs + seqIdx * 1000);
-        const eMs = cTimes.length ? Math.max(...cTimes) : Math.max(sMs, ch._endMs ?? sMs + (ch.durationMs || 1000));
+        let cMin = Infinity;
+        let cMax = -Infinity;
+        for (const c of calls) {
+          if (typeof c._startMs === 'number' && Number.isFinite(c._startMs)) {
+            if (c._startMs < cMin) cMin = c._startMs;
+            if (c._startMs > cMax) cMax = c._startMs;
+          }
+          if (typeof c._endMs === 'number' && Number.isFinite(c._endMs)) {
+            if (c._endMs < cMin) cMin = c._endMs;
+            if (c._endMs > cMax) cMax = c._endMs;
+          }
+        }
+        const sMs = Number.isFinite(cMin) ? cMin : (ch._startMs ?? startedAtMs + seqIdx * 1000);
+        const eMs = Number.isFinite(cMax) ? cMax : Math.max(sMs, ch._endMs ?? sMs + (ch.durationMs || 1000));
         ch.durationMs = Math.max(0, Math.round(eMs - sMs));
         if (sMs < tMin) tMin = sMs;
         if (eMs > tMax) tMax = eMs;
@@ -148,9 +160,9 @@ function buildSwimlanes(
 
   return {
     swimlanes: finalSwimlanes,
-    startedAt: allTimes.length ? iso(startedAtMs) : null,
-    endedAt: allTimes.length ? iso(endedAtMs) : null,
-    durationMs: allTimes.length ? Math.max(0, Math.round(endedAtMs - startedAtMs)) : 0,
+    startedAt: hasTimes ? iso(startedAtMs) : null,
+    endedAt: hasTimes ? iso(endedAtMs) : null,
+    durationMs: hasTimes ? Math.max(0, Math.round(endedAtMs - startedAtMs)) : 0,
   };
 }
 

@@ -92,10 +92,26 @@ export function buildChatRateSample(
   }
 
   // One retryInfos entry is the ordinary attempt record, not evidence of a retry.
-  // Multiple differing usage records lack attempt-specific timing in this API.
+  // Empty pre-retry failure entries without any valid token counts are ignored.
+  // Multiple differing non-empty usage records lack attempt-specific timing in this API.
+  const attemptTokenKeys = [
+    'outputTokens',
+    'responseOutputTokens',
+    'thinkingOutputTokens',
+    'inputTokens',
+    'cacheReadTokens',
+    'cacheWriteTokens',
+  ] as const;
   const attempts = (Array.isArray(chat.retryInfos) ? chat.retryInfos : []).filter(
-    (info): info is { usage: Record<string, unknown> } =>
-      Boolean(info && typeof info === 'object' && (info as { usage?: unknown }).usage),
+    (info): info is { usage: Record<string, unknown> } => {
+      if (!info || typeof info !== 'object') return false;
+      const attemptUsage = (info as { usage?: unknown }).usage;
+      if (!attemptUsage || typeof attemptUsage !== 'object' || Array.isArray(attemptUsage)) {
+        return false;
+      }
+      const record = attemptUsage as Record<string, unknown>;
+      return attemptTokenKeys.some((key) => tokenCount(record[key]) !== null);
+    },
   );
   if (
     attempts.length > 1 &&
@@ -146,11 +162,7 @@ export function buildChatRateSample(
       (fullRate !== null && visRate < fullRate * 0.85) ||
       (ttft === null && thinking > rawVisible && duration >= 2);
     if (spilled) {
-      if (
-        (!hasTools && duration > 0) ||
-        duration >= 15 ||
-        (ttft !== null && duration >= Math.max(2, ttft * 2))
-      ) {
+      if (duration >= 15 || (ttft !== null && duration >= Math.max(2, ttft * 2))) {
         responseTokens = output;
         basis = 'all-output';
       } else {

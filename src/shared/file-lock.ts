@@ -7,6 +7,9 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isErrnoCode, isPidAlive } from './runtime-utils.ts';
+
+export { isPidAlive };
 
 export interface FileLockRecord {
   pid: number;
@@ -35,25 +38,6 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_POLL_INTERVAL_MS = 20;
 const DEFAULT_STALE_MS = 10000;
 const SYNC_WAIT_CELL = new Int32Array(new SharedArrayBuffer(4));
-
-function isErrnoCode(error: unknown, ...codes: string[]): boolean {
-  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-  return typeof code === 'string' && codes.includes(code);
-}
-
-/**
- * Checks whether a process with `pid` is currently alive using `process.kill(pid, 0)`.
- * Treats `EPERM` as alive and non-positive / non-safe-integer PIDs as dead.
- */
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return isErrnoCode(error, 'EPERM');
-  }
-}
 
 function tryAcquireOnce(
   lockPath: string,

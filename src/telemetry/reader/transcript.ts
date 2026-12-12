@@ -1,13 +1,13 @@
 // Optional local text estimates. Never substitute these for host context or
 // request usage. The cache contains numeric summaries, not transcript bodies.
-import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import type { TranscriptReason, TranscriptStats } from '../../contracts/metrics.ts';
-import * as nativeBridge from '../../platform/native-bridge.ts';
+import { tryScanTranscriptFileJson } from '../../platform/native-bridge.ts';
+import { isErrnoCode, SHA256_HEX_RE, sha256Hex, STRICT_GUID_RE } from '../../shared/runtime-utils.ts';
 import { TrajectoryJson, type ProjectionNode } from '../projector/trajectory-json.ts';
 import {
   aggregateTranscriptEntry,
@@ -35,7 +35,13 @@ export interface TranscriptReaderOptions {
   now?: () => number;
 }
 
-type TimestampedTranscriptEntry = TranscriptEntry & { lastAccessedAt?: number };
+type TimestampedTranscriptEntry = TranscriptEntry & {
+  lastAccessedAt?: number;
+  lastRawRef?: WeakRef<object> | null;
+  lastAggregated?: TranscriptStats | null;
+  lastAggregatedRev?: number;
+  stateRev?: number;
+};
 
 interface NativeScanAnchor {
   offset?: unknown;
@@ -105,14 +111,11 @@ function nativeRowToTranscriptRow(raw: unknown): TranscriptRow | null {
   };
 }
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPE = /^[0-9a-f]{64}$/;
 const projection: ProjectionNode = { step_index: 'scalar', type: 'scalar', source: 'scalar', created_at: 'scalar', content: 'textEstimate', thinking: 'textEstimate' };
 const contains = (root: string, file: string): boolean => {
   const r = relative(root, file);
   return r !== '' && !r.startsWith('..') && !isAbsolute(r);
 };
-const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 const newState = (identity: string, info: Stats): TranscriptFileState => ({
   identity, size: info.size, mtime: info.mtimeMs, offset: 0, rows: new Map(), decoder: new StringDecoder('utf8'),
@@ -205,22 +208,65 @@ export class TranscriptReader {
     return evicted;
   }
 
-  request(scope: string | undefined, id: string | undefined, raw: unknown): TranscriptStats {
-    if (!SCOPE.test(scope || '') || !GUID.test(id || '')) return emptyStats('unavailable', 'invalid-boundary');
+  request(
+    scope: string | undefined,
+    id: string | undefined,
+    raw: unknown,
+    options?: { sameRaw?: boolean },
+  ): TranscriptStats {
+    if (!SHA256_HEX_RE.test(scope || '') || !STRICT_GUID_RE.test(id || '')) return emptyStats('unavailable', 'invalid-boundary');
     const key = `${scope}:${id!.toLowerCase()}`;
+    const existing = this.entries.get(key) as TimestampedTranscriptEntry | undefined;
+    const isSameObject =
+      options?.sameRaw === true &&
+      Boolean(raw && typeof raw === 'object' && existing?.lastRawRef?.deref() === raw);
+    if (
+      isSameObject &&
+      existing &&
+      existing.boundary &&
+      !existing.requested &&
+      !existing.continuing &&
+      existing.state &&
+      (existing.state.eof || existing.state.limit)
+    ) {
+      existing.lastAccessedAt = this.now();
+      this.entries.delete(key);
+      this.entries.set(key, existing);
+      const rev = existing.stateRev ?? 0;
+      if (existing.lastAggregated && existing.lastAggregatedRev === rev) {
+        if (existing.lastAggregated.complete) return existing.lastAggregated;
+      } else {
+        const stats = aggregateTranscriptEntry(existing);
+        existing.lastAggregated = stats;
+        existing.lastAggregatedRev = rev;
+        if (stats.complete) return stats;
+      }
+    }
     const b = buildBoundary(raw, this.maxRows);
     if (!b) return emptyStats('unavailable', 'invalid-boundary');
-    let entry = this.entries.get(key);
-    if (!entry) entry = { key, id: id!.toLowerCase(), state: null, error: null, requested: false, continuing: false };
-    entry.boundary = b; entry.requested = true; entry.continuing = false;
-    (entry as TimestampedTranscriptEntry).lastAccessedAt = this.now();
+    let entry: TimestampedTranscriptEntry = existing || {
+      key,
+      id: id!.toLowerCase(),
+      state: null,
+      error: null,
+      requested: false,
+      continuing: false,
+    };
+    entry.boundary = b;
+    entry.requested = true;
+    entry.continuing = false;
+    entry.lastAccessedAt = this.now();
+    entry.lastRawRef = raw && typeof raw === 'object' ? new WeakRef(raw as object) : null;
     this.entries.delete(key); this.entries.set(key, entry);
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
     }
     this.schedule();
-    return aggregateTranscriptEntry(entry);
+    const stats = aggregateTranscriptEntry(entry);
+    entry.lastAggregated = stats;
+    entry.lastAggregatedRev = entry.stateRev ?? 0;
+    return stats;
   }
 
   schedule(allowContinuing = false): void {
@@ -280,7 +326,7 @@ export class TranscriptReader {
 
   async locate(id: string): Promise<{ error: TranscriptReason } | { file: string; info: Stats }> {
     let root: string;
-    try { root = await realpath(this.root); } catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return { error: 'missing' }; throw e; }
+    try { root = await realpath(this.root); } catch (e) { if (isErrnoCode(e, 'ENOENT')) return { error: 'missing' }; throw e; }
     for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
       const candidate = join(this.root, id, '.system_generated', 'logs', name);
       try {
@@ -291,23 +337,44 @@ export class TranscriptReader {
         const info = await stat(file);
         if (!info.isFile()) return { error: 'unsafe-path' };
         return { file, info };
-      } catch (e) { if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e; }
+      } catch (e) { if (!isErrnoCode(e, 'ENOENT')) throw e; }
     }
     return { error: 'missing' };
   }
 
   async read(entry: TranscriptEntry, current: () => boolean): Promise<void> {
+    const metaEntry = entry as TimestampedTranscriptEntry;
+    const markStateMutated = (): void => {
+      metaEntry.stateRev = (metaEntry.stateRev ?? 0) + 1;
+      metaEntry.lastAggregated = null;
+    };
     const located = await this.locate(entry.id);
     if (!current()) return;
-    if ('error' in located) { entry.error = located.error; entry.state = null; return; }
+    if ('error' in located) {
+      if (entry.error !== located.error || entry.state !== null) {
+        entry.error = located.error;
+        entry.state = null;
+        markStateMutated();
+      }
+      return;
+    }
     const { file, info } = located;
     const identity = [file, info.dev, info.ino, info.birthtimeMs].join(':');
     let s = entry.state;
-    const changed = Boolean(s && (s.size !== info.size || s.mtime !== info.mtimeMs));
-    if (!s || s.identity !== identity || info.size < s.size || (info.size <= s.size && info.mtimeMs !== s.mtime)) {
+    const sameFile = Boolean(s && s.identity === identity);
+    const changed = Boolean(sameFile && (s!.size !== info.size || s!.mtime !== info.mtimeMs));
+    let stateReset = false;
+    if (!s || !sameFile || info.size < s.size || (info.size <= s.size && info.mtimeMs !== s.mtime)) {
       s = entry.state = newState(identity, info);
+      stateReset = true;
     }
+    const hadError = entry.error !== null;
     entry.error = null;
+    if (!changed && !stateReset && (s.eof || s.limit)) {
+      if (hadError) markStateMutated();
+      return;
+    }
+    markStateMutated();
     const handle = await open(file, 'r');
     try {
       const opened = await handle.stat();
@@ -318,7 +385,7 @@ export class TranscriptReader {
           const bytes = Buffer.alloc(anchor.length);
           const read = await handle.read(bytes, 0, bytes.length, anchor.offset);
           if (!current()) return;
-          if (read.bytesRead !== bytes.length || digest(bytes) !== anchor.hash) { s = entry.state = newState(identity, info); break; }
+          if (read.bytesRead !== bytes.length || sha256Hex(bytes) !== anchor.hash) { s = entry.state = newState(identity, info); break; }
         }
       }
       s.size = info.size; s.mtime = info.mtimeMs;
@@ -327,10 +394,7 @@ export class TranscriptReader {
       const tryScan =
         process.env.PULSE_DISABLE_NATIVE_ACCEL === '1'
           ? null
-          : (this.nativeScan ??
-              (nativeBridge as { tryScanTranscriptFileJson?: (inputJson: string) => string | null })
-                .tryScanTranscriptFileJson ??
-              null);
+          : (this.nativeScan ?? tryScanTranscriptFileJson);
 
       let skipChunkLoop = false;
       if (tryScan && s.offset < end && !s.lineStarted && !s.badLine && current()) {
@@ -415,7 +479,7 @@ export class TranscriptReader {
         while (s.offset < end && current()) {
           const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - s.offset), s.offset);
           if (!bytesRead) break;
-          const anchor: Anchor = { offset: s.offset, length: bytesRead, hash: digest(buffer.subarray(0, bytesRead)) };
+          const anchor: Anchor = { offset: s.offset, length: bytesRead, hash: sha256Hex(buffer.subarray(0, bytesRead)) };
           s.anchors = s.anchors.length ? [s.anchors[0], anchor] : [anchor];
           s.offset += bytesRead;
           const text = s.decoder.write(buffer.subarray(0, bytesRead));

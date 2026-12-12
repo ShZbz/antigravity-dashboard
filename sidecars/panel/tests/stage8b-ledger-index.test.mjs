@@ -136,7 +136,17 @@ test('Stage 8B-2: cold build creates ledger-compact-v1.bin, warm hit skips JSON 
   assert.equal(allSnap.manualEntries.length, 1);
   assert.equal(allSnap.manualEntries[0].projectName, 'RemoteX');
 
-  await assertNativeMatchesTs(dir, alpha, nowMs, opts);
+  // Multi-user day carries exact per-user model breakdowns for cost attribution; single-user scope omits redundant user.models.
+  const multiDay = allSnap.days.find((d) => d.date === '2026-10-11');
+  assert.ok(multiDay && Object.keys(multiDay.users).length > 1);
+  assert.equal(multiDay.users[alpha].models['manual-pro']?.total, 150);
+  assert.equal(multiDay.users[beta].models['Gemini 3.8']?.total, 400);
+  assert.equal(multiDay.users[beta].models['Gemini 2.5 Pro']?.total, 40);
+  assert.equal(multiDay.users.legacy.models['Gemini 3.8']?.total, 250);
+
+  const alphaSnap = await assertNativeMatchesTs(dir, alpha, nowMs, opts);
+  const alphaDay = alphaSnap.days.find((d) => d.date === '2026-10-11');
+  assert.equal(alphaDay.users[alpha].models, undefined, 'Single-user day omits redundant user.models');
   await assertNativeMatchesTs(dir, beta, nowMs, opts);
 
   if (process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1' && isNativeAccelAvailable()) {

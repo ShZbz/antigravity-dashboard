@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
+import { formatPreferenceError } from '../contracts/preferences.ts';
 import type {
   AddAccountRequest,
   DeleteManualUsageRequest,
@@ -13,6 +14,7 @@ import type {
   SetRecordingAccountRequest,
   SwitchAccountRequest,
 } from '../contracts/index.ts';
+import { errorMessage } from '../shared/runtime-utils.ts';
 import type { RuntimePreferencesBridge } from '../ui/runtime-ui/index.ts';
 import { panelAppSource, panelPageSource } from './panel-source.ts';
 import type { MetricsStore } from './store/index.ts';
@@ -54,17 +56,6 @@ const assetCacheControl = (pathname: string, url: URL): string => {
   if (pathname === '/' || pathname.startsWith('/toolbar-preview')) return 'no-cache';
   const version = url.searchParams.get('v');
   return version && version.length > 0 ? IMMUTABLE_CACHE_CONTROL : 'no-cache';
-};
-
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const prefError = (error: unknown): string => {
-  const msg = errorMessage(error);
-  return msg === 'Invalid timeline preference' ||
-    msg === 'Invalid font scale preference' ||
-    msg === 'Invalid debug launch preference' ||
-    msg === 'Invalid inline card preference'
-    ? msg
-    : 'Language preference could not be saved';
 };
 
 function parseClearConversationId(data: unknown, guidPattern: RegExp): string | null {
@@ -160,7 +151,7 @@ export function startPreviewServer(options: PreviewServerOptions): Server {
           }
         } catch (error) {
           res.writeHead(400);
-          res.end(JSON.stringify({ error: url.pathname === '/api/preferences' ? prefError(error) : (errorMessage(error) || 'Request failed') }));
+          res.end(JSON.stringify({ error: url.pathname === '/api/preferences' ? formatPreferenceError(error) : (errorMessage(error) || 'Request failed') }));
         }
         return;
       }

@@ -2,8 +2,6 @@ import type { HostThemeConfig, HostThemeMode, HostThemeSeed } from '../contracts
 
 export type RgbTuple = [number, number, number];
 export type { HostThemeConfig, HostThemeMode, HostThemeSeed };
-export type HostThemePaletteSeed = HostThemeSeed;
-export type HostTheme = HostThemeConfig;
 
 const LUMINANCE_WEIGHTS: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -167,8 +165,8 @@ export function normalizeHexColor(value: unknown): string | null {
 /**
  * Filters and normalizes a raw host theme configuration object, rejecting unsafe CSS values.
  */
-export function normalizeHostTheme(value: unknown): HostTheme {
-  const result: HostTheme = {};
+export function normalizeHostTheme(value: unknown): HostThemeConfig {
+  const result: HostThemeConfig = {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
   const raw = value as Record<string, unknown>;
   if (typeof raw.mode === 'string' && THEME_MODES.has(raw.mode as HostThemeMode)) {

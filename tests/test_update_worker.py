@@ -122,7 +122,11 @@ class UpdateWorkerTests(unittest.TestCase):
         return {str(p.relative_to(self.target)): p.read_bytes() for p in self.target.rglob('*') if p.is_file()}
 
     def populate(self):
-        for name in worker.RUNTIME[:3]:
+        for name in worker.RUNTIME:
+            if name.endswith('.json'):
+                if name != 'plugin.json':
+                    (self.target / name).write_text('{}')
+                continue
             (self.target / name).mkdir(exist_ok=True)
             (self.target / name / 'old.txt').write_text('old-' + name)
         private = self.target / 'sidecars/panel/data/history-v1'
@@ -368,6 +372,34 @@ with w.lifecycle_lock(Path(sys.argv[2])):w.install_staged(Path(sys.argv[3]),Path
             ],
         }
         self.assertTrue(worker.release_plan(stable_release, '0.11.0-beta.2')['hasUpdate'])
+
+    def test_mcp_runtime_files_are_required_and_updated(self):
+        self.assertIn('mcp', worker.RUNTIME)
+        self.assertIn('mcp_config.json', worker.RUNTIME)
+        for required_mcp in ('mcp_config.json', 'mcp/server.mjs', 'mcp/apps/usage.html'):
+            self.assertIn(required_mcp, worker.REQUIRED)
+            archive_path = self.home / f'missing-{required_mcp.replace("/", "_")}.zip'
+            with zipfile.ZipFile(archive_path, 'w') as bundle:
+                for name in worker.REQUIRED:
+                    if name == required_mcp:
+                        continue
+                    content = json.dumps({'name': 'antigravity-pulse', 'version': '0.8.7'}) if name == 'plugin.json' else 'fixture source'
+                    bundle.writestr('antigrative-dashboard/' + name, content)
+            with self.assertRaisesRegex(ValueError, 'Incomplete App runtime'):
+                worker.stage_archive(archive_path, self.home / f'stage-{required_mcp.replace("/", "_")}', '0.8.7')
+
+        (self.target / 'mcp' / 'apps').mkdir(parents=True)
+        (self.target / 'mcp' / 'server.mjs').write_text('old-mcp-server')
+        (self.target / 'mcp' / 'apps' / 'usage.html').write_text('old-usage-html')
+        (self.target / 'mcp_config.json').write_text('{"old":true}')
+        working, stage = self.prepare_stage('mcp-update-tx')
+        backup = self.home / 'backups/mcp-update'
+        worker.install_staged(stage, self.target, backup, '0.8.6', '0.8.7')
+        self.assertEqual((self.target / 'mcp' / 'server.mjs').read_text(), 'fixture source')
+        self.assertEqual((self.target / 'mcp' / 'apps' / 'usage.html').read_text(), 'fixture source')
+        self.assertEqual((self.target / 'mcp_config.json').read_text(), 'fixture source')
+        self.assertEqual((backup / 'mcp' / 'server.mjs').read_text(), 'old-mcp-server')
+        self.assertEqual((backup / 'mcp_config.json').read_text(), '{"old":true}')
 
 
 if __name__ == '__main__':

@@ -34,11 +34,42 @@ export function openHostSidebar(
   });
 }
 
+function isComposerStillValid(previous: ComposerMatch): boolean {
+  if (
+    !previous.editor.isConnected ||
+    !previous.row.isConnected ||
+    !previous.branch.isConnected ||
+    !isElementVisible(previous.editor) ||
+    !isElementVisible(previous.row) ||
+    !isElementVisible(previous.branch)
+  ) {
+    return false;
+  }
+  if (previous.box && (!previous.box.isConnected || !isElementVisible(previous.box))) return false;
+  if (previous.model && (!previous.model.isConnected || !isElementVisible(previous.model))) return false;
+  if (previous.anchor && (!previous.anchor.isConnected || !isElementVisible(previous.anchor))) return false;
+  // Re-probe if focus moved to a different visible composer editor.
+  const active = document.activeElement;
+  if (
+    active instanceof Element &&
+    active !== previous.editor &&
+    !previous.editor.contains(active) &&
+    (active.getAttribute('contenteditable') === 'true' ||
+      active.getAttribute('aria-label') === 'Message input')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function findComposer(
   previous: ComposerMatch | null,
   surface: WidgetSurface | undefined,
 ): ComposerMatch | null {
   if (surface) return surface.findComposer(previous);
+  if (previous && isComposerStillValid(previous)) {
+    return previous;
+  }
   const semanticEditors = Array.from(
     document.querySelectorAll<HTMLElement>(
       '[role="combobox"][contenteditable="true"],[role="textbox"][contenteditable="true"]',
@@ -52,7 +83,12 @@ export function findComposer(
   );
 
   const pairs = findPrimaryMatches(editors);
-  const ambiguousBoxes = findSubagentMatches(editors, pairs);
+  const primaryFocused = pairs.some(
+    (pair) => pair.editor === document.activeElement || pair.editor.contains(document.activeElement),
+  );
+  const ambiguousBoxes = primaryFocused
+    ? new Set<HTMLElement>()
+    : findSubagentMatches(editors, pairs);
   if (!pairs.length) {
     findFallbackMatches(editors, ambiguousBoxes, pairs);
   }

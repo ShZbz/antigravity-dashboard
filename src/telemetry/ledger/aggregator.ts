@@ -7,7 +7,7 @@ import type {
   UsageUserBucket,
   UsageUserMeta,
 } from '../../contracts/usage.ts';
-import { recordSum } from './helpers.ts';
+import { buildPrimaryPicker, recordSum } from './helpers.ts';
 import { dateTimeParts, weekStart } from './timezone.ts';
 import { HASH_RE, RECORD_KEYS, type KnownAccountInfo, type LedgerDocument } from './types.ts';
 
@@ -44,30 +44,7 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     const m = meta[s] || knownAccounts[s];
     return m?.email || m?.name || `Account (${s.slice(0, 8)})`;
   };
-  const knownKeys = Object.keys(knownAccounts);
-  const primaryRank = (s: string): number => {
-    const m = meta[s];
-    const k = knownAccounts[s];
-    if (m?.primary === true || k?.primary === true) return 0;
-    if (m?.primary === false || k?.primary === false || m?.secondary === true || k?.secondary === true) return 2;
-    if (k && knownKeys.indexOf(s) > 0) return 2;
-    return 1;
-  };
-  const pickPrimary = (scopesList: string[]): string | null => {
-    if (!scopesList.length) return null;
-    return [...scopesList].sort((a, b) => {
-      const ra = primaryRank(a);
-      const rb = primaryRank(b);
-      if (ra !== rb) return ra - rb;
-      const ta = meta[a]?.addedAt ?? meta[a]?.createdAt ?? Number.MAX_SAFE_INTEGER;
-      const tb = meta[b]?.addedAt ?? meta[b]?.createdAt ?? Number.MAX_SAFE_INTEGER;
-      if (ta !== tb) return ta - tb;
-      const ia = knownKeys.indexOf(a);
-      const ib = knownKeys.indexOf(b);
-      if (ia !== -1 && ib !== -1 && ia !== ib) return ia - ib;
-      return a.localeCompare(b);
-    })[0];
-  };
+  const pickPrimary = buildPrimaryPicker(meta, knownAccounts);
 
   const ownerByName = new Map<string, string>();
   for (const [convId, ownerScope] of Object.entries(ownership || {})) {
@@ -166,9 +143,23 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     for (const key of RECORD_KEYS) uBucket[key] += r[key] ?? 0;
     uBucket.total += tokenSum;
     uBucket.requests++;
+    const uModels = (uBucket.models ||= {});
+    const umBucket: UsageBucketCounts = (uModels[r.model] ||= { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, requests: 0 });
+    for (const key of RECORD_KEYS) umBucket[key] += r[key] ?? 0;
+    umBucket.total += tokenSum;
+    umBucket.requests++;
   }
 
   const days = [...daily.values()].sort((a, b) => a.date.localeCompare(b.date));
+  // Omit per-user model maps on single-user days (they match day.models identically) to keep snapshots compact.
+  for (const day of days) {
+    const userEntries = Object.values(day.users);
+    if (userEntries.length <= 1) {
+      for (const uData of userEntries) {
+        delete uData.models;
+      }
+    }
+  }
   const dayTotal = (day: UsageDayBucket): number => Object.values(day.models).reduce((n, r) => n + r.total, 0);
   const todayDay = daily.get(today);
   const todayHours = todayDay ? [...todayDay.hours] : Array<number>(24).fill(0);

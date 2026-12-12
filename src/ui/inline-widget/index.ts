@@ -3,7 +3,6 @@ import type {
   InlineCardVisibility,
   PreferencesSnapshot,
   QuotaGroup,
-  RuntimeBridgeApi,
 } from '../../contracts/index.ts';
 import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
 import { setMarkup as sharedSetMarkup } from '../../shared/dom.ts';
@@ -37,6 +36,7 @@ import type {
   ComposerMatch,
   UpdateMenuHandle,
   UsageDashboardHandle,
+  WidgetBridgeApi,
   WidgetThemeController,
   WidgetWindow,
 } from './types.ts';
@@ -53,7 +53,7 @@ export default function installAgPulseInlineWidget(): void {
   }
   const rawHost = win.agPulseHost;
   if (!rawHost || !win.__agPulseI18nFactory || !win.__agPulseThemeFactory) return;
-  const bridgeHost: RuntimeBridgeApi = rawHost;
+  const bridgeHost: WidgetBridgeApi = rawHost;
 
   const language = win.__agPulseI18nFactory(localGet('ag-pulse-language'));
   const theme = win.__agPulseThemeFactory();
@@ -75,6 +75,8 @@ export default function installAgPulseInlineWidget(): void {
   let usageDashboard: UsageDashboardHandle | null = null;
   let updateMenu: UpdateMenuHandle | null = null;
   let pendingUsageOpen: Promise<void> | null = null;
+  let pendingUsageFactoryLoad: Promise<boolean> | null = null;
+  let latestPreferences: PreferencesSnapshot | null = null;
   let inlineFontScale = resolveFontScale(localGet('ag-pulse-inline-font-scale'));
   const applyInlineFontScale = (scale: unknown): void => {
     inlineFontScale = resolveFontScale(scale);
@@ -157,6 +159,7 @@ export default function installAgPulseInlineWidget(): void {
     { renderIfChanged = false }: { renderIfChanged?: boolean } = {},
   ): void => {
     if (!prefs) return;
+    latestPreferences = prefs;
     guide.sync(prefs);
     preferences.sync(prefs);
     guide.guideReady = !preferences.error;
@@ -256,7 +259,7 @@ export default function installAgPulseInlineWidget(): void {
     if (root && node) localizeWidgetTree(root, node, language, preferences, updateMenu, () => guide.update());
   }
 
-  function fit(): void {
+  function fit(force = true): void {
     if (!node || !root || !composer) return;
     const activeNode = node;
     const activeComposer = composer;
@@ -267,6 +270,7 @@ export default function installAgPulseInlineWidget(): void {
       language,
       lastConversation: polling.lastConversation,
       isUsageOpen: Boolean(usageDashboard?.isOpen),
+      force,
       reserveNativeSpace: () => reserveNativeSpace(activeNode, activeComposer),
       nativeComfortable: () => nativeComfortable(activeComposer),
       hide: () => cards.hide(),
@@ -308,33 +312,89 @@ export default function installAgPulseInlineWidget(): void {
     // A disposed dialog cannot be reused with its old strip/listeners.
     // Invalidate this mount's pending requests and rebuild on discovery.
     polling.invalidateEpoch();
+    unbindHost.syncObserverMode();
+  }
+
+  function ensureUsageDashboard(): UsageDashboardHandle | null {
+    if (usageDashboard) return usageDashboard;
+    if (!root || typeof win.__agPulseUsageFactory !== 'function') return null;
+    usageDashboard = win.__agPulseUsageFactory({
+      root,
+      language,
+      setMarkup,
+      hostLabel: surface?.usageHostLabel || 'Antigravity',
+      guideDismissed: guide.usageGuideDismissed,
+      initialPreferences: latestPreferences ?? polling.data?.preferences ?? null,
+      onPreferencesSaved: (prefs) => {
+        latestPreferences = prefs;
+        if ('inlineFontScale' in prefs) applyInlineFontScale(prefs.inlineFontScale);
+        guide.sync(prefs);
+        preferences.sync(prefs);
+      },
+      onDismissGuide: async () => {
+        const saved = await polling.setPreferences({ usageGuideDismissed: true });
+        if (!('usageGuideDismissed' in saved) || saved.usageGuideDismissed !== true) {
+          throw new Error('Usage guide could not be saved');
+        }
+        guide.sync(saved);
+      },
+      onLanguage: (next) => preferences.choose(next),
+      onRefresh: () => polling.refreshManually(() => cards.closeGroup()),
+    });
+    return usageDashboard;
+  }
+
+  function ensureUsageFactoryLoaded(): Promise<boolean> {
+    if (typeof win.__agPulseUsageFactory === 'function') return Promise.resolve(true);
+    if (typeof bridgeHost.loadUsageUi !== 'function') return Promise.resolve(false);
+    if (pendingUsageFactoryLoad) return pendingUsageFactoryLoad;
+    let loadReq: Promise<boolean> | null = null;
+    loadReq = bridgeHost
+      .loadUsageUi()
+      .then(() => typeof win.__agPulseUsageFactory === 'function')
+      .catch(() => false)
+      .finally(() => {
+        if (pendingUsageFactoryLoad === loadReq) pendingUsageFactoryLoad = null;
+      });
+    pendingUsageFactoryLoad = loadReq;
+    return loadReq;
   }
 
   function openUsage(trigger: Element | null): boolean {
-    if (!usageDashboard || polling.isDisposed || !node?.isConnected) return false;
+    if (polling.isDisposed || !node?.isConnected || !root) return false;
+    const hasFactory = typeof win.__agPulseUsageFactory === 'function';
+    const canLoad = typeof bridgeHost.loadUsageUi === 'function';
+    if (!hasFactory && !canLoad) return false;
     cards.hide();
-    if (polling.data?.usage) {
-      usageDashboard.open(polling.data.usage, trigger);
+    if (hasFactory && polling.data?.usage) {
+      const activeDashboard = ensureUsageDashboard();
+      if (!activeDashboard) return false;
+      activeDashboard.open(polling.data.usage, trigger);
       return true;
     }
     if (pendingUsageOpen) return true;
     const activeNode = node;
-    const activeDashboard = usageDashboard;
+    const activeRoot = root;
     const activeConversation = polling.lastConversation;
     let req: Promise<void> | null = null;
-    req = polling
-      .fetchUsage()
-      .then((usage) => {
+    req = Promise.all([
+      ensureUsageFactoryLoaded(),
+      polling.data?.usage ? Promise.resolve(polling.data.usage) : polling.fetchUsage(),
+    ])
+      .then(([loaded, usage]) => {
         if (
           polling.isDisposed ||
           !activeNode.isConnected ||
           node !== activeNode ||
-          usageDashboard !== activeDashboard ||
+          root !== activeRoot ||
           polling.lastConversation !== activeConversation ||
+          !loaded ||
           !usage
         ) {
           return;
         }
+        const activeDashboard = ensureUsageDashboard();
+        if (!activeDashboard) return;
         cards.hide();
         activeDashboard.open(usage, trigger);
       })
@@ -383,16 +443,11 @@ export default function installAgPulseInlineWidget(): void {
     resizeObserver?.disconnect();
     const mounted = mountWidgetShadowDom({
       win, found, theme, language, surface, bridgeHost, setMarkup, cards, guide, polling,
-      onChooseLanguage: (next) => preferences.choose(next),
-      onFontScaleChange: (prefs) => {
-        if ('inlineFontScale' in prefs) applyInlineFontScale(prefs.inlineFontScale);
-        guide.sync(prefs);
-        preferences.sync(prefs);
-      },
       onObserveComposer: observeComposer,
       onOpenUsage: openUsage,
     });
     ({ node, root, themeController, updateMenu, usageDashboard } = mounted);
+    unbindHost.syncObserverMode();
     applyInlineFontScale(inlineFontScale);
     if (allCardsDisabled()) node.classList.add('cards-all-hidden');
     localize();
@@ -434,6 +489,7 @@ export default function installAgPulseInlineWidget(): void {
   const unbindHost = bindHostLifecycleListeners({
     getNode: () => node,
     getHeaderNode: () => headerQuota?.node ?? null,
+    expectsHeader: Boolean(headerQuota),
     shouldTrackScroll: () => cards.cardName !== null || isGuideVisible(),
     scheduleLayout,
     hideCards: () => cards.hide(),
@@ -441,8 +497,7 @@ export default function installAgPulseInlineWidget(): void {
   const runHeartbeat = (): void => {
     if (document.hidden) return;
     mount();
-    headerQuota?.syncVisibility();
-    fit();
+    fit(false);
     polling.tick(group);
     headerQuota?.tick(false);
     cards.position();
@@ -462,6 +517,8 @@ export default function installAgPulseInlineWidget(): void {
 
   win.__agPulseDispose = () => {
     pendingUsageOpen = null;
+    pendingUsageFactoryLoad = null;
+    latestPreferences = null;
     polling.dispose();
     density.dispose(node);
     clearInterval(timerId);

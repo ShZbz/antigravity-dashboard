@@ -25,13 +25,13 @@ test('guide dismissal survives a fresh backend without selecting a language; old
 });
 
 test('Chinese and English survive a new backend and a renderer with empty origin storage',async t=>{
-  const {file,store}=await fixture(t);assert.deepEqual(await store.get(),{language:null,languageGuideDismissed:false,usageGuideDismissed:false,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true,revision:0});
+  const {file,store}=await fixture(t);assert.deepEqual(await store.get(),{language:null,languageGuideDismissed:false,usageGuideDismissed:false,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true,costCurrency:'USD',costExchangeRate:7.2,customModelPrices:{},themeStyle:'spectrum',revision:0});
   const first=create(null),controller=connect(first,store);await controller.ready;await controller.toggle();
   assert.equal(first.language,'zh-CN');controller.dispose();
   const afterRestart=create(null),restored=connect(afterRestart,new PreferencesStore({file}));await restored.ready;
   assert.equal(afterRestart.language,'zh-CN');await restored.toggle();restored.dispose();
   const again=create(null);await connect(again,new PreferencesStore({file})).ready;assert.equal(again.language,'en');
-  const json=JSON.parse(await readFile(file,'utf8'));assert.deepEqual(Object.keys(json).sort(),['debugLaunchEnabled','inlineFontScale','inlineShowCache','inlineShowContext','inlineShowHeaderQuota','inlineShowSpeed','language','languageGuideDismissed','modelTimelineEnabled','revision','schema','sidebarFontScale','usageFontScale','usageGuideDismissed']);
+  const json=JSON.parse(await readFile(file,'utf8'));assert.deepEqual(Object.keys(json).sort(),['costCurrency','costExchangeRate','customModelPrices','debugLaunchEnabled','inlineFontScale','inlineShowCache','inlineShowContext','inlineShowHeaderQuota','inlineShowSpeed','language','languageGuideDismissed','modelTimelineEnabled','revision','schema','sidebarFontScale','themeStyle','usageFontScale','usageGuideDismissed']);
 });
 
 test('usage onboarding completion persists independently of language and language onboarding',async t=>{
@@ -209,4 +209,140 @@ test('inlineShowHeaderQuota defaults true, migrates legacy files, toggles indepe
   }
   const on=await store.set({inlineShowHeaderQuota:true});
   assert.equal(on.inlineShowHeaderQuota,true);
+});
+
+test('cost preferences default cleanly, migrate legacy schema-1 files, and persist partial updates',async t=>{
+  const {file,store}=await fixture(t);
+  await writeFile(file,JSON.stringify({schema:1,language:'zh-CN',revision:3}));
+  const migrated=await store.get();
+  assert.equal(migrated.costCurrency,'USD');
+  assert.equal(migrated.costExchangeRate,7.2);
+  assert.deepEqual(migrated.customModelPrices,{});
+
+  // Corrupted or out-of-range disk values sanitize gracefully on read
+  await writeFile(file,JSON.stringify({
+    schema:1,
+    language:'en',
+    revision:4,
+    costCurrency:'EUR',
+    costExchangeRate:0.001,
+    customModelPrices:{
+      '  Gemini 4 Carbon  ':{input:3.5,cacheRead:0.15,cacheWrite:3.5,output:18},
+      'bad-missing':{input:1,cacheRead:0.1,output:5},
+      'bad-negative':{input:-1,cacheRead:0,cacheWrite:0,output:1},
+      '   ':{input:1,cacheRead:0,cacheWrite:0,output:1},
+    },
+  }));
+  const sanitized=await new PreferencesStore({file}).get();
+  assert.equal(sanitized.costCurrency,'USD');
+  assert.equal(sanitized.costExchangeRate,0.01);
+  assert.deepEqual(sanitized.customModelPrices,{
+    'Gemini 4 Carbon':{input:3.5,cacheRead:0.15,cacheWrite:3.5,output:18},
+  });
+
+  // Valid update rounds FX to 4 decimals, trims custom keys, and preserves existing fields across partial updates
+  const saved=await store.set({
+    costCurrency:'CNY',
+    costExchangeRate:7.123456,
+    customModelPrices:{
+      '  Custom Pro  ':{input:2.5,cacheRead:0.25,cacheWrite:3.125,output:12.5},
+    },
+  });
+  assert.equal(saved.costCurrency,'CNY');
+  assert.equal(saved.costExchangeRate,7.1235);
+  assert.deepEqual(saved.customModelPrices,{
+    'Custom Pro':{input:2.5,cacheRead:0.25,cacheWrite:3.125,output:12.5},
+  });
+
+  // Mutating returned state must not corrupt internal store cache
+  saved.customModelPrices['Custom Pro'].input=999;
+  const cachedRead=await store.get();
+  assert.equal(cachedRead.customModelPrices['Custom Pro'].input,2.5);
+
+  const afterLang=await store.set({language:'zh-CN'});
+  assert.equal(afterLang.costCurrency,'CNY');
+  assert.equal(afterLang.costExchangeRate,7.1235);
+  assert.deepEqual(afterLang.customModelPrices,{
+    'Custom Pro':{input:2.5,cacheRead:0.25,cacheWrite:3.125,output:12.5},
+  });
+
+  const reopened=await new PreferencesStore({file}).get();
+  assert.equal(reopened.costCurrency,'CNY');
+  assert.equal(reopened.costExchangeRate,7.1235);
+  assert.deepEqual(reopened.customModelPrices,{
+    'Custom Pro':{input:2.5,cacheRead:0.25,cacheWrite:3.125,output:12.5},
+  });
+
+  // Clearing customModelPrices persists empty map cleanly
+  const reset=await store.set({costCurrency:'USD',costExchangeRate:7.2,customModelPrices:{}});
+  assert.equal(reset.costCurrency,'USD');
+  assert.equal(reset.costExchangeRate,7.2);
+  assert.deepEqual(reset.customModelPrices,{});
+});
+
+test('cost preference validation rejects invalid currency, exchange rate, and custom model prices',async t=>{
+  const {store}=await fixture(t);
+  await store.set({costCurrency:'USD',costExchangeRate:7.2,customModelPrices:{}});
+
+  for(const bad of ['EUR','usd','cny','',null,123,{}]){
+    await assert.rejects(store.set({costCurrency:bad}),{message:'Invalid cost currency preference'});
+  }
+
+  for(const bad of [0,0.009,-1,1000.01,'7.2',null,Number.NaN,Infinity,-Infinity]){
+    await assert.rejects(store.set({costExchangeRate:bad}),{message:'Invalid cost exchange rate preference'});
+  }
+
+  const tooMany={};
+  for(let i=0;i<129;i++) tooMany[`Model ${i}`]={input:1,cacheRead:0.1,cacheWrite:1,output:5};
+
+  const badPricePayloads=[
+    null,
+    [],
+    'invalid',
+    {'':{input:1,cacheRead:0.1,cacheWrite:1,output:5}},
+    {'   ':{input:1,cacheRead:0.1,cacheWrite:1,output:5}},
+    {['M'.repeat(121)]:{input:1,cacheRead:0.1,cacheWrite:1,output:5}},
+    {constructor:{input:1,cacheRead:0.1,cacheWrite:1,output:5}},
+    {prototype:{input:1,cacheRead:0.1,cacheWrite:1,output:5}},
+    JSON.parse('{"__proto__":{"input":1,"cacheRead":0.1,"cacheWrite":1,"output":5}}'),
+    tooMany,
+    {Good:{input:1,cacheRead:0.1,output:5}},
+    {Good:{input:-0.01,cacheRead:0.1,cacheWrite:1,output:5}},
+    {Good:{input:10000.01,cacheRead:0.1,cacheWrite:1,output:5}},
+    {Good:{input:Number.NaN,cacheRead:0.1,cacheWrite:1,output:5}},
+    {Good:{input:Infinity,cacheRead:0.1,cacheWrite:1,output:5}},
+    {Good:{input:'1',cacheRead:0.1,cacheWrite:1,output:5}},
+    {Good:null},
+    {Good:[]},
+  ];
+  for(const bad of badPricePayloads){
+    await assert.rejects(store.set({customModelPrices:bad}),{message:'Invalid custom model prices preference'});
+  }
+
+  const unchanged=await store.get();
+  assert.equal(unchanged.costCurrency,'USD');
+  assert.equal(unchanged.costExchangeRate,7.2);
+  assert.deepEqual(unchanged.customModelPrices,{});
+});
+
+test('themeStyle defaults to spectrum, migrates legacy files, toggles cleanly, and rejects invalid inputs',async t=>{
+  const {file,store}=await fixture(t);
+  await writeFile(file,JSON.stringify({schema:1,language:'zh-CN',revision:3}));
+  const migrated=await store.get();
+  assert.equal(migrated.themeStyle,'spectrum');
+
+  const nativeSaved=await store.set({themeStyle:'native'});
+  assert.equal(nativeSaved.themeStyle,'native');
+  assert.equal((await new PreferencesStore({file}).get()).themeStyle,'native');
+
+  const afterLang=await store.set({language:'en'});
+  assert.equal(afterLang.themeStyle,'native');
+
+  const spectrumSaved=await store.set({themeStyle:'spectrum'});
+  assert.equal(spectrumSaved.themeStyle,'spectrum');
+
+  for(const bad of ['dark','light','SPECTRUM','',null,123,{}]){
+    await assert.rejects(store.set({themeStyle:bad}),{message:'Invalid theme style preference'});
+  }
+  assert.equal((await store.get()).themeStyle,'spectrum');
 });

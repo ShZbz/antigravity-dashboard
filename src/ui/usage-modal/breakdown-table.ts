@@ -1,7 +1,55 @@
-import type { AggregationQuery, UsageDayIndex } from './aggregator.ts';
+import { calculateBucketCost, type CostBreakdownResult } from '../../shared/pricing.ts';
+import {
+  modelCostInBucket,
+  modelsMapCostInBucket,
+  type AggregationQuery,
+  type UsageDayIndex,
+} from './aggregator.ts';
 import { createDomNode } from './dom-shell.ts';
 import { formatModelName, variantLabel, type UsagePalette } from './palette.ts';
 import type { UsageDomContext } from './types.ts';
+
+interface TableBodyDelegateState {
+  onSelectProject?: (projectKey: string) => void;
+  onToggleModelGroup: (groupKey: string) => void;
+}
+
+const tableBodyDelegates = new WeakMap<HTMLElement, TableBodyDelegateState>();
+
+function ensureTableBodyDelegation(
+  tableBody: HTMLElement,
+  state: TableBodyDelegateState,
+): void {
+  const existing = tableBodyDelegates.get(tableBody);
+  if (existing) {
+    existing.onSelectProject = state.onSelectProject;
+    existing.onToggleModelGroup = state.onToggleModelGroup;
+    return;
+  }
+  const delegate: TableBodyDelegateState = { ...state };
+  tableBodyDelegates.set(tableBody, delegate);
+  const activate = (target: EventTarget | null): boolean => {
+    const el = target as Element | null;
+    const projRow = el?.closest<HTMLElement>('tr.project-row[data-project-key]');
+    if (projRow?.dataset.projectKey) {
+      delegate.onSelectProject?.(projRow.dataset.projectKey);
+      return true;
+    }
+    const groupRow = el?.closest<HTMLElement>('tr.model-group-row[data-model-group]');
+    if (groupRow?.dataset.modelGroup) {
+      delegate.onToggleModelGroup(groupRow.dataset.modelGroup);
+      return true;
+    }
+    return false;
+  };
+  tableBody.addEventListener('click', (event) => {
+    activate(event.target);
+  });
+  tableBody.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (activate(event.target)) event.preventDefault();
+  });
+}
 
 export function renderChartSummaryAndTable(
   ctx: UsageDomContext,
@@ -11,8 +59,14 @@ export function renderChartSummaryAndTable(
   getQuery: () => AggregationQuery,
   onSelectProject?: (projectKey: string) => void,
 ): void {
-  const { $, view, state, w, full, compactNum } = ctx;
+  const { $, view, state, w, full, compactNum, formatMoney } = ctx;
   if (!state.value || !state.currentBuckets.length) return;
+
+  const makeColHeader = (label: string): HTMLTableCellElement => {
+    const th = createDomNode('th', '', label);
+    th.scope = 'col';
+    return th;
+  };
 
   const resetBtn = $('reset-drilldown');
   if (resetBtn) {
@@ -30,12 +84,80 @@ export function renderChartSummaryAndTable(
       : `${state.selectedBar.from} – ${state.selectedBar.to}`
     : '';
 
-  chartSummary.replaceChildren(
+  const makeCostCell = (res: CostBreakdownResult, totalTokens: number): HTMLTableCellElement => {
+    if (!res.complete && res.costUsd === 0 && totalTokens > 0) {
+      const td = createDomNode('td', 'cost-cell muted', formatMoney(0, { unpriced: true }));
+      td.title = w(
+        '未配置该模型单价，可在右上角「$」价格设置中添加',
+        'Unpriced model — add a rate in $ Pricing Settings',
+      );
+      return td;
+    }
+    const td = createDomNode('td', 'cost-cell', formatMoney(res.costUsd));
+    if (!res.complete && res.unpricedModels.length > 0) {
+      td.title = w(
+        `已排除未定价模型：${res.unpricedModels.join(', ')}`,
+        `Excludes unpriced models: ${res.unpricedModels.join(', ')}`,
+      );
+    }
+    return td;
+  };
+
+  const summaryNodes: Node[] = [
     createDomNode('strong', '', `${compactNum(activeTotals.total)} Token`),
     document.createTextNode(
-      ` · ${w(`${full(activeTotals.requests)} 次请求`, `${full(activeTotals.requests)} requests`)}${rangeLabelStr ? ` · ${rangeLabelStr}` : ''}`,
+      ` · ${w(`${full(activeTotals.requests)} 次请求`, `${full(activeTotals.requests)} requests`)}`,
     ),
-  );
+  ];
+
+  let summaryTotalCostUsd = 0;
+  let summaryHasUnpriced = false;
+  let summaryHasPriced = false;
+  const accumulateSummaryCost = (res: CostBreakdownResult, tokens: number): void => {
+    summaryTotalCostUsd += res.costUsd;
+    if (!res.complete) summaryHasUnpriced = true;
+    if (res.costUsd > 0 || (tokens > 0 && res.complete)) summaryHasPriced = true;
+  };
+
+  const projectRowsWithCost =
+    state.dimension === 'project'
+      ? Object.entries(activeTotals.projects || {}).map(([pKey, r]) => {
+          const cost = modelsMapCostInBucket(activeTotals.projectModels?.[pKey], r.total, state.customModelPrices);
+          accumulateSummaryCost(cost, r.total);
+          return { pKey, r, cost };
+        })
+      : [];
+  const userRowsWithCost =
+    state.dimension === 'user'
+      ? Object.entries(activeTotals.users || {}).map(([u, r]) => {
+          const cost = modelsMapCostInBucket(activeTotals.userModels?.[u], r.total, state.customModelPrices);
+          accumulateSummaryCost(cost, r.total);
+          return { u, r, cost };
+        })
+      : [];
+  const modelRowsWithCost =
+    state.dimension === 'model'
+      ? Object.entries(activeTotals.models).map(([modelKey, r]) => {
+          const cost = modelCostInBucket(
+            activeTotals,
+            modelKey,
+            state.customModelPrices,
+            state.modelViewMode === 'simple',
+          );
+          accumulateSummaryCost(cost, r.total);
+          return { modelKey, r, cost };
+        })
+      : [];
+  const showSummaryCost = state.dimension !== 'project' || !(state.projectLoading && !state.projectOverview);
+  if (showSummaryCost) {
+    const allUnpriced = activeTotals.total > 0 && summaryTotalCostUsd === 0 && summaryHasUnpriced && !summaryHasPriced;
+    const costText = allUnpriced ? formatMoney(0, { unpriced: true }) : formatMoney(summaryTotalCostUsd, { approx: true });
+    summaryNodes.push(document.createTextNode(' · '), createDomNode('strong', 'chart-summary-cost', costText));
+  }
+  if (rangeLabelStr) {
+    summaryNodes.push(document.createTextNode(` · ${rangeLabelStr}`));
+  }
+  chartSummary.replaceChildren(...summaryNodes);
 
   const focusedGroup =
     (view.activeElement as Element | null)?.closest?.<HTMLElement>('tr.model-group-row')?.dataset.modelGroup || null;
@@ -43,29 +165,38 @@ export function renderChartSummaryAndTable(
   const tableHead = $('table-head');
   const tableBody = $('table-body');
   if (!tableHead || !tableBody) return;
+  ensureTableBodyDelegation(tableBody, {
+    onSelectProject,
+    onToggleModelGroup: (groupKey) => {
+      if (state.expandedModelGroups.has(groupKey)) state.expandedModelGroups.delete(groupKey);
+      else state.expandedModelGroups.add(groupKey);
+      renderChartSummaryAndTable(ctx, dayIndex, palette, chartSummary, getQuery, onSelectProject);
+    },
+  });
 
   if (state.dimension === 'project') {
     tableHead.replaceChildren(
       ...[
         w('项目', 'Project'),
         w('总 Token', 'Total tokens'),
+        w('估算成本', 'Est. cost'),
         w('占比', 'Share'),
         w('会话数', 'Sessions'),
         w('请求次数', 'Requests'),
         w('来源 / 详情', 'Type / Detail'),
-      ].map((label) => createDomNode('th', '', label)),
+      ].map(makeColHeader),
     );
     if (state.projectLoading && !state.projectOverview) {
       const tr = createDomNode('tr');
       const td = createDomNode('td', 'muted', w('正在统计项目用量…', 'Loading project statistics…'));
-      td.colSpan = 6;
+      td.colSpan = 7;
       td.style.textAlign = 'center';
       tr.append(td);
       bodyFrag.append(tr);
     } else if (state.projectError) {
       const tr = createDomNode('tr');
       const td = createDomNode('td', 'muted', state.projectError);
-      td.colSpan = 6;
+      td.colSpan = 7;
       td.style.textAlign = 'center';
       tr.append(td);
       bodyFrag.append(tr);
@@ -77,7 +208,12 @@ export function renderChartSummaryAndTable(
         !state.selectedBar ||
           (state.projectOverview && state.projectOverview.from === activeFrom && state.projectOverview.to === activeTo),
       );
-      const rows = Object.entries(activeTotals.projects || {}).sort((a, b) => b[1].total - a[1].total);
+      const rows = [...projectRowsWithCost].sort((a, b) =>
+        state.chartMetric === 'cost'
+          ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
+          : b.r.total - a.r.total,
+      );
+      const useCostShare = state.chartMetric === 'cost' && summaryTotalCostUsd > 0;
       const kindLabel = (kind: string | undefined): string =>
         kind === 'conversations'
           ? w('独立会话', 'conversations')
@@ -86,7 +222,7 @@ export function renderChartSummaryAndTable(
             : kind === 'remote'
               ? w('远程项目', 'Remote')
               : w('工作区', 'Workspace');
-      for (const [pKey, r] of rows) {
+      for (const { pKey, r, cost } of rows) {
         const meta = metaByKey.get(pKey);
         const row = createDomNode(
           'tr',
@@ -96,19 +232,15 @@ export function renderChartSummaryAndTable(
         row.setAttribute('role', 'button');
         row.setAttribute('aria-pressed', String(state.selectedProjectKey === pKey));
         row.dataset.projectKey = pKey;
-        const handleSelect = () => onSelectProject?.(pKey);
-        row.addEventListener('click', handleSelect);
-        row.addEventListener('keydown', (event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            handleSelect();
-          }
-        });
         const label = createDomNode('td');
         const dot = createDomNode('span', 'dot');
         dot.style.setProperty('--model-color', palette.projectColor(pKey));
         label.append(dot, document.createTextNode(meta?.name || pKey));
-        const share = activeTotals.total ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%` : '0%';
+        const share = useCostShare
+          ? `${((cost.costUsd / summaryTotalCostUsd) * 100).toFixed(1)}%`
+          : activeTotals.total
+            ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%`
+            : '0%';
         const actionTd = createDomNode('td');
         actionTd.append(
           createDomNode('span', 'project-kind-badge', kindLabel(meta?.kind)),
@@ -143,6 +275,7 @@ export function renderChartSummaryAndTable(
         row.append(
           label,
           createDomNode('td', '', full(r.total)),
+          makeCostCell(cost, r.total),
           createDomNode('td', '', share),
           convTd,
           createDomNode('td', '', full(r.requests)),
@@ -156,24 +289,36 @@ export function renderChartSummaryAndTable(
       ...[
         w('用户 / 账号', 'User / Account'),
         w('总 Token', 'Total tokens'),
+        w('估算成本', 'Est. cost'),
         w('占比', 'Share'),
         w('未缓存输入', 'Uncached input'),
         w('缓存读取', 'Cache read'),
         w('输出', 'Output'),
         w('请求次数', 'Requests'),
-      ].map((label) => createDomNode('th', '', label)),
+      ].map(makeColHeader),
     );
-    for (const [u, r] of Object.entries(activeTotals.users).sort((a, b) => b[1].total - a[1].total)) {
+    const userRows = [...userRowsWithCost].sort((a, b) =>
+      state.chartMetric === 'cost'
+        ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
+        : b.r.total - a.r.total,
+    );
+    const useCostShare = state.chartMetric === 'cost' && summaryTotalCostUsd > 0;
+    for (const { u, r, cost } of userRows) {
       const row = createDomNode('tr');
       const label = createDomNode('td');
       const dot = createDomNode('span', 'dot');
       dot.style.setProperty('--model-color', palette.userColor(u));
       if (u === 'legacy') dot.classList.add('legacy');
       label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
-      const share = activeTotals.total ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%` : '0%';
+      const share = useCostShare
+        ? `${((cost.costUsd / summaryTotalCostUsd) * 100).toFixed(1)}%`
+        : activeTotals.total
+          ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%`
+          : '0%';
       row.append(
         label,
         createDomNode('td', '', full(r.total)),
+        makeCostCell(cost, r.total),
         createDomNode('td', '', share),
         createDomNode('td', '', full(r.uncached)),
         createDomNode('td', '', full(r.cacheRead)),
@@ -187,13 +332,19 @@ export function renderChartSummaryAndTable(
       ...[
         w('模型', 'Model'),
         w('总 Token', 'Total tokens'),
+        w('估算成本', 'Est. cost'),
         w('未缓存输入', 'Uncached input'),
         w('缓存读取', 'Cache read'),
         w('缓存写入', 'Cache write'),
         w('输出', 'Output'),
-      ].map((label) => createDomNode('th', '', label)),
+      ].map(makeColHeader),
     );
-    for (const [model, r] of Object.entries(activeTotals.models).sort((a, b) => b[1].total - a[1].total)) {
+    const detailedRows = [...modelRowsWithCost].sort((a, b) =>
+      state.chartMetric === 'cost'
+        ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
+        : b.r.total - a.r.total,
+    );
+    for (const { modelKey: model, r, cost } of detailedRows) {
       const row = createDomNode('tr');
       const label = createDomNode('td');
       const dot = createDomNode('span', 'dot');
@@ -201,7 +352,9 @@ export function renderChartSummaryAndTable(
       label.append(dot, document.createTextNode(formatModelName(model)));
       row.append(
         label,
-        ...[r.total, r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
+        createDomNode('td', '', full(r.total)),
+        makeCostCell(cost, r.total),
+        ...[r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
       );
       bodyFrag.append(row);
     }
@@ -210,34 +363,36 @@ export function renderChartSummaryAndTable(
       ...[
         w('模型', 'Model'),
         w('总 Token', 'Total tokens'),
+        w('估算成本', 'Est. cost'),
         w('未缓存输入', 'Uncached input'),
         w('缓存读取', 'Cache read'),
         w('缓存写入', 'Cache write'),
         w('输出', 'Output'),
-      ].map((label) => createDomNode('th', '', label)),
+      ].map(makeColHeader),
     );
-    for (const [groupKey, r] of Object.entries(activeTotals.models).sort((a, b) => b[1].total - a[1].total)) {
-      const variants = Object.entries(activeTotals.modelVariants?.[groupKey] || {}).sort(
-        (a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]),
-      );
+    const groupRows = [...modelRowsWithCost].sort((a, b) =>
+      state.chartMetric === 'cost'
+        ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
+        : b.r.total - a.r.total,
+    );
+    for (const { modelKey: groupKey, r, cost } of groupRows) {
+      const variants = Object.entries(activeTotals.modelVariants?.[groupKey] || {})
+        .map(([rawModel, vr]) => ({
+          rawModel,
+          vr,
+          cost: calculateBucketCost(rawModel, vr, state.customModelPrices),
+        }))
+        .sort((a, b) =>
+          state.chartMetric === 'cost'
+            ? b.cost.costUsd - a.cost.costUsd || b.vr.total - a.vr.total || a.rawModel.localeCompare(b.rawModel)
+            : b.vr.total - a.vr.total || a.rawModel.localeCompare(b.rawModel),
+        );
       const isExpanded = state.expandedModelGroups.has(groupKey);
       const row = createDomNode('tr', 'model-group-row');
       row.tabIndex = 0;
       row.setAttribute('role', 'button');
       row.setAttribute('aria-expanded', String(isExpanded));
       row.dataset.modelGroup = groupKey;
-      const toggle = () => {
-        if (state.expandedModelGroups.has(groupKey)) state.expandedModelGroups.delete(groupKey);
-        else state.expandedModelGroups.add(groupKey);
-        renderChartSummaryAndTable(ctx, dayIndex, palette, chartSummary, getQuery);
-      };
-      row.addEventListener('click', toggle);
-      row.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          toggle();
-        }
-      });
       const label = createDomNode('td');
       const dot = createDomNode('span', 'dot');
       dot.style.setProperty('--model-color', palette.modelColor(groupKey, state.modelViewMode));
@@ -255,12 +410,14 @@ export function renderChartSummaryAndTable(
       );
       row.append(
         label,
-        ...[r.total, r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
+        createDomNode('td', '', full(r.total)),
+        makeCostCell(cost, r.total),
+        ...[r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
       );
       bodyFrag.append(row);
 
       if (isExpanded) {
-        for (const [rawModel, vr] of variants) {
+        for (const { rawModel, vr, cost: vCost } of variants) {
           const vRow = createDomNode('tr', 'model-variant-row');
           const vLabel = createDomNode('td');
           const branch = createDomNode('span', 'variant-branch', '└');
@@ -273,7 +430,9 @@ export function renderChartSummaryAndTable(
           );
           vRow.append(
             vLabel,
-            ...[vr.total, vr.uncached, vr.cacheRead, vr.cacheWrite, vr.output].map((n) => createDomNode('td', '', full(n))),
+            createDomNode('td', '', full(vr.total)),
+            makeCostCell(vCost, vr.total),
+            ...[vr.uncached, vr.cacheRead, vr.cacheWrite, vr.output].map((n) => createDomNode('td', '', full(n))),
           );
           bodyFrag.append(vRow);
         }

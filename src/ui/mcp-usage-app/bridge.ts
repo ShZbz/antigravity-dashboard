@@ -1,4 +1,4 @@
-import type { App } from '@modelcontextprotocol/ext-apps';
+import type { App } from './sep1865-client.ts';
 import type {
   AccountsResponse,
   AddAccountRequest,

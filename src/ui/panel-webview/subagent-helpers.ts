@@ -1,4 +1,5 @@
 import type { SubagentContextSummary, SubagentItem } from '../../contracts/index.ts';
+import { setMarkup } from '../../shared/dom.ts';
 import { count, percent } from '../../shared/format.ts';
 import type { PanelDomContext } from './types.ts';
 
@@ -137,10 +138,13 @@ export interface SubagentNodeRefs {
 
 export const subagentRefs = new WeakMap<HTMLElement, SubagentNodeRefs>();
 
+const SUBAGENT_NODE_MARKUP =
+  '<div class="subagent-item"><div class="subagent-summary" tabindex="0" role="button"><div class="subagent-left"><span class="tree-bullet">•</span><span class="subagent-name"></span><span class="subagent-status-dot" role="img"></span></div><div class="subagent-right"><span class="subagent-badge"></span><span class="subagent-tps"></span><span class="subagent-tokens"></span><span class="subagent-context-ring" role="img"><svg viewBox="0 0 16 16" aria-hidden="true"><circle class="subagent-context-track" cx="8" cy="8" r="5.3"></circle><circle class="subagent-context-fill" cx="8" cy="8" r="5.3" pathLength="100"></circle></svg></span><button class="detail-toggle-btn" type="button">ℹ</button></div></div><div class="subagent-detail" hidden><dl><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt>ID</dt><dd></dd></div></dl></div></div>';
+
 export function createSubagentNodeElement(): HTMLElement {
   const nodeEl = document.createElement('div');
   nodeEl.className = 'subagent-tree-node';
-  nodeEl.innerHTML = `<div class="subagent-item"><div class="subagent-summary" tabindex="0" role="button"><div class="subagent-left"><span class="tree-bullet">•</span><span class="subagent-name"></span><span class="subagent-status-dot" role="img"></span></div><div class="subagent-right"><span class="subagent-badge"></span><span class="subagent-tps"></span><span class="subagent-tokens"></span><span class="subagent-context-ring" role="img"><svg viewBox="0 0 16 16" aria-hidden="true"><circle class="subagent-context-track" cx="8" cy="8" r="5.3"></circle><circle class="subagent-context-fill" cx="8" cy="8" r="5.3" pathLength="100"></circle></svg></span><button class="detail-toggle-btn" type="button">ℹ</button></div></div><div class="subagent-detail" hidden><dl><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div><div><dt>ID</dt><dd></dd></div></dl></div></div>`;
+  setMarkup(nodeEl, SUBAGENT_NODE_MARKUP);
   const itemEl = nodeEl.firstElementChild as HTMLElement;
   const summaryEl = itemEl.firstElementChild as HTMLElement;
   const leftEl = summaryEl.firstElementChild as HTMLElement;

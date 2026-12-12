@@ -34,6 +34,7 @@ export async function handleCdpEvent(
     const replaced = connection.frameId !== p.frame.id;
     connection.frameId = p.frame.id as string;
     contexts.clear();
+    connection.usageUiContexts?.clear();
     connection.mounted = false;
     const frameUrl = typeof p.frame.url === 'string' ? p.frame.url : '';
     const trusted =
@@ -71,6 +72,7 @@ export async function handleCdpEvent(
   if (message.method === 'Runtime.executionContextsCleared') {
     contexts.clear();
     contextCandidates.clear();
+    connection.usageUiContexts?.clear();
     connection.mounted = false;
     return;
   }
@@ -78,6 +80,7 @@ export async function handleCdpEvent(
   if (message.method === 'Runtime.executionContextDestroyed') {
     contexts.delete(p.executionContextId as number);
     contextCandidates.delete(p.executionContextId as number);
+    connection.usageUiContexts?.delete(p.executionContextId as number);
     return;
   }
 
@@ -102,7 +105,7 @@ export async function handleCdpEvent(
 
   connection.inflight = inflight + 1;
   try {
-    const outcome = await dispatchBindingCall(ctx, connection, input);
+    const outcome = await dispatchBindingCall(ctx, connection, input, contextId);
     if (!outcome.handled) return;
     if (ctx.stopping || !(await ctx.owns())) return;
     const serialized = outcome.serializedResult ?? JSON.stringify(outcome.result);

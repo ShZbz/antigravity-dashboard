@@ -230,6 +230,13 @@ try{
   assert.equal(debugLaunchState.enabled,false);
   await view.locator('#lang-opt-zh').click();
   await view.locator('html[lang="zh-CN"]').waitFor();
+  assert.equal(await view.locator('html').getAttribute('data-pulse-style'),'spectrum','Sidebar defaults to spectrum theme style');
+  await view.locator('#style-opt-native').click();
+  await view.locator('html[data-pulse-style="native"]').waitFor();
+  assert.equal(prefs.themeStyle,'native');
+  await view.locator('#style-opt-spectrum').click();
+  await view.locator('html[data-pulse-style="spectrum"]').waitFor();
+  assert.equal(prefs.themeStyle,'spectrum');
   assert.deepEqual(await view.locator('#settings-popover .font-row-label').allTextContents(),['统计页','侧边栏','底部状态卡片']);
   await view.locator('#settings-popover .font-row[data-font-key="sidebarFontScale"] .font-step-btn[data-font-step="5"]').click();
   await page.waitForTimeout(80);

@@ -23,7 +23,8 @@ import {
 import { buildSummarySnapshot, type ParsedLedgerFile } from './aggregator.ts';
 import { usageRecords } from './extractor.ts';
 import { isErrno, mapPool, uniqueRecordIds, validRow } from './helpers.ts';
-import { addManualUsageHelper, deleteManualUsageHelper, listManualUsageHelper } from './manual.ts';
+import { addManualUsageHelper, deleteManualUsageHelper } from './manual.ts';
+import { trimProjectStatsCache } from './project-stats.ts';
 import { LedgerStorage } from './storage.ts';
 import { dateKey, resolveTimeZoneSpec } from './timezone.ts';
 import {
@@ -56,11 +57,15 @@ export class UsageLedger extends LedgerStorage {
   inspectOtherAccounts(scope: string, id: string): Promise<OtherAccountsInspection> { return inspectOtherAccountsHelper(this, scope, id); }
   addManualUsage(scope: string, data: ManualUsageInput = {}): Promise<ManualUsageRecord> { return addManualUsageHelper(this, scope, data); }
   deleteManualUsage(scope: string, id: string): Promise<boolean> { return deleteManualUsageHelper(this, scope, id); }
-  listManualUsage(scope: string): Promise<ManualUsageRecord[]> { return listManualUsageHelper(this, scope); }
 
   async getAccounts(activeScope: string | null = null): Promise<UsageAccountsResult> {
     const meta = await this.accountsMeta();
     return getAccountsHelper(this, meta, activeScope);
+  }
+
+  override clearCaches(): void {
+    super.clearCaches();
+    trimProjectStatsCache(this);
   }
 
   ingest(scope: string, id: string, raw: unknown): Promise<void> {
@@ -88,6 +93,7 @@ export class UsageLedger extends LedgerStorage {
         dirtyRelPaths: dirtySnapshot,
       });
       if (nativeSummary) {
+        this.touchNativeRead();
         const prefix = scope === 'all' ? null : `${scope}/`;
         for (const rel of dirtySnapshot) {
           if (prefix === null || rel.startsWith(prefix)) {
@@ -97,6 +103,7 @@ export class UsageLedger extends LedgerStorage {
         return nativeSummary;
       }
     }
+    const tsDirtySnapshot = [...this.dirtyRelPaths];
     const cacheKey = `${scope}:${this.timeZone}:${today}`;
     const [{ stamp: metaStamp, value: meta }, { stamp: ownershipStamp, value: ownership }, allScopes] = await Promise.all([
       this._loadAccountsMeta(),
@@ -199,6 +206,16 @@ export class UsageLedger extends LedgerStorage {
           if (!list.includes(s)) list.push(s);
         }
         if (targetSet.has(s)) parsedFiles.push({ scope: s, name: item.name, record: item.entry.record });
+      }
+    }
+
+    if (!hadTransientError && tsDirtySnapshot.length > 0) {
+      const scanScopeSet = new Set(scanScopes);
+      for (const rel of tsDirtySnapshot) {
+        const slash = rel.indexOf('/');
+        if (slash > 0 && scanScopeSet.has(rel.slice(0, slash))) {
+          this.dirtyRelPaths.delete(rel);
+        }
       }
     }
 

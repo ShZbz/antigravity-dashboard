@@ -18,14 +18,14 @@ const id='11111111-1111-1111-1111-111111111111';
 export async function runCheck() {
 let previewHostTheme={};
 const sample=()=>({ connection:'live',theme:previewHostTheme,quotaUpdatedAt:new Date().toISOString(), groups:['gemini','3p'].map((id,index)=>({id,name:index?'Claude / GPT':'Gemini',windows:{'5h':{available:true,remaining:index?.417:.834,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:index?.308:.617,resetAt:new Date(Date.now()+86400000).toISOString()}}})), speed:trajectoryMetrics({trajectory:{cascadeId:id,generatorMetadata:[{chatModel:{modelDisplayName:'Gemini 3.8 Flash High',chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:112000,maxContextTokens:256000}},usage:{inputTokens:13441,cacheReadTokens:614458,responseOutputTokens:5230,outputTokens:7259,thinkingOutputTokens:2029,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},streamingDuration:'50s'}}]}}) });
-const staticFiles={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css','/format.mjs':'format.mjs'};
-let previewPreferences={language:null,languageGuideDismissed:true,revision:0};
+const staticFiles={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css'};
+let previewPreferences={language:null,languageGuideDismissed:true,themeStyle:'spectrum',revision:0};
 const fixtureCss=`body[data-theme=light]{background:#f6f7f9;color:#505867}body[data-theme=light] .rounded-composer{background:#fff;border-color:#cdd3dc}body[data-theme=light] button{color:#4e5969}body[data-theme=light] .send{background:#e7ebf2}body[data-theme=dark]{background:#111;color:#aaa}body[data-theme=dark] .rounded-composer{background:#202020;border-color:#303030}body[data-theme=dark] button{color:#bbb}body[data-theme=dark] .send{background:#303030}`;
 const server=createServer(async(req,res)=>{
   try {
     const path=new URL(req.url,'http://127.0.0.1').pathname;let content,type='text/javascript';
     if(path==='/api/preferences'){
-      if(req.method==='POST'){let body='';for await(const chunk of req)body+=chunk;previewPreferences={language:JSON.parse(body).language,languageGuideDismissed:true,revision:previewPreferences.revision+1};}
+      if(req.method==='POST'){let body='';for await(const chunk of req)body+=chunk;const parsed=JSON.parse(body);previewPreferences={...previewPreferences,...parsed,languageGuideDismissed:true,revision:previewPreferences.revision+1};}
       content=JSON.stringify(previewPreferences);type='application/json';
     }
     else if(path==='/api/metrics'){content=JSON.stringify(sample());type='application/json';}
@@ -340,8 +340,38 @@ try {
   assert.equal(await host.count(),0);report.disposal=true;
   await page.goto(url+'/');
   await page.waitForFunction(()=>document.documentElement.dataset.pulseTheme==='dark');
+  assert.equal(await page.evaluate(()=>document.documentElement.dataset.pulseStyle),'spectrum','Panel defaults to spectrum theme style');
+  // Verify Spectrum dark & light WCAG >= 4.5 contrast across all text tokens and surfaces
+  const spectrumContrast=await page.evaluate(()=>{
+    const root=document.documentElement;
+    const rgb=key=>{const probe=document.createElement('span');probe.style.color='var(--pulse-'+key+')';document.body.append(probe);const c=getComputedStyle(probe).color;probe.remove();return c;};
+    const lum=c=>c.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+    const ratio=(a,b)=>(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    const prev=root.dataset.pulseTheme;
+    const out=[];
+    for(const mode of ['dark','light']){
+      root.dataset.pulseTheme=mode;
+      for(const txt of ['foreground','chip','muted','subtle','label','control-text','accent','emphasis','success','warning','danger']){
+        for(const surf of ['background','card','control','inset']){
+          out.push({mode,txt,surf,ratio:ratio(lum(rgb(txt)),lum(rgb(surf)))});
+        }
+      }
+    }
+    root.dataset.pulseTheme=prev;
+    return out;
+  });
+  assert.ok(spectrumContrast.every(i=>i.ratio>=4.5),`Spectrum WCAG AA contrast check failed: ${JSON.stringify(spectrumContrast.filter(i=>i.ratio<4.5))}`);
+  await page.waitForTimeout(260);
+  await page.screenshot({path:join(output,'dark-panel-spectrum.png')});
   await page.emulateMedia({colorScheme:'light'});
   await page.waitForFunction(()=>document.documentElement.dataset.pulseTheme==='light');report.systemFallback=true;
+  await page.waitForTimeout(260);
+  await page.screenshot({path:join(output,'light-panel-spectrum.png')});
+  // Switch sidebar to Native style via settings popover to verify host-synced surface/accent checks
+  await page.locator('#settings-button').click();
+  await page.locator('#style-opt-native').click();
+  await page.waitForFunction(()=>document.documentElement.dataset.pulseStyle==='native');
+  await page.locator('#settings-button').click();
   for(const mode of ['dark','light']) {
     // Simulate exactly what SDK theme-change does: overwrite --background.
     await page.evaluate(mode=>document.documentElement.style.setProperty('--background',mode==='dark'?'color(srgb 0.07 0.07 0.07)':'oklch(98% 0.01 250)'),mode);

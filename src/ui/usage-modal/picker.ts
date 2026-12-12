@@ -1,3 +1,4 @@
+import { createAnchoredPopover } from '../shared/anchored-popover.ts';
 import { createDomNode } from './dom-shell.ts';
 
 export interface PickerOption {
@@ -33,31 +34,32 @@ const CHECK_SVG =
 
 /**
  * Shared accessible popover listbox controller used by the usage modal's
- * dimension selector, model-view selector, and project-detail selector.
+ * dimension selector and project-detail selector.
  */
 export function createPopoverListbox(opts: PopoverListboxOptions): PopoverListboxHandle {
   const { trigger, menu, labelEl, dialog, view, setMarkup, getSelected, onSelect } = opts;
   let currentOptions: PickerOption[] = [];
 
-  const isOpen = (): boolean => menu.matches(':popover-open');
+  const pop = createAnchoredPopover({
+    trigger,
+    popover: menu,
+    boundsEl: dialog,
+    align: 'left',
+    gap: 6,
+    margin: 12,
+    flipBlock: true,
+    fallbackWidth: 160,
+    fallbackHeight: 120,
+    clickMode: 'toggle',
+    closeOnEscape: false,
+    onOpen: () => {
+      ((menu.querySelector('[aria-selected=true]') || menu.firstElementChild) as HTMLElement | null)?.focus({
+        preventScroll: true,
+      });
+    },
+  });
 
-  const position = (): void => {
-    if (!isOpen()) return;
-    const r = trigger.getBoundingClientRect();
-    const bounds = dialog.getBoundingClientRect();
-    const width = menu.offsetWidth || 160;
-    const height = menu.offsetHeight || 120;
-    menu.style.left = `${Math.max(bounds.left + 12, Math.min(r.left, bounds.right - width - 12))}px`;
-    const below = r.bottom + 6;
-    menu.style.top = `${below + height <= bounds.bottom - 12 ? below : Math.max(bounds.top + 12, r.top - height - 6)}px`;
-  };
-
-  const close = (restore = true): void => {
-    if (!isOpen()) return;
-    menu.hidePopover();
-    trigger.setAttribute('aria-expanded', 'false');
-    if (restore) trigger.focus({ preventScroll: true });
-  };
+  const close = (restore = true): void => pop.close(restore);
 
   const sync = (): void => {
     const selected = getSelected();
@@ -68,15 +70,6 @@ export function createPopoverListbox(opts: PopoverListboxOptions): PopoverListbo
       const btn = child as HTMLElement;
       btn.setAttribute('aria-selected', String(btn.dataset.value === selected));
     }
-  };
-
-  const open = (): void => {
-    menu.showPopover();
-    trigger.setAttribute('aria-expanded', 'true');
-    position();
-    ((menu.querySelector('[aria-selected=true]') || menu.firstElementChild) as HTMLElement | null)?.focus({
-      preventScroll: true,
-    });
   };
 
   const setOptions = (options: readonly PickerOption[], menuLabel?: string): void => {
@@ -104,25 +97,18 @@ export function createPopoverListbox(opts: PopoverListboxOptions): PopoverListbo
     sync();
   };
 
-  const onTriggerClick = (): void => {
-    if (isOpen()) close(false);
-    else open();
-  };
-
   const onTriggerKeyDown = (e: KeyboardEvent): void => {
     if (!['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) return;
     e.preventDefault();
-    if (!isOpen()) open();
+    if (!pop.isOpen()) pop.open();
   };
 
   const onMenuClick = (e: MouseEvent): void => {
     const opt = (e.target as Element | null)?.closest<HTMLElement>('.picker-option');
     if (!opt || opt.dataset.value == null) return;
     const next = opt.dataset.value;
-    close();
-    if (next !== getSelected()) {
-      onSelect(next);
-    }
+    close(true);
+    if (next !== getSelected()) onSelect(next);
   };
 
   const onMenuKeyDown = (e: KeyboardEvent): void => {
@@ -131,7 +117,7 @@ export function createPopoverListbox(opts: PopoverListboxOptions): PopoverListbo
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      close(true);
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -148,33 +134,22 @@ export function createPopoverListbox(opts: PopoverListboxOptions): PopoverListbo
     }
   };
 
-  const onDocPointerDown = (e: PointerEvent): void => {
-    if (!isOpen()) return;
-    const path = e.composedPath();
-    if (path.includes(menu) || path.includes(trigger)) return;
-    close(false);
-  };
-
-  trigger.addEventListener('click', onTriggerClick);
   trigger.addEventListener('keydown', onTriggerKeyDown);
   menu.addEventListener('click', onMenuClick);
   menu.addEventListener('keydown', onMenuKeyDown);
-  document.addEventListener('pointerdown', onDocPointerDown, true);
 
   return {
     setOptions,
     sync,
-    open,
+    open: pop.open,
     close,
-    isOpen,
-    position,
+    isOpen: pop.isOpen,
+    position: pop.position,
     dispose: () => {
-      close(false);
-      trigger.removeEventListener('click', onTriggerClick);
+      pop.dispose();
       trigger.removeEventListener('keydown', onTriggerKeyDown);
       menu.removeEventListener('click', onMenuClick);
       menu.removeEventListener('keydown', onMenuKeyDown);
-      document.removeEventListener('pointerdown', onDocPointerDown, true);
     },
   };
 }

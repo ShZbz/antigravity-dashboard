@@ -259,3 +259,48 @@ test('multi-round runs update latest TPS correctly and suppress false tool-windo
   assert.equal(freshRunningNoUsage.latestRateStatus,'missing');
   assert.equal(freshRunningNoUsage.latestTps,null);
 });
+
+test('short non-tool spilled thinking, <10ms non-tool flushes, and empty pre-retry attempts are classified accurately',()=>{
+  const shortNonToolSplit=trajectoryMetrics({trajectory:{generatorMetadata:[
+    make('neon-short-split',22,0.88,{ttft:5.67,usage:{outputTokens:300,responseOutputTokens:22,thinkingOutputTokens:278}}),
+  ],steps:[]}});
+  assert.equal(shortNonToolSplit.tps,null);
+  assert.equal(shortNonToolSplit.latestTps,null);
+  assert.equal(shortNonToolSplit.latestRateStatus,'unreliable');
+  assert.equal(shortNonToolSplit.excludedTiming,1);
+  assert.equal(shortNonToolSplit.timingReasons['token-scope'],1);
+
+  const flush=trajectoryMetrics({trajectory:{generatorMetadata:[
+    make('ultra-short-flush',9,0.0033171,{ttft:4.397,model:'Single Model'}),
+  ],steps:[]}});
+  assert.equal(flush.tps,null);
+  assert.equal(flush.latestTps,null);
+  assert.equal(flush.latestRateStatus,'unreliable');
+  assert.equal(flush.excludedTiming,1);
+  assert.equal(flush.timingReasons['short-outlier'],1);
+  assert.equal(flush.counts.responseOutput,9);
+
+  const fastLowTtft=trajectoryMetrics({trajectory:{generatorMetadata:[
+    make('fast-low-ttft',9,0.0033171,{ttft:0.5,model:'Single Model'}),
+  ],steps:[]}});
+  assert.equal(fastLowTtft.measuredRequests,1);
+  assert.equal(fastLowTtft.excludedTiming,0);
+
+  const emptyRetry=make('empty-retry',100,2,{chat:{retryInfos:[
+    {usage:{model:'MODEL_PLACEHOLDER_M535'}},
+    {usage:{model:'MODEL_PLACEHOLDER_M535'}},
+    {usage:{model:'MODEL_PLACEHOLDER_M535',outputTokens:100,responseOutputTokens:100}},
+  ]}});
+  const retryOk=result([emptyRetry]);
+  assert.equal(retryOk.tps,50);
+  assert.equal(retryOk.latestRateStatus,'ok');
+  assert.equal(retryOk.timingReasons['retry-scope'],0);
+
+  const inputOnlyRetry=make('input-retry',100,2,{chat:{retryInfos:[
+    {usage:{model:'MODEL_PLACEHOLDER_M535',inputTokens:500}},
+    {usage:{model:'MODEL_PLACEHOLDER_M535',inputTokens:500,outputTokens:100,responseOutputTokens:100}},
+  ]}});
+  const retryBad=result([inputOnlyRetry]);
+  assert.equal(retryBad.tps,null);
+  assert.equal(retryBad.timingReasons['retry-scope'],1);
+});

@@ -1,33 +1,27 @@
 // Opt-in local persistence for bounded structural model timelines.
 // Stores snapshots under <dataDir>/timeline-v1/<scope>/<cascadeId>.json.
-import { createHash } from 'node:crypto';
 import { readdir, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ClearTimelineResult, ModelTimelineSnapshot } from '../../contracts/timeline.ts';
 import { platformPaths } from '../../platform/paths.ts';
-import { atomicWriteFile, readJsonSafe, statStamp } from '../../shared/atomic-fs.ts';
+import { readJsonSafe } from '../../shared/atomic-fs.ts';
+import { isErrnoCode, SCOPED_GUID_RE, sha256Hex } from '../../shared/runtime-utils.ts';
+import { ScopedJsonFileStore, type ScopedWriteCacheEntry } from '../../shared/versioned-json-store.ts';
 import {
-  compactTimeline,
+  compactTimelineWithJson,
   MAX_TIMELINE_BYTES,
   MAX_TIMELINE_NODES,
   safeTimeline,
 } from './compactor.ts';
 
-const GUID =
-  /^(?:[a-zA-Z0-9_.-]+\/)*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCOPE = /^(?:[0-9a-f]{64}|[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})$/;
 const MAX_WRITE_CACHE_ENTRIES = 8;
-const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex');
 
 function validScope(scope: unknown): scope is string {
   return typeof scope === 'string' && SCOPE.test(scope) && !scope.includes('..');
 }
 
-interface TimelineWriteCacheEntry {
-  fileStamp: string;
-  result: ModelTimelineSnapshot;
-  bodyHash: string;
-}
+type TimelineWriteCacheEntry = ScopedWriteCacheEntry<ModelTimelineSnapshot, 'bodyHash'>;
 
 interface PersistedTimelineRecord {
   schema: number;
@@ -46,9 +40,10 @@ export class TimelineStore {
   directory: string;
   maxNodes: number;
   maxBytes: number;
-  pending = new Map<string, Promise<unknown>>();
-  createdDirs = new Set<string>();
-  writeCache = new Map<string, TimelineWriteCacheEntry>();
+  private readonly fileStore: ScopedJsonFileStore<ModelTimelineSnapshot, 'bodyHash'>;
+  pending: Map<string, Promise<unknown>>;
+  createdDirs: Set<string>;
+  writeCache: Map<string, TimelineWriteCacheEntry>;
 
   constructor(
     directory = join(platformPaths().data, 'timeline-v1'),
@@ -57,10 +52,17 @@ export class TimelineStore {
     this.directory = directory;
     this.maxNodes = maxNodes;
     this.maxBytes = maxBytes;
+    this.fileStore = new ScopedJsonFileStore<ModelTimelineSnapshot, 'bodyHash'>({
+      hashKey: 'bodyHash',
+      maxCacheEntries: MAX_WRITE_CACHE_ENTRIES,
+    });
+    this.pending = this.fileStore.pending;
+    this.createdDirs = this.fileStore.createdDirs;
+    this.writeCache = this.fileStore.writeCache;
   }
 
   file(scope: string, cascadeId: string): string {
-    if (!validScope(scope) || typeof cascadeId !== 'string' || !GUID.test(cascadeId)) {
+    if (!validScope(scope) || typeof cascadeId !== 'string' || !SCOPED_GUID_RE.test(cascadeId)) {
       throw new Error('Invalid timeline scope or conversation ID');
     }
     const safeId = cascadeId.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
@@ -68,7 +70,7 @@ export class TimelineStore {
   }
 
   async stamp(file: string): Promise<string | null | undefined> {
-    return statStamp(file);
+    return this.fileStore.stamp(file);
   }
 
   rememberWrite(
@@ -77,13 +79,11 @@ export class TimelineStore {
     result: ModelTimelineSnapshot,
     bodyHash: string,
   ): void {
-    this.writeCache.delete(file);
-    while (this.writeCache.size >= MAX_WRITE_CACHE_ENTRIES) {
-      const oldest = this.writeCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.writeCache.delete(oldest);
-    }
-    this.writeCache.set(file, { fileStamp, result, bodyHash });
+    this.fileStore.rememberWrite(file, fileStamp, result, bodyHash);
+  }
+
+  trimIdle(maxAgeMs = 180_000, keepFiles?: ReadonlySet<string>): number {
+    return this.fileStore.trimIdle(maxAgeMs, keepFiles);
   }
 
   async load(scope: string | null | undefined, cascadeId: string): Promise<ModelTimelineSnapshot | null> {
@@ -120,14 +120,7 @@ export class TimelineStore {
   ): Promise<ModelTimelineSnapshot | null> {
     if (!scope || !timeline || timeline.enabled !== true) return null;
     const key = this.file(scope, cascadeId);
-    const previous = this.pending.get(key) || Promise.resolve();
-    const pending = previous.catch(() => {}).then(() => this.write(scope, cascadeId, timeline));
-    this.pending.set(key, pending);
-    try {
-      return await pending;
-    } finally {
-      if (this.pending.get(key) === pending) this.pending.delete(key);
-    }
+    return this.fileStore.enqueue(key, () => this.write(scope, cascadeId, timeline));
   }
 
   async write(
@@ -135,20 +128,19 @@ export class TimelineStore {
     cascadeId: string,
     rawTimeline: ModelTimelineSnapshot,
   ): Promise<ModelTimelineSnapshot | null> {
-    const normalized = compactTimeline(
-      { ...rawTimeline, cascadeId: rawTimeline.cascadeId || cascadeId, savedAt: null },
-      {
-        maxNodes: this.maxNodes,
-        maxBytes: Math.max(4096, this.maxBytes - 512),
-      },
-    );
-    if (!normalized) return null;
+    const compacted = compactTimelineWithJson(rawTimeline, {
+      maxNodes: this.maxNodes,
+      maxBytes: Math.max(4096, this.maxBytes - 512),
+      fallbackCascadeId: cascadeId,
+    });
+    if (!compacted) return null;
+    const { timeline: normalized, json: normalizedJson } = compacted;
     const file = this.file(scope, cascadeId);
-    const bodyHash = sha256Hex(JSON.stringify(normalized));
+    const bodyHash = sha256Hex(normalizedJson);
     const fileStamp = await this.stamp(file);
     const cached = this.writeCache.get(file);
     if (fileStamp === null) {
-      this.writeCache.delete(file);
+      this.fileStore.deleteCached(file);
     } else if (cached && fileStamp !== undefined && cached.fileStamp === fileStamp && cached.bodyHash === bodyHash) {
       this.rememberWrite(file, fileStamp, cached.result, bodyHash);
       return cached.result;
@@ -165,16 +157,7 @@ export class TimelineStore {
     });
     if (Buffer.byteLength(payload, 'utf8') > this.maxBytes) return null;
 
-    try {
-      await atomicWriteFile(file, payload, {
-        encoding: 'utf8',
-        mode: 0o600,
-        createdDirs: this.createdDirs,
-      });
-    } catch (error) {
-      this.writeCache.delete(file);
-      throw error;
-    }
+    await this.fileStore.writeAtomic(file, payload);
 
     const nextStamp = await this.stamp(file);
     if (nextStamp) this.rememberWrite(file, nextStamp, persisted, bodyHash);
@@ -183,37 +166,26 @@ export class TimelineStore {
 
   async clear(scope: string, cascadeId: string): Promise<ClearTimelineResult> {
     const file = this.file(scope, cascadeId);
-    const prev = this.pending.get(file) || Promise.resolve();
-    const job = prev.catch(() => {}).then(async (): Promise<ClearTimelineResult> => {
-      this.writeCache.delete(file);
+    return this.fileStore.enqueue(file, async (): Promise<ClearTimelineResult> => {
+      this.fileStore.deleteCached(file);
       await unlink(file).catch((err: unknown) => {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+        if (!isErrnoCode(err, 'ENOENT')) throw err;
       });
       return { cleared: true, scope, cascadeId: cascadeId.toLowerCase() };
     });
-    this.pending.set(file, job);
-    try {
-      return await job;
-    } finally {
-      if (this.pending.get(file) === job) this.pending.delete(file);
-    }
   }
 
   async clearAll(scope: string | null = null): Promise<ClearTimelineResult> {
     if (scope !== null && scope !== undefined) {
       if (!validScope(scope)) throw new Error('Invalid timeline scope');
       const dir = join(this.directory, scope);
-      this.createdDirs.delete(dir);
-      for (const key of [...this.writeCache.keys()]) {
-        if (key.startsWith(dir)) this.writeCache.delete(key);
-      }
+      this.fileStore.clearPrefix(dir);
       await rm(dir, { recursive: true, force: true });
       return { cleared: true, scope };
     }
-    this.createdDirs.clear();
-    this.writeCache.clear();
+    this.fileStore.clearAll();
     const entries = await readdir(this.directory, { withFileTypes: true }).catch((err: unknown) => {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      if (isErrnoCode(err, 'ENOENT')) return [];
       throw err;
     });
     for (const entry of entries) {

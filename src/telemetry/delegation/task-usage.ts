@@ -8,8 +8,24 @@ import type {
   TaskUsageSummary,
   TokenSummary,
 } from '../../contracts/metrics.ts';
-import { safeModelUsage, trajectoryMetrics } from '../metrics/index.ts';
-import { aggregateTaskModelUsage } from './task-models.ts';
+import { normalizeModelId } from '../context.ts';
+import {
+  extractRequestIdentity,
+  type GeneratorMetadataLike,
+  type TrajectoryStepLike,
+} from '../identity.ts';
+import {
+  isSupportedCacheProvider,
+  requestCacheMetrics,
+  resolveChatModelName,
+  safeModelUsage,
+  tokenCount,
+} from '../metrics/index.ts';
+import {
+  aggregateTaskModelUsage,
+  richerModelRow,
+  type TaskModelRecord,
+} from './task-models.ts';
 import {
   contributionTotal,
   normalizedTaskRecord,
@@ -59,34 +75,191 @@ export interface AggregateTaskUsageOptions {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
 const checkedAdd = (values: Array<number | null | undefined>): number | null => {
   if (!values.every(isCount)) return null;
   const sum = values.reduce<number>((n, value) => n + value, 0);
   return isCount(sum) ? sum : null;
 };
 
-function summarize(rows: TaskUsageRecord[]): { tokens: TokenSummary; cache: CacheMetrics } {
-  const raw = {
-    trajectory: {
-      generatorMetadata: rows.map((row) => ({
-        chatModel: {
-          usage: {
-            inputTokens: row.inputTokens,
-            cacheReadTokens: row.cacheReadTokens,
-            cacheWriteTokens: row.cacheWriteTokens,
-            outputTokens: row.outputTokens,
-            messageId: row.id,
-            apiProvider: row.apiProvider,
-          },
-        },
-      })),
-    },
+const addCount = (current: number | null, value: number): number | null =>
+  current === null ? null : tokenCount(current + value);
+
+/**
+ * Extracts both deduplicated `TaskUsageRecord[]` and `TaskModelRecord[]` in a single pass
+ * over `trajectory.generatorMetadata`, computing each request SHA-256 identity hash once.
+ */
+export function extractTaskRecordsBundle(
+  raw: unknown,
+  conversationId: unknown,
+): { usageRows: TaskUsageRecord[]; modelRows: TaskModelRecord[] } {
+  const rawObj = isObject(raw) ? raw : null;
+  const trajectory = rawObj && isObject(rawObj.trajectory) ? rawObj.trajectory : {};
+  const steps: TrajectoryStepLike[] = Array.isArray(trajectory.steps)
+    ? (trajectory.steps as TrajectoryStepLike[])
+    : [];
+  const generators: GeneratorMetadataLike[] = Array.isArray(trajectory.generatorMetadata)
+    ? (trajectory.generatorMetadata as GeneratorMetadataLike[])
+    : [];
+  const usageMap = new Map<string, TaskUsageRecord>();
+  const modelMap = new Map<string, TaskModelRecord>();
+
+  for (let index = 0; index < generators.length; index++) {
+    const g = generators[index];
+    const chat = g?.chatModel;
+    const rawUsage = chat?.usage;
+    if (!rawUsage) continue;
+    const u = isObject(rawUsage) ? rawUsage : {};
+    const input = tokenCount(u.inputTokens);
+    const cacheRead =
+      u.cacheReadTokens === undefined && input !== null ? 0 : tokenCount(u.cacheReadTokens);
+    const cacheWrite =
+      u.cacheWriteTokens === undefined && input !== null ? 0 : tokenCount(u.cacheWriteTokens);
+    const output = tokenCount(u.outputTokens);
+    const id = extractRequestIdentity(g, {
+      index,
+      conversationId: conversationId as string | null | undefined,
+      steps,
+      fallback: 'conversation',
+    }).hash;
+
+    const usageRow: TaskUsageRecord = {
+      id,
+      apiProvider: isSupportedCacheProvider(u.apiProvider) ? (u.apiProvider as string) : '',
+      inputTokens: input,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      outputTokens: output,
+    };
+    const prevUsage = usageMap.get(id);
+    usageMap.set(id, prevUsage ? richerTaskRecord(prevUsage, usageRow) : usageRow);
+
+    const modelName = resolveChatModelName(chat) || 'Unknown';
+    const modelId = normalizeModelId(modelName) || 'unknown';
+    const modelRow: TaskModelRecord = {
+      id,
+      modelId,
+      modelName,
+      uncachedTokens: input,
+      cachedTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      outputTokens: output,
+      thinkingTokens: tokenCount(u.thinkingOutputTokens) ?? 0,
+    };
+    const prevModel = modelMap.get(id);
+    modelMap.set(id, prevModel ? richerModelRow(prevModel, modelRow) : modelRow);
+  }
+
+  return {
+    usageRows: [...usageMap.values()],
+    modelRows: [...modelMap.values()],
   };
-  const metrics = trajectoryMetrics(raw);
-  const tokens: TokenSummary = { ...metrics.tokens };
-  const cache: CacheMetrics = { ...metrics.cache };
-  // trajectoryMetrics retains known lower-bound components. At task scope an
-  // arithmetic overflow must remain unavailable, not become a smaller total.
+}
+
+function summarize(rows: TaskUsageRecord[]): { tokens: TokenSummary; cache: CacheMetrics } {
+  const tokens: TokenSummary = {
+    inputTokens: 0,
+    cachedTokens: 0,
+    cacheWriteTokens: 0,
+    uncachedTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    measuredRequests: 0,
+    inputRequests: 0,
+    outputRequests: 0,
+    missingInputRequests: 0,
+    missingOutputRequests: 0,
+    uncachedRequests: 0,
+    cachedRequests: 0,
+    cacheWriteRequests: 0,
+    outputAvailable: false,
+    complete: false,
+  };
+  const cache: CacheMetrics = {
+    inputTokens: 0,
+    cachedTokens: 0,
+    cacheWriteTokens: 0,
+    uncachedTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    measuredRequests: 0,
+    missingRequests: 0,
+    hitRate: null,
+    complete: false,
+  };
+
+  let cacheMeasured = 0;
+  let cacheMissing = 0;
+  let tokensMeasured = 0;
+  let tokensInputReq = 0;
+  let tokensOutputReq = 0;
+  let tokensMissingInput = 0;
+  let tokensMissingOutput = 0;
+  let tokensUncachedReq = 0;
+  let tokensCachedReq = 0;
+  let tokensCacheWriteReq = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const cached = requestCacheMetrics(row);
+    if (cached) {
+      cache.inputTokens = addCount(cache.inputTokens, cached.inputTokens);
+      cache.cachedTokens = addCount(cache.cachedTokens, cached.cachedTokens);
+      cache.cacheWriteTokens = addCount(cache.cacheWriteTokens, cached.cacheWriteTokens);
+      cache.uncachedTokens = addCount(cache.uncachedTokens, cached.uncachedTokens);
+      cache.outputTokens = addCount(cache.outputTokens, row.outputTokens ?? 0);
+      cacheMeasured++;
+    } else {
+      cacheMissing++;
+    }
+
+    const input = row.inputTokens;
+    const read = row.cacheReadTokens;
+    const write = row.cacheWriteTokens;
+    const output = row.outputTokens;
+
+    if (input !== null) {
+      tokens.uncachedTokens = addCount(tokens.uncachedTokens, input);
+      tokensUncachedReq++;
+    }
+    if (read !== null) {
+      tokens.cachedTokens = addCount(tokens.cachedTokens, read);
+      tokensCachedReq++;
+    }
+    if (write !== null) {
+      tokens.cacheWriteTokens = addCount(tokens.cacheWriteTokens, write);
+      tokensCacheWriteReq++;
+    }
+    if (input !== null && read !== null && write !== null && tokenCount(input + read + write) !== null) {
+      tokensInputReq++;
+    } else {
+      tokensMissingInput++;
+    }
+    if (output !== null) {
+      tokens.outputTokens = addCount(tokens.outputTokens, output);
+      tokensOutputReq++;
+    } else {
+      tokensMissingOutput++;
+    }
+    if (input !== null || read !== null || write !== null || output !== null) {
+      tokensMeasured++;
+    }
+  }
+
+  cache.measuredRequests = cacheMeasured;
+  cache.missingRequests = cacheMissing;
+  tokens.measuredRequests = tokensMeasured;
+  tokens.inputRequests = tokensInputReq;
+  tokens.outputRequests = tokensOutputReq;
+  tokens.missingInputRequests = tokensMissingInput;
+  tokens.missingOutputRequests = tokensMissingOutput;
+  tokens.uncachedRequests = tokensUncachedReq;
+  tokens.cachedRequests = tokensCachedReq;
+  tokens.cacheWriteRequests = tokensCacheWriteReq;
+
+  // At task scope an arithmetic overflow must remain unavailable, not become a smaller total.
   tokens.inputTokens = checkedAdd([
     tokens.uncachedTokens,
     tokens.cachedTokens,
@@ -94,7 +267,11 @@ function summarize(rows: TaskUsageRecord[]): { tokens: TokenSummary; cache: Cach
   ]);
   tokens.totalTokens = checkedAdd([tokens.inputTokens, tokens.outputTokens]);
   tokens.outputAvailable = isCount(tokens.outputTokens) && (tokens.outputRequests ?? 0) > 0;
-  tokens.complete = metrics.tokens.complete && tokenValues.every((key) => isCount(tokens[key]));
+  tokens.complete =
+    tokens.missingInputRequests === 0 &&
+    tokens.missingOutputRequests === 0 &&
+    tokenValues.every((key) => isCount(tokens[key]));
+
   for (const key of cacheValues) {
     if (!isCount(cache[key])) cache[key] = null;
   }
@@ -104,7 +281,7 @@ function summarize(rows: TaskUsageRecord[]): { tokens: TokenSummary; cache: Cach
     cache.inputTokens !== null && cache.inputTokens > 0 && isCount(cache.cachedTokens)
       ? cache.cachedTokens / cache.inputTokens
       : null;
-  cache.complete = metrics.cache.complete && cacheValues.every((key) => isCount(cache[key]));
+  cache.complete = cache.missingRequests === 0 && cacheValues.every((key) => isCount(cache[key]));
   return { tokens, cache };
 }
 

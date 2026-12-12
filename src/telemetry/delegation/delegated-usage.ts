@@ -1,7 +1,10 @@
 // Background task accounting. Every source remains an independent conversation;
 // only numeric request projections are combined, never timing or context windows.
 import type { TaskUsageState, TaskUsageSummary } from '../../contracts/metrics.ts';
-import { trajectoryMetrics } from '../metrics/index.ts';
+import { formatModelName } from '../context.ts';
+import type { GeneratorMetadataLike, TrajectoryStepLike } from '../identity.ts';
+import { extractPlanModel, resolveChatModelName } from '../metrics/index.ts';
+import { estimateJsonBytes } from '../reader/size-estimate.ts';
 import { buildTimelineChildren, collectTaskChildren } from './delegated-collector.ts';
 import { buildTaskResult, createDelegatedTaskState } from './delegated-result.ts';
 import type {
@@ -14,14 +17,39 @@ import type {
 import { delegatedHints, delegatedIds, normalizeConversationId } from './delegation.ts';
 import { mergeTaskHint, seedTaskHints } from './hints.ts';
 import {
+  extractTaskRecordsBundle,
   mergeTaskModelRecords,
   mergeTaskRecords,
   safeTaskUsage,
-  taskModelRecords,
-  taskRecords,
   type TaskModelRecord,
   type TaskUsageRecord,
 } from './task-usage.ts';
+
+function extractLightModels(raw: unknown): { planModel: string | null; activeModel: string | null } {
+  const planModel = extractPlanModel(raw);
+  const resp = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const traj = resp?.trajectory && typeof resp.trajectory === 'object' ? (resp.trajectory as Record<string, unknown>) : null;
+  const generators = Array.isArray(traj?.generatorMetadata) ? (traj!.generatorMetadata as GeneratorMetadataLike[]) : [];
+  let lastChat: GeneratorMetadataLike['chatModel'] | undefined;
+  for (let i = generators.length - 1; i >= 0; i--) {
+    if (generators[i]?.chatModel) {
+      lastChat = generators[i].chatModel;
+      break;
+    }
+  }
+  let activeModel = resolveChatModelName(lastChat);
+  if (!activeModel) {
+    const steps = Array.isArray(traj?.steps) ? (traj!.steps as TrajectoryStepLike[]) : [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const gm = steps[i]?.metadata?.generatorModel;
+      if (typeof gm === 'string' && gm.trim()) {
+        activeModel = formatModelName(gm);
+        break;
+      }
+    }
+  }
+  return { planModel, activeModel };
+}
 
 export type {
   DelegatedClientLike,
@@ -31,7 +59,12 @@ export type {
   DelegatedTaskState,
 } from './delegated-types.ts';
 
-type TimestampedDelegatedTaskState = DelegatedTaskState & { lastAccessedAt?: number };
+type TimestampedDelegatedTaskState = DelegatedTaskState & {
+  lastAccessedAt?: number;
+  lastHintsRaw?: WeakRef<object> | null;
+  lastHintsSummaries?: WeakRef<object> | null;
+  lastHintsSummaryCount?: number;
+};
 
 export class DelegatedUsage {
   client: DelegatedClientLike;
@@ -140,7 +173,14 @@ export class DelegatedUsage {
     scope: string | null | undefined,
     id: unknown,
     raw: unknown,
-    { saved = null, knownIds = [], force = false, isCurrent = () => true }: DelegatedRequestOptions = {},
+    {
+      saved = null,
+      knownIds = [],
+      force = false,
+      isCurrent = () => true,
+      planModel,
+      activeModel,
+    }: DelegatedRequestOptions = {},
   ): TaskUsageSummary | null {
     if (this.disposed || !scope || !this.owns()) return safeTaskUsage(saved);
     const normId = normalizeConversationId(id);
@@ -150,9 +190,10 @@ export class DelegatedUsage {
       this.scope = scope;
     }
     const summaries = this.client.reader?.summaries || {};
+    const discoveredIds = this.links(normId, raw);
     const ids = [
       ...new Set([
-        ...this.links(normId, raw),
+        ...discoveredIds,
         ...knownIds.map(normalizeConversationId).filter((v): v is string => v !== null),
       ]),
     ].filter((child) => child !== normId);
@@ -171,23 +212,43 @@ export class DelegatedUsage {
     }
     this.tasks.delete(normId);
     this.tasks.set(normId, task);
-    (task as TimestampedDelegatedTaskState).lastAccessedAt = this.now();
+    const metaTask = task as TimestampedDelegatedTaskState;
+    metaTask.lastAccessedAt = this.now();
     task.isCurrent = isCurrent;
     seedTaskHints(task.hints, task.id, saved);
     const oldSize = task.children.size;
     this.addChildren(task, ids);
-    for (const [cid, h] of delegatedHints(normId, raw, summaries, 0)) {
-      mergeTaskHint(task.hints, task.id, cid, h);
-    }
     const rawObj = raw && typeof raw === 'object' ? (raw as object) : null;
+    const summaryCount = Object.keys(summaries).length;
+    const hintsUnchanged =
+      rawObj !== null &&
+      oldSize === task.children.size &&
+      metaTask.lastHintsRaw?.deref() === rawObj &&
+      metaTask.lastHintsSummaryCount === summaryCount &&
+      (summaryCount === 0
+        ? metaTask.lastHintsSummaries === null
+        : metaTask.lastHintsSummaries?.deref() === summaries);
+    if (!hintsUnchanged) {
+      for (const [cid, h] of delegatedHints(normId, raw, summaries, 0, discoveredIds)) {
+        mergeTaskHint(task.hints, task.id, cid, h);
+      }
+      metaTask.lastHintsRaw = rawObj ? new WeakRef(rawObj) : null;
+      metaTask.lastHintsSummaries = summaryCount > 0 ? new WeakRef(summaries) : null;
+      metaTask.lastHintsSummaryCount = summaryCount;
+    }
     if (!rawObj || task.raw?.deref() !== rawObj) {
       if (rawObj) task.raw = new WeakRef(rawObj);
-      const rows = taskRecords(raw, normId);
-      if (!this.put(task, normId, rows)) task.truncated = true;
-      this.putModels(task, normId, taskModelRecords(raw, normId));
-      const m = trajectoryMetrics(raw);
-      task.planModel = m.planModel || task.planModel;
-      task.activeModel = m.activeModel || task.activeModel;
+      const { usageRows, modelRows } = extractTaskRecordsBundle(raw, normId);
+      if (!this.put(task, normId, usageRows)) task.truncated = true;
+      this.putModels(task, normId, modelRows);
+      if (planModel !== undefined || activeModel !== undefined) {
+        task.planModel = planModel || task.planModel;
+        task.activeModel = activeModel || task.activeModel;
+      } else {
+        const models = extractLightModels(raw);
+        task.planModel = models.planModel || task.planModel;
+        task.activeModel = models.activeModel || task.activeModel;
+      }
       task.result = this.result(
         task,
         task.lastAt === -Infinity ? 'loading' : task.result?.state || 'loading',
@@ -232,7 +293,7 @@ export class DelegatedUsage {
     const merged = mergeTaskRecords(task.sources.get(id)?.rows || [], rows);
     if (merged.restored) task.staleSources.add(id);
     else task.staleSources.delete(id);
-    const size = Buffer.byteLength(JSON.stringify(merged.rows));
+    const size = estimateJsonBytes(merged.rows);
     const old = task.sources.get(id)?.bytes || 0;
     if (!this.evictForSize(task, old, size)) return false;
     this.bytes += size - old;
@@ -244,7 +305,7 @@ export class DelegatedUsage {
   putModels = (task: DelegatedTaskState, id: string, rows: TaskModelRecord[]): boolean => {
     if (!task.modelSources) task.modelSources = new Map();
     const merged = mergeTaskModelRecords(task.modelSources.get(id)?.rows || [], rows);
-    const size = Buffer.byteLength(JSON.stringify(merged));
+    const size = estimateJsonBytes(merged);
     const old = task.modelSources.get(id)?.bytes || 0;
     if (!this.evictForSize(task, old, size)) return false;
     this.bytes += size - old;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
+import { readZipArchive } from '../../../src/shared/zip.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -27,51 +27,11 @@ function runNode(scriptRel, args = [], extraEnv = {}) {
   });
 }
 
-function readZipCentralDirectory(zipPath) {
-  const bytes = readFileSync(zipPath);
-  let eocdOffset = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i -= 1) {
-    if (bytes.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  assert.notEqual(eocdOffset, -1, `Expected EOCD in ${zipPath}`);
-  const count = bytes.readUInt16LE(eocdOffset + 10);
-  let cursor = bytes.readUInt32LE(eocdOffset + 16);
-  const entries = new Map();
-  for (let i = 0; i < count; i += 1) {
-    assert.equal(bytes.readUInt32LE(cursor), 0x02014b50);
-    const method = bytes.readUInt16LE(cursor + 10);
-    const compSize = bytes.readUInt32LE(cursor + 20);
-    const uncompSize = bytes.readUInt32LE(cursor + 24);
-    const nameLen = bytes.readUInt16LE(cursor + 28);
-    const extraLen = bytes.readUInt16LE(cursor + 30);
-    const commentLen = bytes.readUInt16LE(cursor + 32);
-    const localHeaderOffset = bytes.readUInt32LE(cursor + 42);
-    const name = bytes.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
-    entries.set(name, {
-      readText() {
-        assert.equal(bytes.readUInt32LE(localHeaderOffset), 0x04034b50);
-        const lNameLen = bytes.readUInt16LE(localHeaderOffset + 26);
-        const lExtraLen = bytes.readUInt16LE(localHeaderOffset + 28);
-        const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
-        const payload = bytes.subarray(dataStart, dataStart + compSize);
-        const raw = method === 0 ? payload : inflateRawSync(payload);
-        assert.equal(raw.length, uncompSize);
-        return raw.toString('utf8');
-      },
-    });
-    cursor += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
-}
-
-function buildMinimalAsar(contentBytes) {
-  const headerJson = Buffer.from(
-    JSON.stringify({ files: { 'index.js': { size: contentBytes.length, offset: '0' } } }),
-    'utf8',
-  );
+function buildMinimalAsar(contentBytes, { preloadEntry = false } = {}) {
+  const files = preloadEntry
+    ? { dist: { files: { 'preload.js': { size: contentBytes.length, offset: '0' } } } }
+    : { 'index.js': { size: contentBytes.length, offset: '0' } };
+  const headerJson = Buffer.from(JSON.stringify({ files }), 'utf8');
   const pad = (4 - (headerJson.length % 4)) % 4;
   const headerPadded = Buffer.concat([headerJson, Buffer.alloc(pad)]);
   const meta = Buffer.alloc(16);
@@ -82,21 +42,29 @@ function buildMinimalAsar(contentBytes) {
   return Buffer.concat([meta, headerPadded, contentBytes]);
 }
 
-test('SSOT manifest stays aligned with Python fallback inventories', () => {
+test('SSOT manifest stays aligned with thin Python shims and release packaging rules', async () => {
+  const manifest = await import(pathToFileURL(join(ROOT, 'src', 'platform', 'manifest.ts')).href);
   const manifestSrc = readFileSync(join(ROOT, 'src', 'platform', 'manifest.ts'), 'utf8');
-  const managePy = readFileSync(join(ROOT, 'manage.py'), 'utf8');
-  const idePkgPy = readFileSync(join(ROOT, 'ide', 'package.py'), 'utf8');
-  const exportPyPath = join(ROOT, 'tools', 'export-opensource.py');
-
-  assert.match(managePy, /'manage\.mjs'/);
-  assert.match(idePkgPy, /'manage\.mjs'/);
-  if (existsSync(exportPyPath)) {
-    const exportPy = readFileSync(exportPyPath, 'utf8');
-    assert.match(exportPy, /'tools\/export-opensource\.mjs'/);
-  }
   assert.match(manifestSrc, /'manage\.mjs'/);
   assert.match(manifestSrc, /'ide\/manage\.mjs'/);
   assert.match(manifestSrc, /'tools\/export-opensource\.mjs'/);
+  assert.ok(manifest.PACKAGER_IGNORED_REL_FILES.has('tools/reconcile-usage-ledger.mjs'));
+
+  const expectedShims = [
+    ['manage.py', 'manage.mjs'],
+    ['ide/manage.py', 'ide/manage.mjs'],
+    ['ide/package.py', 'ide/package.mjs'],
+    ['cli/lifecycle.py', 'manage.mjs'],
+    ['tools/publish-release.py', 'tools/publish-release.mjs'],
+  ];
+  if (existsSync(join(ROOT, 'tools', 'export-opensource.py'))) {
+    expectedShims.push(['tools/export-opensource.py', 'tools/export-opensource.mjs']);
+  }
+  for (const [pyRel, mjsRel] of expectedShims) {
+    const src = readFileSync(join(ROOT, pyRel), 'utf8');
+    assert.ok(src.includes(mjsRel), `${pyRel} must delegate to ${mjsRel}`);
+    assert.ok(src.includes('ELECTRON_RUN_AS_NODE'), `${pyRel} must support Electron fallback`);
+  }
 });
 
 test('manage.mjs dual-instance install, toggle, status, and legacy ASAR uninstall', async () => {
@@ -134,6 +102,9 @@ test('manage.mjs dual-instance install, toggle, status, and legacy ASAR uninstal
     assert.deepEqual(readFileSync(appAsar), originalAsar);
     assert.ok(existsSync(join(home, '.gemini', 'config', 'plugins', 'antigravity-pulse', 'plugin.json')));
     assert.ok(existsSync(join(home, '.antigravity-vertex', 'home', '.gemini', 'config', 'plugins', 'antigravity-pulse', 'plugin.json')));
+    const expectedReadme = readFileSync(join(ROOT, 'docs', 'PLUGIN_README.md'), 'utf8');
+    assert.equal(readFileSync(join(home, '.gemini', 'config', 'plugins', 'antigravity-pulse', 'README.md'), 'utf8'), expectedReadme);
+    assert.equal(readFileSync(join(home, '.antigravity-vertex', 'home', '.gemini', 'config', 'plugins', 'antigravity-pulse', 'README.md'), 'utf8'), expectedReadme);
 
     runNode('manage.mjs', ['disable', '--home', home, '--app-path', appAsar], testEnv);
     let status = JSON.parse(runNode('manage.mjs', ['status', '--home', home, '--app-path', appAsar], testEnv));
@@ -204,14 +175,15 @@ test('manage.mjs package and ide/package.mjs build valid ZIP/VSIX archives with 
     assert.ok(existsSync(vsixOut));
     assert.ok(existsSync(join(tmpDist, `antigrative-dashboard-ide-${pluginVersion}.vsix.sha256`)));
 
-    const zipEntries = readZipCentralDirectory(zipOut);
+    const zipEntries = readZipArchive(readFileSync(zipOut));
     assert.equal(
       JSON.parse(zipEntries.get('antigrative-dashboard/plugin.json').readText()).version,
       pluginVersion,
     );
     assert.ok(zipEntries.has('antigrative-dashboard/manage.mjs'));
+    assert.equal(zipEntries.has('antigrative-dashboard/tools/reconcile-usage-ledger.mjs'), false);
 
-    const vsixEntries = readZipCentralDirectory(vsixOut);
+    const vsixEntries = readZipArchive(readFileSync(vsixOut));
     assert.ok(vsixEntries.has('extension.vsixmanifest'));
     assert.ok(vsixEntries.has('extension/ide/manage.mjs'));
     assert.equal(
@@ -461,18 +433,34 @@ test('ancestor symlinks like macOS /var do not trigger false symlink rejection w
   assert.throws(() => assertRegularTree(evilLink), /symlink or junction/);
 });
 
-test('manage.py IGNORED stays aligned with manifest.ts PACKAGER_IGNORED_NAMES', async () => {
-  const manifest = await import(pathToFileURL(join(ROOT, 'src', 'platform', 'manifest.ts')).href);
-  const pyExe = process.platform === 'win32' ? 'python' : 'python3';
-  const pyScript = [
-    'import importlib.util, json',
-    `spec = importlib.util.spec_from_file_location('mp', ${JSON.stringify(join(ROOT, 'manage.py'))})`,
-    'mod = importlib.util.module_from_spec(spec)',
-    'spec.loader.exec_module(mod)',
-    'print(json.dumps(sorted(mod.IGNORED)))',
-  ].join('\n');
-  const pyIgnored = JSON.parse(execFileSync(pyExe, ['-c', pyScript], { encoding: 'utf8' }));
-  assert.deepEqual(pyIgnored, [...manifest.PACKAGER_IGNORED_NAMES].sort());
+test('verifyReleaseAssets validates packaged ZIP/VSIX and rejects tampered VSIX checksum', async (t) => {
+  const { packageDesktopRelease, packageIdeVsix, verifyReleaseAssets } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'packager.ts')).href
+  );
+  const tmp = mkdtempSync(join(tmpdir(), 'ag-stage7-verify-rel-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const pluginVersion = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8')).version;
+  const ideMeta = JSON.parse(readFileSync(join(ROOT, 'ide', 'package.json'), 'utf8'));
+  const fakeRoot = join(tmp, 'repo');
+  mkdirSync(join(fakeRoot, 'ide'), { recursive: true });
+  mkdirSync(join(fakeRoot, 'dist'), { recursive: true });
+  writeFileSync(join(fakeRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-pulse', version: pluginVersion }) + '\n');
+  writeFileSync(join(fakeRoot, 'ide', 'package.json'), JSON.stringify(ideMeta) + '\n');
+  writeFileSync(join(fakeRoot, 'GITHUB_RELEASE.md'), `# v${pluginVersion}\n`);
+
+  const zipOut = join(fakeRoot, 'dist', `antigrative-dashboard-${pluginVersion}.zip`);
+  const vsixOut = join(fakeRoot, 'dist', `${ideMeta.name}-${pluginVersion}.vsix`);
+  packageDesktopRelease(ROOT, zipOut);
+  packageIdeVsix(ROOT, vsixOut);
+
+  const verified = verifyReleaseAssets(fakeRoot, `v${pluginVersion}`);
+  assert.equal(verified.version, pluginVersion);
+
+  // Tamper with VSIX bytes without updating .vsix.sha256
+  const origBytes = readFileSync(vsixOut);
+  writeFileSync(vsixOut, Buffer.concat([origBytes, Buffer.from('x')]));
+  assert.throws(() => verifyReleaseAssets(fakeRoot, `v${pluginVersion}`), /IDE package checksum mismatch/);
 });
 
 test('installDesktop excludes tests & toolbar-preview, prunes stale files and stray lock, and preserves .data', async (t) => {
@@ -501,6 +489,9 @@ test('installDesktop excludes tests & toolbar-preview, prunes stale files and st
   writeFileSync(join(sourceRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-pulse', version: '0.12.5' }) + '\n');
   writeFileSync(join(sourceRoot, 'assets', 'logo.svg'), '<svg/>');
   writeFileSync(join(sourceRoot, 'compat', 'runtime-ui.mjs'), '// runtime\n');
+  writeFileSync(join(sourceRoot, 'compat', 'ipc-host.cjs'), '// retired legacy\n');
+  writeFileSync(join(sourceRoot, 'compat', 'patch-loader.py'), '# retired legacy\n');
+  writeFileSync(join(sourceRoot, 'compat', 'platform_paths.py'), '# retired legacy\n');
   writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'main.mjs'), '// panel v2\n');
   writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'pulse-accel.node'), 'native-addon');
   writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'toolbar-preview.html'), '<html>preview</html>');
@@ -541,6 +532,9 @@ test('installDesktop excludes tests & toolbar-preview, prunes stale files and st
   assert.equal(existsSync(join(pluginDir, 'sidecars', 'panel', 'usage-disk-worker.mjs')), false);
   assert.equal(existsSync(join(pluginDir, 'sidecars', 'panel', 'sidebar-preview.html')), false);
   assert.equal(existsSync(join(pluginDir, '.antigravity-pulse-update.lock')), false);
+  assert.equal(existsSync(join(pluginDir, 'compat', 'ipc-host.cjs')), false);
+  assert.equal(existsSync(join(pluginDir, 'compat', 'patch-loader.py')), false);
+  assert.equal(existsSync(join(pluginDir, 'compat', 'platform_paths.py')), false);
 
   // User .data state and legacy private runtime dirs are strictly preserved
   assert.equal(readFileSync(join(pluginDir, '.data', 'custom-state.json'), 'utf8'), '{"keep":true}');
@@ -698,4 +692,412 @@ test('copyFileWithLockedNodeFallbackSync displaces locked Windows .node to tmpdi
   assert.equal(attempts2, 2);
   assert.equal(readFileSync(dst2, 'utf8'), 'new-binary');
   assert.equal(readdirSync(tmp).filter((name) => name.startsWith('pulse-accel-2.node.old.')).length, 1);
+});
+
+test('installDesktop preserves Python update-lock inode without unlinking it and sanitizer handles optional semicolon', async (t) => {
+  const { installDesktop } = await import(pathToFileURL(join(ROOT, 'src', 'lifecycle', 'installer.ts')).href);
+  const { sanitizeUsageMjs } = await import(pathToFileURL(join(ROOT, 'src', 'lifecycle', 'sanitizer.ts')).href);
+  const { runManageCli } = await import(pathToFileURL(join(ROOT, 'src', 'lifecycle', 'manage-cli.ts')).href);
+  const { platformPaths } = await import(pathToFileURL(join(ROOT, 'src', 'platform', 'paths.ts')).href);
+
+  // 1. Sanitizer matches syntax-minified usage.mjs with or without trailing semicolon
+  const minifiedNoSemi =
+    'accounts.push({id:"all",name:"\\u5168\\u90E8\\u8D26\\u53F7 (\\u6C47\\u603B)",email:"\\u5168\\u90E8\\u8D26\\u53F7 (\\u6C47\\u603B)",active:activeScope==="all"})}';
+  assert.equal(
+    sanitizeUsageMjs(minifiedNoSemi),
+    'accounts.push({ id: "all", name: "All Accounts (Aggregated)", email: "All Accounts (Aggregated)", active: activeScope === "all" })}',
+  );
+
+  // 2. Python update-lock.py sentinel ('0') in plugins parent is probed non-destructively (never unlinked)
+  const tmp = mkdtempSync(join(tmpdir(), 'ag-stage7-lock-prefs-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const sourceRoot = join(tmp, 'source');
+  const home = join(tmp, 'home');
+  const testEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
+  };
+  mkdirSync(join(sourceRoot, 'assets'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'compat'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'sidecars', 'panel'), { recursive: true });
+  writeFileSync(join(sourceRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-pulse', version: '0.12.9' }) + '\n');
+  writeFileSync(join(sourceRoot, 'assets', 'logo.svg'), '<svg/>');
+  writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'main.mjs'), '// ok\n');
+
+  const pluginsParent = join(home, '.gemini', 'config', 'plugins');
+  mkdirSync(pluginsParent, { recursive: true });
+  const pyLock = join(pluginsParent, '.antigravity-pulse-update.lock');
+  writeFileSync(pyLock, '0', 'utf8');
+
+  installDesktop({ sourceRoot, home, env: testEnv, panelOnly: true, instance: 'pro' });
+  assert.equal(existsSync(pyLock), true, 'Python flock sentinel file must not be unlinked');
+  assert.equal(readFileSync(pyLock, 'utf8'), '0');
+  assert.equal(existsSync(join(pluginsParent, '.antigravity-pulse-node.lock')), false, 'Node lock must be cleaned up');
+
+  // 3. manage-cli debug-launch preference save preserves costCurrency, costExchangeRate, and customModelPrices
+  const prefsFile = join(dirname(platformPaths({ home, env: testEnv }).settings), 'preferences.json');
+  mkdirSync(dirname(prefsFile), { recursive: true });
+  writeFileSync(
+    prefsFile,
+    JSON.stringify({
+      schema: 1,
+      language: 'zh-CN',
+      costCurrency: 'CNY',
+      costExchangeRate: 7.35,
+      customModelPrices: {
+        'my-model': { input: 1.5, cacheRead: 0.15, cacheWrite: 2, output: 6 },
+      },
+      revision: 10,
+    }),
+  );
+  const prevEnv = {
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    APPDATA: process.env.APPDATA,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+  };
+  try {
+    process.env.LOCALAPPDATA = testEnv.LOCALAPPDATA;
+    process.env.APPDATA = testEnv.APPDATA;
+    process.env.XDG_CONFIG_HOME = testEnv.XDG_CONFIG_HOME;
+    process.env.XDG_DATA_HOME = testEnv.XDG_DATA_HOME;
+    runManageCli(['debug-launch', 'off', '--home', home]);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  const savedPrefs = JSON.parse(readFileSync(prefsFile, 'utf8'));
+  assert.equal(savedPrefs.language, 'zh-CN');
+  assert.equal(savedPrefs.debugLaunchEnabled, false);
+  assert.equal(savedPrefs.costCurrency, 'CNY');
+  assert.equal(savedPrefs.costExchangeRate, 7.35);
+  assert.deepEqual(savedPrefs.customModelPrices, {
+    'my-model': { input: 1.5, cacheRead: 0.15, cacheWrite: 2, output: 6 },
+  });
+});
+
+test('desktop lifecycle guards preserve unrelated keys, block foreign/interrupted/unknown states, and probe ASAR non-destructively', async (t) => {
+  const { installDesktop, setDesktopEnabled, statusDesktop, uninstallDesktop } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'installer.ts')).href
+  );
+  const { hasLegacyPreloadMarkerFromFile } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'asar-recovery.ts')).href
+  );
+  const { platformPaths } = await import(pathToFileURL(join(ROOT, 'src', 'platform', 'paths.ts')).href);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'ag-stage7-guards-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const sourceRoot = join(tmp, 'source');
+  const home = join(tmp, 'home');
+  const testEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
+  };
+  mkdirSync(join(sourceRoot, 'assets'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'compat'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'sidecars', 'panel'), { recursive: true });
+  writeFileSync(join(sourceRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-pulse', version: '0.12.9' }) + '\n');
+  writeFileSync(join(sourceRoot, 'assets', 'logo.svg'), '<svg/>');
+  writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'main.mjs'), '// ok\n');
+
+  const pro = platformPaths({ home, env: testEnv });
+  const appAsar = join(tmp, 'app.asar');
+  const cleanAsar = buildMinimalAsar(Buffer.from('console.log("clean");'), { preloadEntry: true });
+  const unknownPatchedAsar = buildMinimalAsar(
+    Buffer.from('// AG_PULSE_INLINE_V1\nconsole.log("unknown");'),
+    { preloadEntry: true },
+  );
+  writeFileSync(appAsar, cleanAsar);
+
+  // 1. Non-allocating ASAR preload marker check
+  assert.equal(hasLegacyPreloadMarkerFromFile(appAsar), false);
+  const patchedProbe = join(tmp, 'patched.asar');
+  writeFileSync(patchedProbe, unknownPatchedAsar);
+  assert.equal(hasLegacyPreloadMarkerFromFile(patchedProbe), true);
+
+  // 2. Refuse overwriting or uninstalling a foreign plugin directory
+  mkdirSync(pro.pluginDir, { recursive: true });
+  writeFileSync(join(pro.pluginDir, 'plugin.json'), JSON.stringify({ name: 'different' }));
+  assert.throws(
+    () => installDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }),
+    /refusing to overwrite it/,
+  );
+  assert.throws(
+    () => uninstallDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }),
+    /refusing to overwrite it/,
+  );
+  rmSync(pro.pluginDir, { recursive: true, force: true });
+
+  // 3. Preserve unrelated keys in config.json and settings.json across install/disable/uninstall
+  mkdirSync(dirname(pro.pluginConfig), { recursive: true });
+  mkdirSync(dirname(pro.settings), { recursive: true });
+  writeFileSync(pro.pluginConfig, JSON.stringify({ other: 1, plugins: { unrelated: { enabled: true } } }));
+  writeFileSync(pro.settings, JSON.stringify({ customFlag: true }));
+
+  installDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' });
+  setDesktopEnabled(false, { sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' });
+  assert.equal(JSON.parse(readFileSync(pro.pluginConfig, 'utf8')).other, 1);
+  assert.deepEqual(JSON.parse(readFileSync(pro.pluginConfig, 'utf8')).plugins.unrelated, { enabled: true });
+  assert.equal(JSON.parse(readFileSync(pro.settings, 'utf8')).customFlag, true);
+
+  // 4. Block install/uninstall when an interrupted update transaction journal exists
+  const txDir = join(dirname(pro.pluginDir), '.antigravity-pulse-update-transaction');
+  mkdirSync(txDir, { recursive: true });
+  writeFileSync(join(txDir, 'journal.json'), JSON.stringify({ state: 'pending' }));
+  assert.throws(
+    () => installDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }),
+    /interrupted update requires recovery/,
+  );
+  assert.throws(
+    () => uninstallDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }),
+    /interrupted update requires recovery/,
+  );
+  rmSync(txDir, { recursive: true, force: true });
+
+  // 5. Status reports toolbarAdapterRecoverable only when backups exist and app.asar carries legacy marker
+  mkdirSync(pro.backups, { recursive: true });
+  assert.equal(statusDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }).toolbarAdapterRecoverable, false);
+  writeFileSync(appAsar, unknownPatchedAsar);
+  assert.equal(statusDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }).toolbarAdapterRecoverable, true);
+
+  // 6. Refuse uninstall on unknown legacy marker changes without deleting the installed plugin dir
+  assert.throws(
+    () => uninstallDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' }),
+    /Application changed since patching/,
+  );
+  assert.equal(existsSync(join(pro.pluginDir, 'plugin.json')), true);
+
+  // Clean uninstall once app.asar is clean
+  writeFileSync(appAsar, cleanAsar);
+  uninstallDesktop({ sourceRoot, home, env: testEnv, appPath: appAsar, instance: 'pro' });
+  assert.equal(existsSync(pro.pluginDir), false);
+  assert.equal(JSON.parse(readFileSync(pro.pluginConfig, 'utf8')).other, 1);
+});
+
+test('dual-instance vertex targeting leaves Pro untouched and cross-platform install/uninstall leaves app.asar intact', async (t) => {
+  const { installDesktop, setDesktopEnabled, statusDesktop, uninstallDesktop } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'installer.ts')).href
+  );
+  const tmp = mkdtempSync(join(tmpdir(), 'ag-stage7-dual-plat-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const sourceRoot = join(tmp, 'source');
+  mkdirSync(join(sourceRoot, 'assets'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'compat'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'sidecars', 'panel'), { recursive: true });
+  mkdirSync(join(sourceRoot, '.data'), { recursive: true });
+  writeFileSync(join(sourceRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-pulse', version: '0.12.9' }) + '\n');
+  writeFileSync(join(sourceRoot, 'assets', 'logo.svg'), '<svg/>');
+  writeFileSync(join(sourceRoot, 'sidecars', 'panel', 'main.mjs'), '// ok\n');
+  writeFileSync(join(sourceRoot, '.data', 'usage-accounts.local.json'), '{"acct":{"email":"x@example.test"}}\n');
+
+  // 1. Vertex-only lifecycle operations leave Pro untouched
+  const dualHome = join(tmp, 'dual-home');
+  const dualEnv = {
+    ...process.env,
+    HOME: dualHome,
+    USERPROFILE: dualHome,
+    LOCALAPPDATA: join(dualHome, 'AppData', 'Local'),
+    APPDATA: join(dualHome, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: join(dualHome, '.config'),
+    XDG_DATA_HOME: join(dualHome, '.local', 'share'),
+  };
+  mkdirSync(join(dualHome, '.antigravity-vertex', 'home'), { recursive: true });
+  mkdirSync(join(dualHome, '.antigravity-vertex', 'user-data'), { recursive: true });
+  const dualAsar = join(tmp, 'dual-app.asar');
+  const cleanBytes = buildMinimalAsar(Buffer.from('console.log("ok");'), { preloadEntry: true });
+  writeFileSync(dualAsar, cleanBytes);
+
+  installDesktop({ sourceRoot, home: dualHome, env: dualEnv, appPath: dualAsar, instance: 'all' });
+  assert.ok(existsSync(join(dualHome, '.gemini', 'config', 'plugins', 'antigravity-pulse', '.data', 'usage-accounts.local.json')));
+  assert.ok(existsSync(join(dualHome, '.antigravity-vertex', 'home', '.gemini', 'config', 'plugins', 'antigravity-pulse', '.data', 'usage-accounts.local.json')));
+
+  setDesktopEnabled(false, { sourceRoot, home: dualHome, env: dualEnv, appPath: dualAsar, instance: 'vertex' });
+  let status = statusDesktop({ sourceRoot, home: dualHome, env: dualEnv, appPath: dualAsar, instance: 'all' });
+  assert.equal(status.enabled, true);
+  assert.equal(status.vertex.enabled, false);
+
+  uninstallDesktop({ sourceRoot, home: dualHome, env: dualEnv, appPath: dualAsar, instance: 'vertex' });
+  assert.equal(existsSync(join(dualHome, '.gemini', 'config', 'plugins', 'antigravity-pulse', 'plugin.json')), true);
+  assert.equal(existsSync(join(dualHome, '.antigravity-vertex', 'home', '.gemini', 'config', 'plugins', 'antigravity-pulse')), false);
+
+  // 2. Multi-platform install/uninstall (linux, darwin, win32) leaves app.asar byte-for-byte untouched
+  for (const plat of ['linux', 'darwin', 'win32']) {
+    const platHome = join(tmp, `home-${plat}`);
+    const platEnv = {
+      ...process.env,
+      HOME: platHome,
+      USERPROFILE: platHome,
+      LOCALAPPDATA: join(platHome, 'AppData', 'Local'),
+      APPDATA: join(platHome, 'AppData', 'Roaming'),
+      XDG_CONFIG_HOME: join(platHome, '.config'),
+      XDG_DATA_HOME: join(platHome, '.local', 'share'),
+    };
+    const platAsar = join(tmp, `app-${plat}.asar`);
+    writeFileSync(platAsar, cleanBytes);
+
+    installDesktop({ sourceRoot, home: platHome, env: platEnv, platform: plat, appPath: platAsar, instance: 'pro' });
+    assert.deepEqual(readFileSync(platAsar), cleanBytes);
+    uninstallDesktop({ sourceRoot, home: platHome, env: platEnv, platform: plat, appPath: platAsar, instance: 'pro' });
+    assert.deepEqual(readFileSync(platAsar), cleanBytes);
+    assert.equal(existsSync(join(platHome, '.gemini', 'config', 'plugins', 'antigravity-pulse')), false);
+  }
+});
+
+test('CLI lifecycle quoting, validation, lock guard, and user-replaced statusLine preservation', async (t) => {
+  const { buildCliStatusCommand, cliLifecyclePaths, installCli, uninstallCli } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'cli-installer.ts')).href
+  );
+
+  // 1. POSIX quoting & Windows quote-free UTF-16LE -EncodedCommand + validation
+  const posixCmd = buildCliStatusCommand('/usr/bin/node', "/tmp/it's a dir/statusline.mjs", 'zh-CN', 'linux');
+  assert.equal(posixCmd, "/usr/bin/node '/tmp/it'\"'\"'s a dir/statusline.mjs' --language zh-CN");
+
+  const winCmd = buildCliStatusCommand('C:\\Program Files\\node.exe', "C:\\Users\\O'Brien\\statusline.mjs", 'en', 'win32');
+  assert.match(winCmd, /^powershell\.exe -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$/);
+  const decodedWin = Buffer.from(winCmd.split(' ').pop(), 'base64').toString('utf16le');
+  assert.match(decodedWin, /UTF8Encoding/);
+  assert.ok(decodedWin.includes("C:\\Users\\O''Brien\\statusline.mjs"));
+  assert.ok(decodedWin.includes('--language en'));
+
+  assert.throws(() => buildCliStatusCommand('/usr/bin/node', '/tmp/s.mjs', 'fr', 'linux'), /en or zh-CN/);
+  assert.throws(() => buildCliStatusCommand('C:\\node\n.exe', 'C:\\s.mjs', undefined, 'win32'), /control characters/);
+  assert.throws(() => buildCliStatusCommand('C:\\node.exe', 'C:\\s\0.mjs', undefined, 'win32'), /control characters/);
+
+  const home = mkdtempSync(join(tmpdir(), 'ag-stage7-cli-edge-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = cliLifecyclePaths(home);
+
+  // 2. Rejects foreign runtimeRoot without valid installation.json
+  mkdirSync(paths.runtimeRoot, { recursive: true });
+  writeFileSync(join(paths.runtimeRoot, 'installation.json'), JSON.stringify({ name: 'other-tool' }));
+  assert.throws(() => installCli(ROOT, home, process.execPath), /not our installation/);
+  rmSync(paths.runtimeRoot, { recursive: true, force: true });
+
+  // 3. Rejects invalid non-object JSON (array) in settings.json
+  mkdirSync(paths.base, { recursive: true });
+  writeFileSync(paths.settings, '[]');
+  assert.throws(() => installCli(ROOT, home, process.execPath), /JSON object/);
+  rmSync(paths.settings, { force: true });
+
+  // 4. Rejects operation while active .antigrative-dashboard.lock exists
+  const lockFile = join(paths.base, '.antigrative-dashboard.lock');
+  writeFileSync(lockFile, '');
+  assert.throws(() => installCli(ROOT, home, process.execPath), /Another CLI lifecycle operation is active/);
+  rmSync(lockFile, { force: true });
+
+  // 5. Preserves user-replaced statusLine on uninstall
+  installCli(ROOT, home, process.execPath, 'en');
+  const userCustom = { type: 'command', command: 'echo user-replaced', enabled: true };
+  writeFileSync(paths.settings, JSON.stringify({ statusLine: userCustom }));
+  uninstallCli(home);
+  assert.deepEqual(JSON.parse(readFileSync(paths.settings, 'utf8')).statusLine, userCustom);
+  assert.equal(existsSync(paths.runtimeRoot), false);
+});
+
+test('IDE lifecycle validation, identity alignment, and temp-dir unpacked VSIX runtime smoke test', async (t) => {
+  const { IDE_DEBUG_ARGS, resolveIdeApplication } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'ide-installer.ts')).href
+  );
+  const { DEBUG_LAUNCH_FLAGS } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'debug-launch.ts')).href
+  );
+  const { packageIdeVsix } = await import(
+    pathToFileURL(join(ROOT, 'src', 'lifecycle', 'packager.ts')).href
+  );
+  const manifest = await import(pathToFileURL(join(ROOT, 'src', 'platform', 'manifest.ts')).href);
+
+  assert.deepEqual(IDE_DEBUG_ARGS, DEBUG_LAUNCH_FLAGS);
+
+  const idePkg = JSON.parse(readFileSync(join(ROOT, 'ide', 'package.json'), 'utf8'));
+  const expectedId = `${idePkg.publisher}.${idePkg.name}`;
+  assert.equal(expectedId, 'shzbz.antigrative-dashboard-ide');
+  assert.equal(manifest.IDE_EXTENSION_ID, expectedId);
+  assert.ok(readFileSync(join(ROOT, 'ide', 'main.mjs'), 'utf8').includes(expectedId));
+
+  const tmp = mkdtempSync(join(tmpdir(), 'ag-stage7-ide-vsix-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. resolveIdeApplication guards
+  const fakeDir = join(tmp, 'app-dir');
+  mkdirSync(fakeDir, { recursive: true });
+  assert.throws(() => resolveIdeApplication(fakeDir), /not its directory/);
+
+  const wrongIdeExe = join(tmp, 'wrong-ide', 'code.exe');
+  mkdirSync(join(dirname(wrongIdeExe), 'resources', 'app', 'out'), { recursive: true });
+  writeFileSync(wrongIdeExe, '');
+  writeFileSync(join(dirname(wrongIdeExe), 'resources', 'app', 'product.json'), JSON.stringify({ applicationName: 'vscode' }));
+  writeFileSync(join(dirname(wrongIdeExe), 'resources', 'app', 'out', 'cli.js'), '');
+  assert.throws(() => resolveIdeApplication(wrongIdeExe), /standalone Antigravity IDE only/);
+
+  const validIdeExe = join(tmp, 'ag-ide', 'antigravity.exe');
+  mkdirSync(join(dirname(validIdeExe), 'resources', 'app', 'out'), { recursive: true });
+  writeFileSync(validIdeExe, '');
+  writeFileSync(join(dirname(validIdeExe), 'resources', 'app', 'product.json'), JSON.stringify({ applicationName: 'antigravity-ide' }));
+  writeFileSync(join(dirname(validIdeExe), 'resources', 'app', 'out', 'cli.js'), '');
+  assert.equal(resolveIdeApplication(validIdeExe).executable, validIdeExe);
+
+  // 2. Unpack freshly built VSIX into temp dir (never touching repo tree) and smoke-test all runtime imports
+  const vsixPath = join(tmp, 'test.vsix');
+  packageIdeVsix(ROOT, vsixPath);
+  const entries = readZipArchive(readFileSync(vsixPath));
+  const unpackDir = join(tmp, 'unpacked');
+  for (const [entryName, entry] of entries) {
+    const outPath = join(unpackDir, ...entryName.split('/'));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, entry.readBytes());
+  }
+
+  const extRoot = join(unpackDir, 'extension');
+  const importProbe = [
+    "import { createRequire } from 'node:module';",
+    "import { pathToFileURL } from 'node:url';",
+    "import { join } from 'node:path';",
+    'const extRoot = process.argv[1];',
+    "for (const rel of ['sidecars/panel/store.mjs', 'sidecars/panel/usage.mjs', 'ide/client.mjs', 'ide/runtime.mjs']) {",
+    '  await import(pathToFileURL(join(extRoot, rel)).href);',
+    '}',
+    'const require = createRequire(import.meta.url);',
+    "const Module = require('node:module');",
+    'const origLoad = Module._load;',
+    "Module._load = (req, parent, isMain) => (req === 'vscode' ? {} : origLoad.call(Module, req, parent, isMain));",
+    "const ext = require(join(extRoot, 'ide/extension.cjs'));",
+    "if (typeof ext.activate !== 'function') throw new Error('activate export missing');",
+    "console.log('VSIX_IMPORTS_OK');",
+  ].join('\n');
+  const probeOut = execFileSync(process.execPath, ['--input-type=module', '-e', importProbe, extRoot], {
+    cwd: unpackDir,
+    encoding: 'utf8',
+  });
+  assert.match(probeOut, /VSIX_IMPORTS_OK/);
+
+  const launchRes = spawnSync(process.execPath, [join(extRoot, 'ide', 'launch.mjs')], {
+    cwd: unpackDir,
+    encoding: 'utf8',
+  });
+  assert.notEqual(launchRes.status, 0);
+  assert.match(launchRes.stderr, /Usage: node ide\/launch\.mjs --exe/);
+  assert.doesNotMatch(launchRes.stderr, /ERR_MODULE_NOT_FOUND/);
+
+  const mainRes = spawnSync(process.execPath, [join(extRoot, 'ide', 'main.mjs')], {
+    cwd: unpackDir,
+    encoding: 'utf8',
+    env: { ...process.env, AG_PULSE_IDE_PROFILE: '' },
+  });
+  assert.notEqual(mainRes.status, 0);
+  assert.match(mainRes.stderr, /IDE profile is required/);
+  assert.doesNotMatch(mainRes.stderr, /ERR_MODULE_NOT_FOUND/);
 });

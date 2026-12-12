@@ -1,8 +1,43 @@
-import { createHash } from 'node:crypto';
 import type { UsageRecord } from '../../contracts/usage.ts';
-import { HASH_RE, RECORD_KEYS } from './types.ts';
+import { isErrno, mapPool, sha256Hex } from '../../shared/runtime-utils.ts';
+import { HASH_RE, RECORD_KEYS, type KnownAccountInfo } from './types.ts';
 
-export const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
+export { isErrno, mapPool };
+export const sha256 = (value: string): string => sha256Hex(value);
+
+export function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function buildPrimaryPicker(
+  meta: Record<string, KnownAccountInfo>,
+  knownAccounts: Record<string, KnownAccountInfo>,
+): (scopesList: readonly string[]) => string | null {
+  const knownKeys = Object.keys(knownAccounts);
+  const primaryRank = (s: string): number => {
+    const m = meta[s];
+    const k = knownAccounts[s];
+    if (m?.primary === true || k?.primary === true) return 0;
+    if (m?.primary === false || k?.primary === false || m?.secondary === true || k?.secondary === true) return 2;
+    if (k && knownKeys.indexOf(s) > 0) return 2;
+    return 1;
+  };
+  return (scopesList: readonly string[]): string | null => {
+    if (!scopesList.length) return null;
+    return [...scopesList].sort((a, b) => {
+      const ra = primaryRank(a);
+      const rb = primaryRank(b);
+      if (ra !== rb) return ra - rb;
+      const ta = meta[a]?.addedAt ?? meta[a]?.createdAt ?? Number.MAX_SAFE_INTEGER;
+      const tb = meta[b]?.addedAt ?? meta[b]?.createdAt ?? Number.MAX_SAFE_INTEGER;
+      if (ta !== tb) return ta - tb;
+      const ia = knownKeys.indexOf(a);
+      const ib = knownKeys.indexOf(b);
+      if (ia !== -1 && ib !== -1 && ia !== ib) return ia - ib;
+      return compareAscii(a, b);
+    })[0];
+  };
+}
 
 export const cleanModel = (value: unknown): string =>
   String(value || 'Unknown').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
@@ -36,27 +71,4 @@ export function uniqueRecordIds(records: readonly UsageRecord[]): string[] {
     }
   }
   return ids;
-}
-
-export async function mapPool<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const run = async (): Promise<void> => {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      results[idx] = await worker(items[idx], idx);
-    }
-  };
-  const count = Math.min(limit, items.length);
-  if (count > 0) await Promise.all(Array.from({ length: count }, run));
-  return results;
-}
-
-export function isErrno(error: unknown, ...codes: string[]): boolean {
-  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-  return typeof code === 'string' && codes.includes(code);
 }

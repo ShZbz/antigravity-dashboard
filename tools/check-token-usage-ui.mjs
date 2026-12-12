@@ -52,7 +52,7 @@ export async function runCheck() {
 let language='en',speed=partial;
 const preferences=()=>({language,languageGuideDismissed:true,revision:1});
 const metrics=()=>({connection:'live',groups:[],speed});
-const staticFiles={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css','/format.mjs':'format.mjs'};
+const staticFiles={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css'};
 const server=createServer(async(req,res)=>{
   try {
     const path=new URL(req.url,'http://localhost').pathname;

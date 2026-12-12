@@ -133,8 +133,12 @@ export type WidgetMetricsSnapshot = MetricsSnapshot & {
   enabled?: boolean;
 };
 
+export type WidgetBridgeApi = RuntimeBridgeApi & {
+  loadUsageUi?: () => Promise<{ ok?: boolean; error?: string }>;
+};
+
 export interface WidgetWindow extends Window {
-  agPulseHost?: RuntimeBridgeApi;
+  agPulseHost?: WidgetBridgeApi;
   __agPulseInlineInstalled?: boolean;
   __agPulseOpenUsage?: () => boolean;
   __agPulseSyncPreferences?: (prefs: PreferencesSnapshot) => void;

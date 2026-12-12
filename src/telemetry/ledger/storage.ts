@@ -6,7 +6,7 @@ import type { UsageRecord } from '../../contracts/usage.ts';
 import { atomicWriteFile, formatStatStamp, type FileStatLike } from '../../shared/atomic-fs.ts';
 import { isNativeAccelAvailable } from '../../platform/native-bridge.ts';
 import { platformPaths } from '../../platform/paths.ts';
-import { isErrno, sha256, uniqueRecordIds, validRow } from './helpers.ts';
+import { isErrno, recordSum, sha256, uniqueRecordIds, validRow } from './helpers.ts';
 import {
   GUID_RE,
   HASH_RE,
@@ -63,6 +63,7 @@ export class LedgerStorage {
   writeQueue: Promise<unknown> = Promise.resolve();
   revision = 0;
   lastUsageActivityAt = 0;
+  lastNativeReadAt = 0;
   cache: SummaryCacheEntry | null = null;
   fileIndex = new Map<string, Map<string, FileIndexEntry>>();
   dirtyRelPaths = new Set<string>();
@@ -100,6 +101,69 @@ export class LedgerStorage {
 
   touchUsageActivity(now: number = Date.now()): void {
     if (now > this.lastUsageActivityAt) this.lastUsageActivityAt = now;
+  }
+
+  touchNativeRead(now: number = Date.now()): void {
+    if (now > this.lastNativeReadAt) this.lastNativeReadAt = now;
+    if (now > this.lastUsageActivityAt) this.lastUsageActivityAt = now;
+  }
+
+  /**
+   * Releases all in-memory caches and dirty-tracking sets held by this ledger instance.
+   */
+  clearCaches(): void {
+    this.cache = null;
+    this.fileIndex.clear();
+    this.metaCache = null;
+    this.ownershipCache = null;
+    this.dirtyRelPaths.clear();
+    this.projectDirtyRelPaths.clear();
+    this.keyVersions.clear();
+  }
+
+  /**
+   * Bounds long-lived cache maps during periodic housekeeping without dropping pending dirty paths.
+   */
+  trimCaches({
+    maxKeyVersions = 256,
+    maxFileIndexEntries = 128,
+    idleCacheMs = 120_000,
+    now = Date.now(),
+  }: {
+    maxKeyVersions?: number;
+    maxFileIndexEntries?: number;
+    idleCacheMs?: number;
+    now?: number;
+  } = {}): void {
+    if (this.keyVersions.size > maxKeyVersions) {
+      let toDrop = this.keyVersions.size - maxKeyVersions;
+      for (const key of this.keyVersions.keys()) {
+        this.keyVersions.delete(key);
+        if (--toDrop <= 0) break;
+      }
+    }
+    if (!this.hasCustomFs && isNativeAccelAvailable()) {
+      if (this.fileIndex.size > 0) this.fileIndex.clear();
+    } else if (this.fileIndex.size > 0) {
+      let total = 0;
+      for (const scopeMap of this.fileIndex.values()) total += scopeMap.size;
+      if (total > maxFileIndexEntries) {
+        let excess = total - maxFileIndexEntries;
+        for (const [scope, scopeMap] of this.fileIndex) {
+          for (const name of scopeMap.keys()) {
+            scopeMap.delete(name);
+            if (--excess <= 0) break;
+          }
+          if (scopeMap.size === 0) this.fileIndex.delete(scope);
+          if (excess <= 0) break;
+        }
+        this.cache = null;
+      }
+    }
+    const lastActive = Math.max(this.lastUsageActivityAt, this.lastNativeReadAt);
+    if (this.cache && lastActive > 0 && now - lastActive >= idleCacheMs) {
+      this.cache = null;
+    }
   }
 
   enqueueWrite<T>(fn: () => Promise<T>): Promise<T> {
@@ -280,17 +344,29 @@ export class LedgerStorage {
       const merged = new Map<string, UsageRecord>((previous?.records || []).map((r) => [r.id, r]));
       for (const row of rows) {
         const old = merged.get(row.id);
+        const preferIncoming = !old || recordSum(row) >= recordSum(old);
+        const primary = preferIncoming ? row : old;
+        const secondary = preferIncoming ? old : row;
         const record: UsageRecord = {
-          ...row,
-          at: row.at ?? old?.at ?? null,
-          timeBasis: row.at === null && old?.at !== null && old?.at !== undefined ? old.timeBasis : row.timeBasis,
+          ...secondary,
+          ...primary,
+          at: primary.at ?? secondary?.at ?? null,
+          timeBasis:
+            primary.at !== null && primary.at !== undefined
+              ? primary.timeBasis
+              : secondary && secondary.at !== null && secondary.at !== undefined
+                ? secondary.timeBasis
+                : primary.timeBasis,
         };
-        for (const key of RECORD_KEYS) record[key] = row[key] ?? old?.[key] ?? null;
+        for (const key of RECORD_KEYS) record[key] = primary[key] ?? secondary?.[key] ?? null;
+        record.partial =
+          RECORD_KEYS.some((key) => record[key] === null) ||
+          !(row.partial === false || old?.partial === false);
         merged.set(row.id, record);
       }
       const records = [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
       if (previous && JSON.stringify(previous.records) === JSON.stringify(records)) return;
-      const nextDoc: LedgerDocument = { schema: 1, account: scope, records };
+      const nextDoc: LedgerDocument = { ...previous, schema: 1, account: scope, records };
       this._markDirtyRelPath(scope, fileName);
       await this._atomicWrite(join(this.directory, scope), file, JSON.stringify(nextDoc));
       await this._setFileIndexFromWrite(scope, fileName, file, nextDoc);

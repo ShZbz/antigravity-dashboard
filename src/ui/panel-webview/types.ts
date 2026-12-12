@@ -45,7 +45,6 @@ export interface PanelState {
   serverOffset: number;
   lastExpiredRefresh: number;
   selectedCard: PanelCardName | null;
-  lastQuotaSig: string | null;
   refreshRequest: Promise<void> | null;
   manualRequest: Promise<void> | null;
   syncingFromRefresh: boolean;

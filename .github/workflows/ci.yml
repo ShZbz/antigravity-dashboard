@@ -4,6 +4,7 @@ on:
     branches:
       - '**'
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -22,6 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: npm ci
+      - run: npm run typecheck
       - run: node tools/build.mjs --check
       - run: npm test
       - name: Stream an optional transcript without retaining its text
@@ -30,19 +32,15 @@ jobs:
         run: node --expose-gc tools/check-trajectory-resources.mjs 640 1024
       - name: Reject over-budget projected statistics without partial cache
         run: node --expose-gc tools/check-trajectory-resources.mjs 0 32768 --expect-budget-rejection
-      - run: node --test ide/tests/*.test.mjs
-      - run: python -m unittest discover -s tests -v
+      - run: npm run test:lifecycle
       - name: Install Chromium for shared UI regressions
         run: |
           npm install --no-save --package-lock=false playwright
           npx playwright install --with-deps chromium
-      - run: npm run test:ui
-      - run: node tools/check-ide-ui.mjs
-      - run: npm run test:usage-ui
-      - run: npm run test:panel-ui
-      - run: python manage.py package
-      - run: python ide/package.py
-      - uses: actions/upload-artifact@v4
+      - run: node tools/ui-runner.mjs --suite all
+      - run: npm run package
+      - if: github.event_name != 'workflow_call'
+        uses: actions/upload-artifact@v4
         with:
           name: antigrative-dashboard-${{ matrix.os }}
           path: dist/*

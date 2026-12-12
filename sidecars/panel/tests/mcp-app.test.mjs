@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,7 +9,20 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPulseMcpHandler } from '../../../mcp/server.mjs';
+import {
+  App as Sep1865App,
+  LATEST_PROTOCOL_VERSION,
+  PostMessageTransport,
+  Sep1865RpcError,
+  applyDocumentTheme,
+  applyHostFonts,
+  applyHostStyleVariables,
+  getDocumentTheme,
+} from '../../../src/ui/mcp-usage-app/sep1865-client.ts';
 import { UsageLedger } from '../usage.mjs';
+import { createSidecarProxy } from '../../../src/mcp/sidecar-proxy.ts';
+import { createPulseMcpBackend } from '../../../src/mcp/tools.ts';
+import { PulseIpcServer } from '../../../src/telemetry/runtime/pulse-ipc-server.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const SERVER_PATH = join(ROOT, 'mcp', 'server.mjs');
@@ -201,7 +214,10 @@ test('MCP server stdio handshake, tool metadata, UI resource, and actions work e
   assert.equal(typeof contentItem.text, 'string');
   const htmlBytes = Buffer.byteLength(contentItem.text, 'utf8');
   assert.ok(htmlBytes > 0, 'usage.html must be non-empty');
-  assert.ok(htmlBytes < 1024 * 1024, `usage.html must be < 1 MiB, got ${htmlBytes} bytes`);
+  assert.ok(
+    htmlBytes < 450 * 1024,
+    `usage.html must stay compact (< 450 KiB after zero-dep SEP-1865 + minification), got ${htmlBytes} bytes`,
+  );
   assert.match(contentItem.text, /<!doctype html>/i);
   assert.doesNotMatch(contentItem.text, /<script\b[^>]*\bsrc\s*=/i);
   assert.doesNotMatch(contentItem.text, /<link\b[^>]*\bhref\s*=/i);
@@ -558,6 +574,15 @@ test('idle teardown skips while in-flight, disposes caches after idleDisposeMs, 
     dirtyRelPaths: new Set(),
     projectDirtyRelPaths: new Set(),
     keyVersions: new Map(),
+    clearCaches() {
+      this.cache = null;
+      this.fileIndex.clear();
+      this.metaCache = null;
+      this.ownershipCache = null;
+      this.dirtyRelPaths.clear();
+      this.projectDirtyRelPaths.clear();
+      this.keyVersions.clear();
+    },
     async summary() {
       return {
         today: '2026-11-27',
@@ -655,4 +680,591 @@ test('idle teardown skips while in-flight, disposes caches after idleDisposeMs, 
 
   realHandler.dispose();
   realHandler.dispose();
+});
+
+test('sep1865-client handles PostMessage handshake, tools/call correlation, notifications, ping/teardown, and close', async () => {
+  const listeners = new Set();
+  const sentMessages = [];
+  const hostSource = { role: 'host-window' };
+  const foreignSource = { role: 'other-window' };
+
+  const listenerTarget = {
+    addEventListener(type, fn) {
+      if (type === 'message') listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === 'message') listeners.delete(fn);
+    },
+  };
+
+  const dispatchFromHost = (data, source = hostSource) => {
+    for (const fn of [...listeners]) {
+      fn({ data, source });
+    }
+  };
+
+  const eventTarget = {
+    postMessage(message, targetOrigin) {
+      assert.equal(targetOrigin, '*');
+      sentMessages.push(message);
+      if (message.method === 'ui/initialize') {
+        queueMicrotask(() => {
+          dispatchFromHost({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: LATEST_PROTOCOL_VERSION,
+              hostInfo: { name: 'TestHost', version: '1.0.0' },
+              hostCapabilities: { serverTools: {} },
+              hostContext: { theme: 'dark', locale: 'zh-CN' },
+            },
+          });
+        });
+      }
+    },
+  };
+
+  const transport = new PostMessageTransport(eventTarget, hostSource, listenerTarget);
+  const app = new Sep1865App({ name: 'Antigrative Dashboard', version: '0.12.9' }, {}, { autoResize: false });
+
+  const events = [];
+  let contextDuringCallback;
+  app.ontoolinput = (params) => events.push(['input', params]);
+  app.ontoolinputpartial = (params) => events.push(['partial', params]);
+  app.ontoolresult = (result) => events.push(['result', result]);
+  app.ontoolcancelled = (params) => events.push(['cancelled', params]);
+  app.onhostcontextchanged = (ctx) => {
+    contextDuringCallback = app.getHostContext();
+    events.push(['context', ctx]);
+  };
+  app.onteardown = async (params) => {
+    events.push(['teardown', params]);
+    return { cleaned: true };
+  };
+
+  await app.connect(transport);
+  assert.equal(listeners.size, 1);
+  assert.equal(sentMessages[0].method, 'ui/initialize');
+  assert.deepEqual(sentMessages[0].params, {
+    appCapabilities: {},
+    appInfo: { name: 'Antigrative Dashboard', version: '0.12.9' },
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+  });
+  assert.equal(sentMessages[1].method, 'ui/notifications/initialized');
+  assert.equal(sentMessages[1].id, undefined);
+  assert.deepEqual(app.getHostVersion(), { name: 'TestHost', version: '1.0.0' });
+  assert.deepEqual(app.getHostCapabilities(), { serverTools: {} });
+  assert.deepEqual(app.getHostContext(), { theme: 'dark', locale: 'zh-CN' });
+
+  // Ignore messages from unknown sources or non-JSON-RPC payloads
+  dispatchFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: { reason: 'spoof' } }, foreignSource);
+  dispatchFromHost({ type: 'unrelated-postmessage' }, hostSource);
+  assert.equal(events.length, 0);
+
+  // Out-of-order concurrent tools/call correlation + JSON-RPC error rejection
+  const callA = app.callServerTool({ name: 'pulse_usage_action', arguments: { action: 'get_preferences' } });
+  const callB = app.callServerTool({ name: 'pulse_usage_action', arguments: { action: 'bad_action' } });
+  const reqA = sentMessages[2];
+  const reqB = sentMessages[3];
+  assert.equal(reqA.method, 'tools/call');
+  assert.equal(reqB.method, 'tools/call');
+  assert.notEqual(reqA.id, reqB.id);
+
+  // Resolve B with error first, then A with success
+  dispatchFromHost({
+    jsonrpc: '2.0',
+    id: reqB.id,
+    error: { code: -32602, message: 'Unknown action', data: { field: 'action' } },
+  });
+  dispatchFromHost({
+    jsonrpc: '2.0',
+    id: reqA.id,
+    result: { structuredContent: { ok: true, data: { language: 'zh-CN' } } },
+  });
+
+  await assert.rejects(
+    callB,
+    (err) => err instanceof Sep1865RpcError && err.code === -32602 && err.message === 'Unknown action',
+  );
+  assert.deepEqual(await callA, { structuredContent: { ok: true, data: { language: 'zh-CN' } } });
+
+  // Inbound notifications & hostContext merge before callback
+  dispatchFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { a: 1 } } });
+  dispatchFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-input-partial', params: { arguments: { a: 1 } } });
+  dispatchFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { ok: true } } });
+  dispatchFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: { reason: 'user' } });
+  dispatchFromHost({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { theme: 'light' },
+  });
+  assert.deepEqual(contextDuringCallback, { theme: 'light', locale: 'zh-CN' });
+  assert.deepEqual(app.getHostContext(), { theme: 'light', locale: 'zh-CN' });
+
+  // Inbound ping and ui/resource-teardown requests
+  const beforeReplies = sentMessages.length;
+  dispatchFromHost({ jsonrpc: '2.0', id: 'host-ping-1', method: 'ping', params: {} });
+  dispatchFromHost({ jsonrpc: '2.0', id: 'host-td-1', method: 'ui/resource-teardown', params: { reason: 'close' } });
+  await delay(10);
+
+  const replies = sentMessages.slice(beforeReplies);
+  assert.deepEqual(
+    replies.find((m) => m.id === 'host-ping-1'),
+    { jsonrpc: '2.0', id: 'host-ping-1', result: {} },
+  );
+  assert.deepEqual(
+    replies.find((m) => m.id === 'host-td-1'),
+    { jsonrpc: '2.0', id: 'host-td-1', result: { cleaned: true } },
+  );
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ['input', 'partial', 'result', 'cancelled', 'context', 'teardown'],
+  );
+
+  // Closing rejects in-flight requests and unregisters message listener
+  const pendingCall = app.callServerTool({ name: 'pulse_usage_action', arguments: { action: 'get_snapshot' } });
+  await app.close();
+  assert.equal(listeners.size, 0);
+  await assert.rejects(pendingCall, /transport closed/i);
+});
+
+test('sep1865-client theme helpers apply document theme, CSS variables, and idempotent host fonts', () => {
+  const attrs = new Map();
+  const props = new Map();
+  const classes = new Set();
+  const headChildren = [];
+
+  const rootEl = {
+    style: {
+      colorScheme: '',
+      setProperty(k, v) {
+        props.set(k, v);
+      },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, v);
+    },
+    getAttribute(k) {
+      return attrs.get(k) ?? null;
+    },
+    classList: {
+      contains(name) {
+        return classes.has(name);
+      },
+    },
+  };
+
+  const doc = {
+    documentElement: rootEl,
+    head: {
+      appendChild(node) {
+        headChildren.push(node);
+        return node;
+      },
+    },
+    getElementById(id) {
+      return headChildren.find((n) => n.id === id) ?? null;
+    },
+    createElement(tag) {
+      return { tagName: tag.toUpperCase(), id: '', textContent: '' };
+    },
+  };
+
+  assert.equal(getDocumentTheme(doc), 'light');
+  classes.add('dark');
+  assert.equal(getDocumentTheme(doc), 'dark');
+
+  applyDocumentTheme('light', doc);
+  assert.equal(attrs.get('data-theme'), 'light');
+  assert.equal(rootEl.style.colorScheme, 'light');
+  assert.equal(getDocumentTheme(doc), 'light');
+
+  applyHostStyleVariables(
+    {
+      '--color-background-primary': '#111214',
+      '--color-text-primary': '#f2f3f5',
+      '--font-sans': undefined,
+    },
+    rootEl,
+  );
+  assert.equal(props.get('--color-background-primary'), '#111214');
+  assert.equal(props.get('--color-text-primary'), '#f2f3f5');
+  assert.equal(props.has('--font-sans'), false);
+
+  applyHostFonts('@font-face { font-family: "HostSans"; }', doc);
+  applyHostFonts('@font-face { font-family: "DuplicateIgnored"; }', doc);
+  assert.equal(headChildren.length, 1);
+  assert.equal(headChildren[0].id, '__mcp-host-fonts');
+  assert.equal(headChildren[0].textContent, '@font-face { font-family: "HostSans"; }');
+});
+
+test('sidecar proxy routes MCP tools over loopback without loading ledger, store, or native-bridge, and propagates 400 domain errors', async (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ag-mcp-proxy-live-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const paths = createIsolatedPaths(tempRoot);
+  const toolsUrl = pathToFileURL(join(ROOT, 'src', 'mcp', 'tools.ts')).href;
+  const ipcUrl = pathToFileURL(join(ROOT, 'src', 'telemetry', 'runtime', 'pulse-ipc-server.ts')).href;
+
+  const script = `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { registerHooks } from 'node:module';
+    const loadedUrls = [];
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const res = nextResolve(specifier, context);
+        if (!res.url.startsWith('node:')) loadedUrls.push(res.url);
+        return res;
+      },
+    });
+    const { PulseIpcServer } = await import(${JSON.stringify(ipcUrl)});
+    const { createPulseMcpBackend } = await import(${JSON.stringify(toolsUrl)});
+
+    const calls = [];
+    const sampleUsage = {
+      accountKey: 'all',
+      viewScope: 'all',
+      timeZone: 'Asia/Shanghai',
+      today: '2026-12-12',
+      todayHours: new Array(24).fill(0),
+      days: [
+        {
+          date: '2026-12-12',
+          models: {
+            'Gemini 2.5 Pro': { uncached: 100, cacheRead: 50, cacheWrite: 0, output: 25, total: 175, requests: 1 },
+          },
+          users: {},
+          hours: new Array(24).fill(0),
+          legacyTokens: 0,
+        },
+      ],
+      models: ['Gemini 2.5 Pro'],
+      users: [],
+      userMeta: {},
+      usersSummary: {},
+      legacyTokens: 0,
+      todayTokens: 175,
+      weekTokens: 175,
+      monthTokens: 175,
+      totalTokens: 175,
+      unknownTokens: 0,
+      unknownRequests: 0,
+      partialRequests: 0,
+      unreadableFiles: 0,
+      manualEntries: [],
+      requests: 1,
+      firstDate: '2026-12-12',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      source: 'sidecar-ipc',
+    };
+
+    const token = 'test-live-sidecar-token-123';
+    const ipc = new PulseIpcServer({
+      token,
+      handlers: {
+        async getMetrics(input) {
+          calls.push(['getMetrics', input]);
+          return {
+            connection: 'live',
+            source: 'sidecar-ipc',
+            error: null,
+            sessionError: null,
+            quotaUpdatedAt: '2026-12-12T00:00:00.000Z',
+            serverTime: '2026-12-12T00:00:00.000Z',
+            groups: [],
+            speed: null,
+          };
+        },
+        async getUsageSnapshot(input) {
+          calls.push(['getUsageSnapshot', input]);
+          return { usage: sampleUsage, preferences: { language: 'en', revision: 1 }, theme: {} };
+        },
+        async getAccounts() {
+          calls.push(['getAccounts']);
+          return { active: 'all', activeAccount: 'all', accounts: [{ id: 'all', name: 'All', active: true }] };
+        },
+        async switchAccount(input) {
+          calls.push(['switchAccount', input]);
+          return { success: true, active: 'all', activeAccount: 'all' };
+        },
+        async getRecordingAccount() {
+          calls.push(['getRecordingAccount']);
+          return { active: null, selected: null, localMode: true, accounts: [] };
+        },
+        async setRecordingAccount(input) {
+          calls.push(['setRecordingAccount', input]);
+          return { active: null, selected: null, localMode: true, accounts: [] };
+        },
+        async addAccount(input) {
+          calls.push(['addAccount', input]);
+          return { success: true, account: { id: 'a', name: 'Alice', active: true }, active: 'a', selected: 'a', accounts: [] };
+        },
+        async reassignConversation(input) {
+          calls.push(['reassignConversation', input]);
+          return { success: true, reassigned: 1, targetScope: 'all', conversationIds: ['c1'] };
+        },
+        async addManualUsage(input) {
+          calls.push(['addManualUsage', input]);
+          return { id: 'm1', hash: 'h1', timestamp: 1, source: 'manual', model: 'Gemini 2.5 Pro', tokens: { prompt: 10, candidates: 5, total: 15 }, projectName: 'p', note: '' };
+        },
+        async deleteManualUsage(input) {
+          calls.push(['deleteManualUsage', input]);
+          return true;
+        },
+        async getProjectOverview(input) {
+          calls.push(['getProjectOverview', input]);
+          return { accountKey: 'all', from: input?.from || '2026-12-01', to: input?.to || '2026-12-12', projects: [], days: [], totalTokens: 0, requests: 0, updatedAt: '2026-12-12T00:00:00.000Z' };
+        },
+        async getProjectDetail(input) {
+          calls.push(['getProjectDetail', input]);
+          return { accountKey: 'all', projectKey: input.projectKey, projectName: 'Demo', kind: 'project', from: '2026-12-01', to: '2026-12-12', totalTokens: 0, requests: 0, conversations: [], updatedAt: '2026-12-12T00:00:00.000Z' };
+        },
+        async getPreferences() {
+          calls.push(['getPreferences']);
+          return { language: 'en', revision: 1 };
+        },
+        async setPreferences(input) {
+          calls.push(['setPreferences', input]);
+          if (input?.usageFontScale === 99) throw new Error('Invalid font scale preference');
+          return { language: input?.language || 'en', revision: 2 };
+        },
+      },
+    });
+    const ipcPort = await ipc.start();
+    const paths = ${JSON.stringify(paths)};
+    writeFileSync(
+      join(paths.data, 'active-sidecar.json'),
+      JSON.stringify({ pid: process.pid, startedAt: Date.now(), token, ipcPort }),
+    );
+
+    const backend = createPulseMcpBackend({ paths, idleDisposeMs: 0 });
+    const openRes = await backend.callTool('open_usage_dashboard', {});
+    const modelStats = await backend.callTool('query_usage_stats', { period: 'month', dimension: 'model' });
+    const projStats = await backend.callTool('query_usage_stats', { period: 'month', dimension: 'project' });
+    const quotaRes = await backend.callTool('get_quota_and_session', { force: true });
+    const delRes = await backend.callTool('pulse_usage_action', { action: 'delete_manual_usage', payload: { id: 'm1' } });
+    const badPrefRes = await backend.callTool('pulse_usage_action', { action: 'set_preferences', payload: { usageFontScale: 99 } });
+    const badProjRes = await backend.callTool('pulse_usage_action', { action: 'get_project_detail', payload: { projectKey: '' } });
+
+    backend.dispose();
+    await ipc.close();
+    console.log(JSON.stringify({
+      calls,
+      openOk: openRes.structuredContent?.ok === true && openRes.structuredContent?.initial?.usage?.source === 'sidecar-ipc',
+      modelTotal: modelStats.structuredContent?.totals?.total,
+      projOk: projStats.structuredContent?.ok === true,
+      quotaSource: quotaRes.structuredContent?.source,
+      delData: delRes.structuredContent?.data,
+      badPrefErr: badPrefRes.isError ? badPrefRes.structuredContent?.error : null,
+      badProjErr: badProjRes.isError ? badProjRes.structuredContent?.error : null,
+      loadedUrls,
+    }));
+  `;
+
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: paths.home, USERPROFILE: paths.home },
+  });
+  assert.equal(res.status, 0, `Child failed: ${res.stderr}`);
+  const out = JSON.parse(res.stdout.trim().split(/\r?\n/).pop());
+  assert.equal(out.openOk, true);
+  assert.equal(out.modelTotal, 175);
+  assert.equal(out.projOk, true);
+  assert.equal(out.quotaSource, 'sidecar-ipc');
+  assert.equal(out.delData, true);
+  assert.equal(out.badPrefErr, 'Invalid font scale preference');
+  assert.equal(out.badProjErr, 'projectKey is required');
+
+  const metricsCall = out.calls.find(([name]) => name === 'getMetrics');
+  assert.equal(metricsCall?.[1]?.includeUsage, false, 'get_quota_and_session must pass includeUsage=0');
+
+  const heavyLoaded = out.loadedUrls.filter((u) =>
+    /(?:telemetry\/ledger\/|telemetry\/store\/|native-bridge|preferences-store|host-theme|local-conversations)/i.test(u),
+  );
+  assert.deepEqual(
+    heavyLoaded,
+    [],
+    `Live sidecar proxy must not load heavy in-process modules, got: ${JSON.stringify(heavyLoaded)}`,
+  );
+});
+
+test('sidecar proxy retries once on stale 401 token/port rotation and falls back cleanly when sidecar is offline or isolated', async (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ag-mcp-proxy-fallback-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const paths = createIsolatedPaths(tempRoot);
+  const otherPaths = createIsolatedPaths(join(tempRoot, 'vertex-isolated'));
+
+  let serverHits = 0;
+  const makeServer = (token, lang) =>
+    new PulseIpcServer({
+      token,
+      handlers: {
+        getMetrics: async () => { throw new Error('unused'); },
+        getUsageSnapshot: async () => { throw new Error('unused'); },
+        getAccounts: async () => ({ active: 'all', activeAccount: 'all', accounts: [] }),
+        switchAccount: async () => ({ success: true, active: 'all', activeAccount: 'all' }),
+        getRecordingAccount: async () => ({ active: null, selected: null, localMode: true, accounts: [] }),
+        setRecordingAccount: async () => ({ active: null, selected: null, localMode: true, accounts: [] }),
+        addAccount: async () => ({ success: true }),
+        reassignConversation: async () => ({ success: true, reassigned: 0 }),
+        addManualUsage: async () => ({ id: 'x' }),
+        deleteManualUsage: async () => false,
+        getProjectOverview: async () => ({ projects: [], days: [], totalTokens: 0, requests: 0, updatedAt: '' }),
+        getProjectDetail: async () => ({ conversations: [], projectName: '' }),
+        getPreferences: async () => {
+          serverHits += 1;
+          return { language: lang, revision: serverHits };
+        },
+        setPreferences: async () => ({ language: lang, revision: 1 }),
+      },
+    });
+
+  // 1. Live sidecar rotates token/port -> proxy retries once on 401/ECONNREFUSED and succeeds
+  const s1 = makeServer('token-v1', 'zh-CN');
+  const p1 = await s1.start();
+  t.after(() => s1.close());
+  writeFileSync(
+    join(paths.data, 'active-sidecar.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now(), token: 'token-v1', ipcPort: p1 }),
+  );
+
+  const proxy = createSidecarProxy({ getDataDir: async () => paths.data, timeoutMs: 800 });
+  const first = await proxy.getPreferences();
+  assert.equal(first.ok, true);
+  assert.equal(first.data.language, 'zh-CN');
+
+  // Rotate to new server/port/token while proxy still caches p1/token-v1
+  await s1.close();
+  const s2 = makeServer('token-v2', 'en');
+  const p2 = await s2.start();
+  t.after(() => s2.close());
+  writeFileSync(
+    join(paths.data, 'active-sidecar.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now() + 1, token: 'token-v2', ipcPort: p2 }),
+  );
+  const rotated = await proxy.getPreferences();
+  assert.equal(rotated.ok, true);
+  assert.equal(rotated.data.language, 'en');
+
+  // Stale 401 token on same port: seed cache with wrong token, update disk with real token before retry
+  let reads = 0;
+  const staleProxy = createSidecarProxy({
+    getDataDir: async () => paths.data,
+    timeoutMs: 800,
+    readRecord: async () => {
+      reads += 1;
+      return {
+        pid: process.pid,
+        startedAt: Date.now(),
+        token: reads === 1 ? 'wrong-stale-token' : 'token-v2',
+        ipcPort: p2,
+      };
+    },
+  });
+  const recovered = await staleProxy.getPreferences();
+  assert.equal(reads, 2, '401 must re-read active-sidecar.json once');
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.data.language, 'en');
+
+  // 2. Dead PID -> immediate fallback without hitting network
+  const deadProxy = createSidecarProxy({
+    getDataDir: async () => paths.data,
+    isAlive: () => false,
+  });
+  const deadRes = await deadProxy.getPreferences();
+  assert.equal(deadRes.ok, false);
+  assert.equal(deadRes.fallback, true);
+
+  // 3. Separate isolated instance directory (e.g. Vertex vs Pro) never cross-proxies
+  const isolatedProxy = createSidecarProxy({ getDataDir: async () => otherPaths.data });
+  const isolatedRes = await isolatedProxy.getPreferences();
+  assert.equal(isolatedRes.ok, false);
+  assert.equal(isolatedRes.fallback, true);
+
+  // 4. End-to-end offline fallback on createPulseMcpBackend when server closes
+  await s2.close();
+  const backend = createPulseMcpBackend({
+    paths,
+    readTheme: async () => ({}),
+    idleDisposeMs: 0,
+  });
+  t.after(() => backend.dispose());
+  const prefFallback = await backend.callTool('pulse_usage_action', { action: 'get_preferences' });
+  assert.notEqual(prefFallback.isError, true);
+  assert.equal(prefFallback.structuredContent?.ok, true);
+});
+
+test('offline runIdleTeardown calls ledger.clearCaches() without eagerly loading native-bridge', async (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ag-mcp-idle-native-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const paths = createIsolatedPaths(tempRoot);
+  const toolsUrl = pathToFileURL(join(ROOT, 'src', 'mcp', 'tools.ts')).href;
+
+  const script = `
+    import { registerHooks } from 'node:module';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const loadedUrls = [];
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const res = nextResolve(specifier, context);
+        if (!res.url.startsWith('node:')) loadedUrls.push(res.url);
+        return res;
+      },
+    });
+    const { createPulseMcpBackend } = await import(${JSON.stringify(toolsUrl)});
+    const paths = ${JSON.stringify(paths)};
+
+    // 1. Offline preferences-only call + idle teardown must NOT load native-bridge
+    const prefBackend = createPulseMcpBackend({ paths, idleDisposeMs: 25 });
+    const prefRes = await prefBackend.callTool('pulse_usage_action', { action: 'get_preferences' });
+    await delay(70);
+    prefBackend.dispose();
+
+    // 2. Injected ledger double: idle teardown invokes ledger.clearCaches() without loading native-bridge
+    let clearCachesCalls = 0;
+    const spyLedger = {
+      timeZone: 'Asia/Shanghai',
+      clearCaches() { clearCachesCalls += 1; },
+      async summary() {
+        return {
+          today: '2026-12-12', todayTokens: 0, weekTokens: 0, monthTokens: 0, totalTokens: 0,
+          requests: 0, unknownTokens: 0, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0,
+          days: [], manualEntries: [], userMeta: {}, updatedAt: new Date().toISOString(),
+        };
+      },
+      async getAccounts() { return []; },
+      async getActiveLocalAccount() { return null; },
+    };
+    const spyUsage = { viewScope: 'all', dispose() {} };
+    const ledgerBackend = createPulseMcpBackend({
+      paths,
+      ledger: spyLedger,
+      usage: spyUsage,
+      readTheme: async () => ({}),
+      idleDisposeMs: 25,
+    });
+    const openRes = await ledgerBackend.callTool('open_usage_dashboard', {});
+    await delay(70);
+    ledgerBackend.dispose();
+
+    console.log(JSON.stringify({
+      prefOk: prefRes.structuredContent?.ok === true,
+      openOk: openRes.structuredContent?.ok === true,
+      clearCachesCalls,
+      nativeLoaded: loadedUrls.filter((u) => /native-bridge/i.test(u)),
+    }));
+  `;
+
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: paths.home, USERPROFILE: paths.home },
+  });
+  assert.equal(res.status, 0, `Child failed: ${res.stderr}`);
+  const out = JSON.parse(res.stdout.trim().split(/\r?\n/).pop());
+  assert.equal(out.prefOk, true);
+  assert.equal(out.openOk, true);
+  assert.equal(out.clearCachesCalls, 1, 'Idle teardown must call ledger.clearCaches()');
+  assert.deepEqual(out.nativeLoaded, [], 'Idle teardown must not eagerly load native-bridge');
 });

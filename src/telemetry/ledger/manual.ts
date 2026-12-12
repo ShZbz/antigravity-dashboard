@@ -5,12 +5,44 @@ import { cleanModel, isErrno, sha256 } from './helpers.ts';
 import type { LedgerStorage } from './storage.ts';
 import { HASH_RE, LEDGER_FILE_RE, type LedgerDocument } from './types.ts';
 
+function parseManualTokenField(value: unknown): number | undefined {
+  if (typeof value !== 'number') return undefined;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw Error('Invalid manual usage token count');
+  }
+  return value === 0 ? 0 : value;
+}
+
 export function addManualUsageHelper(
   storage: LedgerStorage,
   scope: string,
   data: ManualUsageInput = {},
 ): Promise<ManualUsageRecord> {
   if (!scope || !HASH_RE.test(scope)) return Promise.reject(Error('Invalid usage scope'));
+  let prompt: number;
+  let candidates: number;
+  let total: number;
+  let cacheRead: number;
+  let cacheWrite: number;
+  try {
+    const tokensPrompt = parseManualTokenField(data.tokens?.prompt);
+    const rawPrompt = parseManualTokenField(data.prompt);
+    const tokensCandidates = parseManualTokenField(data.tokens?.candidates);
+    const rawCandidates = parseManualTokenField(data.candidates);
+    const rawOutput = parseManualTokenField(data.output);
+    const tokensTotal = parseManualTokenField(data.tokens?.total);
+    const rawTotal = parseManualTokenField(data.total);
+    cacheRead = parseManualTokenField(data.cacheRead) ?? 0;
+    cacheWrite = parseManualTokenField(data.cacheWrite) ?? 0;
+    prompt = tokensPrompt ?? rawPrompt ?? 0;
+    candidates = tokensCandidates ?? rawCandidates ?? rawOutput ?? 0;
+    total = tokensTotal ?? rawTotal ?? prompt + candidates;
+    if (!Number.isSafeInteger(total) || total < 0) {
+      throw Error('Invalid manual usage token count');
+    }
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return storage.enqueueWrite(async () => {
     const id = data.id || randomUUID();
     const fileHash = sha256(id);
@@ -21,23 +53,6 @@ export function addManualUsageHelper(
           ? Date.parse(data.timestamp)
           : Date.now();
     const model = cleanModel(data.model || 'manual-model');
-    const prompt = Number.isSafeInteger(data.tokens?.prompt)
-      ? (data.tokens!.prompt as number)
-      : Number.isSafeInteger(data.prompt)
-        ? (data.prompt as number)
-        : 0;
-    const candidates = Number.isSafeInteger(data.tokens?.candidates)
-      ? (data.tokens!.candidates as number)
-      : Number.isSafeInteger(data.candidates)
-        ? (data.candidates as number)
-        : Number.isSafeInteger(data.output)
-          ? (data.output as number)
-          : 0;
-    const total = Number.isSafeInteger(data.tokens?.total)
-      ? (data.tokens!.total as number)
-      : Number.isSafeInteger(data.total)
-        ? (data.total as number)
-        : prompt + candidates;
     const tokens = { prompt, candidates, total };
     const projectName = String(data.projectName || '');
     const note = String(data.note || '');
@@ -51,8 +66,8 @@ export function addManualUsageHelper(
         at: timestamp,
         model,
         uncached,
-        cacheRead: Number.isSafeInteger(data.cacheRead) ? (data.cacheRead as number) : 0,
-        cacheWrite: Number.isSafeInteger(data.cacheWrite) ? (data.cacheWrite as number) : 0,
+        cacheRead,
+        cacheWrite,
         output,
         partial: false,
         timeBasis: 'request-start' as const,
@@ -119,35 +134,4 @@ export function deleteManualUsageHelper(storage: LedgerStorage, scope: string, i
     storage.cache = null;
     return deleted;
   });
-}
-
-export async function listManualUsageHelper(storage: LedgerStorage, scope: string): Promise<ManualUsageRecord[]> {
-  if (!scope || !HASH_RE.test(scope)) return [];
-  const list: ManualUsageRecord[] = [];
-  const dir = join(storage.directory, scope);
-  try {
-    const files = (await storage.fs.readdir(dir)) as string[];
-    for (const name of files.filter((n) => LEDGER_FILE_RE.test(n))) {
-      try {
-        const doc = JSON.parse(await storage.fs.readFile(join(dir, name), 'utf8')) as Partial<LedgerDocument>;
-        if (doc.metadata?.source === 'remote-manual') {
-          list.push({
-            id: doc.id || '',
-            hash: name.replace(/\.json$/, ''),
-            timestamp: doc.metadata.timestamp ?? 0,
-            source: doc.metadata.source,
-            model: doc.metadata.model ?? 'manual-model',
-            tokens: doc.metadata.tokens ?? { prompt: 0, candidates: 0, total: 0 },
-            projectName: doc.metadata.projectName ?? '',
-            note: doc.metadata.note ?? '',
-          });
-        }
-      } catch {
-        // Ignore unreadable manual usage files.
-      }
-    }
-  } catch (error) {
-    if (!isErrno(error, 'ENOENT')) throw error;
-  }
-  return list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 }

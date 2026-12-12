@@ -5,10 +5,11 @@ import type {
 } from '../../contracts/metrics.ts';
 import type { ClearTimelineResult, ModelTimelineSnapshot } from '../../contracts/timeline.ts';
 import type { SnapshotDiffOutput, SnapshotStatusKind } from '../../platform/native-bridge.ts';
+import { SCOPED_GUID_RE, SHA256_HEX_RE } from '../../shared/runtime-utils.ts';
 import type { ChildTimelineSummary } from '../delegation/delegated-usage.ts';
 
-export const GUID = /^(?:[a-zA-Z0-9_.-]+\/)*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const HASH = /^[a-f0-9]{64}$/;
+export const GUID = SCOPED_GUID_RE;
+export const HASH = SHA256_HEX_RE;
 
 export interface TrajectorySummaryMeta {
   rootConversationId?: string;
@@ -30,7 +31,6 @@ export interface SummarySnapshotState {
   fingerprint: string;
   settled: boolean;
   statusKind: SnapshotStatusKind;
-  preferSqlite: boolean;
 }
 
 export interface SessionEntry {
@@ -84,7 +84,7 @@ export interface StoreTimelineStoreLike {
 }
 
 export interface StoreTranscriptsLike {
-  request(scope: string, id: string, raw: unknown): TranscriptStats | null;
+  request(scope: string, id: string, raw: unknown, options?: { sameRaw?: boolean }): TranscriptStats | null;
   reset(): void;
   dispose?: () => void;
 }

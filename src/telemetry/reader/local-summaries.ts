@@ -1,7 +1,5 @@
-import { existsSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { ConversationSummary } from '../../contracts/metrics.ts';
 import {
   isNativeAccelAvailable,
@@ -9,7 +7,10 @@ import {
   readSqliteConversationSummaries,
   type SqliteConversationSummaryRow,
 } from '../../platform/native-bridge.ts';
-import { conversationId, defaultConversationsDir } from './local-conversations.ts';
+import { conversationId, resolveLocalAntigravityDir } from './local-conversations.ts';
+import { normalizeMs, parseWorkspaceUris, readSummaryDbWithNodeSqlite } from './sqlite-summaries.ts';
+
+export { resolveLocalAntigravityDir };
 
 export interface LocalSummaryRecord {
   summary?: string;
@@ -46,33 +47,6 @@ interface SummaryCacheEntry {
 
 const summaryCache = new Map<string, SummaryCacheEntry>();
 
-function normalizeMs(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
-  if (typeof raw === 'string' && raw) {
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return 0;
-}
-
-function parseWorkspaceUris(raw: unknown): string[] {
-  if (typeof raw !== 'string') return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
-    } catch {
-      // Fall through to delimiter splitting.
-    }
-  }
-  return trimmed
-    .split(/[\r\n,]+/)
-    .map((v) => v.trim())
-    .filter(Boolean);
-}
-
 /**
  * Compute a lightweight stat signature across a SQLite `.db` file and its optional `-wal` companion.
  */
@@ -94,51 +68,6 @@ export async function statSqliteDbStamp(dbPath: string): Promise<string | null> 
     // Missing WAL file is normal for checkpointed databases.
   }
   return `${mainStat.size}:${Math.trunc(mainStat.mtimeMs)}|${walPart}`;
-}
-
-function readSummaryDbWithNodeSqlite(dbPath: string): SqliteConversationSummaryRow[] | null {
-  if (!dbPath || !existsSync(dbPath)) return null;
-  try {
-    const req = createRequire(import.meta.url);
-    const mod = req('node:sqlite') as {
-      DatabaseSync?: new (
-        path: string,
-        opts?: { readOnly?: boolean },
-      ) => { prepare(sql: string): { all(): Array<Record<string, unknown>> }; close(): void };
-    };
-    const DatabaseSync = mod.DatabaseSync;
-    if (typeof DatabaseSync !== 'function') return null;
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const rows = db
-        .prepare(
-          `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview,
-                  COALESCE(last_modified_time, 0) AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris,
-                  COALESCE(project_id, '') AS project_id, COALESCE(parent_conversation_id, '') AS parent_conversation_id,
-                  COALESCE(source, '') AS source, COALESCE(agent_name, '') AS agent_name
-           FROM conversation_summaries`,
-        )
-        .all();
-      return rows.map((r) => {
-        const vals = Object.values(r);
-        return {
-          conversationId: String(r.conversation_id ?? vals[0] ?? ''),
-          title: String(r.title ?? vals[1] ?? ''),
-          preview: String(r.preview ?? vals[2] ?? ''),
-          lastModifiedTime: normalizeMs(r.last_modified_time ?? vals[3]),
-          workspaceUris: String(r.workspace_uris ?? vals[4] ?? ''),
-          projectId: String(r.project_id ?? vals[5] ?? ''),
-          parentConversationId: String(r.parent_conversation_id ?? vals[6] ?? ''),
-          source: String(r.source ?? vals[7] ?? ''),
-          agentName: String(r.agent_name ?? vals[8] ?? ''),
-        };
-      });
-    } finally {
-      db.close();
-    }
-  } catch {
-    return null;
-  }
 }
 
 function rowsToSummaries(rows: readonly SqliteConversationSummaryRow[]): LocalSummariesResult {
@@ -242,45 +171,6 @@ async function fallbackScanConversationsDir(conversationsDir: string): Promise<L
     });
   }
   return { rawSummaries, summaries };
-}
-
-/**
- * Resolve the host's local `.gemini/antigravity` root directory from a client instance.
- * Returns `null` for synthetic mock clients (`Object.hasOwn(client, 'call')`) unless an explicit
- * `conversationsDir` was provided, preventing tests from ever touching the developer's home directory.
- */
-export function resolveLocalAntigravityDir(client: unknown): {
-  rootDir: string;
-  conversationsDir: string;
-} | null {
-  if (!client || typeof client !== 'object') return null;
-  const c = client as {
-    conversationsDir?: string | null;
-    reader?: { conversationsDir?: string | null } | null;
-    paths?: () => { home?: string; conversationsDir?: string };
-    profile?: unknown;
-  };
-  const explicitDir = c.conversationsDir ?? c.reader?.conversationsDir ?? null;
-  if (typeof explicitDir === 'string' && explicitDir.length > 0) {
-    return { rootDir: dirname(explicitDir), conversationsDir: explicitDir };
-  }
-  if (Object.hasOwn(c, 'call') || typeof c.paths !== 'function') {
-    return null;
-  }
-  try {
-    const p = c.paths();
-    if (typeof p?.conversationsDir === 'string' && p.conversationsDir.length > 0) {
-      return { rootDir: dirname(p.conversationsDir), conversationsDir: p.conversationsDir };
-    }
-    if (typeof p?.home === 'string' && p.home.length > 0) {
-      const host = typeof c.profile === 'string' && c.profile.length > 0 ? 'ide' : 'app';
-      const conversationsDir = defaultConversationsDir(host, p.home);
-      return { rootDir: dirname(conversationsDir), conversationsDir };
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 /**

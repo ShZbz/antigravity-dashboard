@@ -1,5 +1,6 @@
-import { escapeHtml, setAttr, setHidden, setStyle, setText } from '../../shared/dom.ts';
+import { setAttr, setHidden, setStyle, setText } from '../../shared/dom.ts';
 import { compact, count, rate } from '../../shared/format.ts';
+import { SVG_NS } from '../shared/model-donut.ts';
 import { panelMotion, setExpandedState, syncPinBottom } from './dom-motion.ts';
 import {
   buildSubagentTree,
@@ -11,6 +12,16 @@ import {
   type SubagentTreeNode,
 } from './subagent-helpers.ts';
 import type { PanelDomContext, PanelMetricsSnapshot, PanelState } from './types.ts';
+
+function createChevronUseSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', '#chevron');
+  svg.append(use);
+  return svg;
+}
 
 const subagentNodeMaps = new WeakMap<PanelState, Map<string, HTMLElement>>();
 
@@ -68,7 +79,7 @@ function syncSubagentNode(
     const btn = document.createElement('button');
     btn.className = 'tree-toggle-btn';
     btn.type = 'button';
-    btn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>';
+    btn.append(createChevronUseSvg());
     refs.bullet.replaceWith(btn);
     refs.bullet = null;
     refs.treeBtn = btn;
@@ -208,7 +219,10 @@ export function renderSubagentsSection(ctx: PanelDomContext, snapshot: PanelMetr
         if (preserveScroll && container) container.scrollTop = savedScroll;
       } else {
         nodeMap.clear();
-        list.innerHTML = `<div class="subagent-empty">${escapeHtml(language.t('transcriptLoading'))}</div>`;
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'subagent-empty';
+        emptyEl.textContent = language.t('transcriptLoading');
+        list.replaceChildren(emptyEl);
       }
     }
   } else {

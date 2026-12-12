@@ -189,11 +189,6 @@ dd {
   text-align: right;
 }
 
-.emphasis dd {
-  font-weight: 600;
-  color: var(--pulse-emphasis);
-}
-
 .footnote {
   font-size: calc(10px * var(--pulse-inline-font-scale, 1));
   color: var(--pulse-subtle);

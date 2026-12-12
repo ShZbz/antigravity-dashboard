@@ -1,37 +1,27 @@
-import {
-  isNativeAccelAvailable,
-  readSqliteContextBreakdown,
-  readSqliteConversationMeta,
-  readSqliteTrajectory,
-} from '../../platform/native-bridge.ts';
+import { isNativeAccelAvailable } from '../../platform/native-bridge.ts';
 import { isNoLocalCredentialsError } from '../client/server-discovery.ts';
 import {
-  defaultConversationsDir,
-  resolveLocalConversationDbPath,
+  resolveClientConversationDbPath,
+  resolveLocalAntigravityDir,
 } from './local-conversations.ts';
-import { resolveLocalAntigravityDir, statSqliteDbStamp } from './local-summaries.ts';
+import { statSqliteDbStamp } from './local-summaries.ts';
 import { readRemoteTrajectory, scheduleRemoteBackfill } from './remote-reader.ts';
-import { extractPlanModelFromSteps, normalizeRemoteSnapshot, settled, TOOL_STEP, unavailable } from './remote-snapshot.ts';
-
-function normalizeSqliteStatus(rawStatus: unknown, summaryStatus?: unknown): string {
-  if (typeof summaryStatus === 'string' && summaryStatus.trim()) return summaryStatus.trim();
-  const s = typeof rawStatus === 'string' ? rawStatus.trim() : '';
-  if (!s) return 'CASCADE_RUN_STATUS_IDLE';
-  if (/^CASCADE_RUN_STATUS_/.test(s)) return s;
-  if (/RUNNING|GENERATING|PENDING|WAITING|QUEUED/i.test(s)) return 'CASCADE_RUN_STATUS_RUNNING';
-  return 'CASCADE_RUN_STATUS_IDLE';
-}
-
-export { normalizeRemoteSnapshot };
+import { normalizeRemoteSnapshot, settled, unavailable } from './remote-snapshot.ts';
+import { computeIncrementalOffsets, paginateTrajectoryRpc } from './rpc-paginator.ts';
+import { estimateJsonBytes } from './size-estimate.ts';
+import {
+  mergeSqliteContextBreakdown,
+  readTrajectoryFromSqlite,
+} from './sqlite-trajectory-adapter.ts';
 import type {
-  ProjectedStep,
-  RawGeneratorMetadataLike,
   RemoteReaderHost,
   TrajectoryCacheEntry,
   TrajectoryReaderClient,
   TrajectoryResult,
   TrajectorySummaryLike,
 } from './types.ts';
+
+export { normalizeRemoteSnapshot };
 
 const INACTIVE_IDLE_BYTES_CAP = 2 * 1024 * 1024;
 type TimestampedTrajectoryEntry = TrajectoryCacheEntry & { lastAccessedAt?: number };
@@ -135,6 +125,12 @@ export class TrajectoryReader implements RemoteReaderHost {
 
   private touchEntry(entry: TrajectoryCacheEntry): void {
     (entry as TimestampedTrajectoryEntry).lastAccessedAt = this.currentNow();
+  }
+
+  private promoteEntry(id: string, entry: TrajectoryCacheEntry): void {
+    this.touchEntry(entry);
+    this.entries.delete(id);
+    this.entries.set(id, entry);
   }
 
   trim(keep?: string): void {
@@ -263,78 +259,50 @@ export class TrajectoryReader implements RemoteReaderHost {
   }
 
   resolveDbPath(id: string, explicitDir?: string | null): string | null {
-    const dir =
-      explicitDir ??
-      this.conversationsDir ??
-      (this.client as { conversationsDir?: string | null } | null)?.conversationsDir ??
-      null;
-    if (dir) {
-      return resolveLocalConversationDbPath(id, dir);
-    }
-    if (!this.client || Object.hasOwn(this.client, 'call')) {
-      return null;
-    }
-    const pathsFn = (this.client as { paths?: () => { home?: string; conversationsDir?: string } }).paths;
-    if (typeof pathsFn !== 'function') return null;
-    try {
-      const p = pathsFn.call(this.client);
-      if (typeof p?.conversationsDir === 'string' && p.conversationsDir) {
-        return resolveLocalConversationDbPath(id, p.conversationsDir);
-      }
-      if (typeof p?.home === 'string' && p.home) {
-        const profile = (this.client as { profile?: unknown }).profile;
-        const host = typeof profile === 'string' && profile.length > 0 ? 'ide' : 'app';
-        return resolveLocalConversationDbPath(id, defaultConversationsDir(host, p.home));
-      }
-    } catch {
-      return null;
-    }
-    return null;
+    return resolveClientConversationDbPath(this.client, id, {
+      explicitDir: explicitDir ?? this.conversationsDir,
+    });
   }
 
-  private readFromSqlite(
+  private commitEntry(
     id: string,
-    dbPath: string,
-    resolvedSummary: TrajectorySummaryLike | null,
+    entry: TrajectoryCacheEntry,
+    value: TrajectoryResult,
+    resolvedSummary: TrajectorySummaryLike,
+    mark: string,
     wantTimeline: boolean,
-    allowPartialCount = false,
-  ): TrajectoryResult | null {
-    if (!isNativeAccelAvailable()) return null;
-    const raw = readSqliteTrajectory<TrajectoryResult>(dbPath, id, {
-      modelTimelineEnabled: wantTimeline,
-      maxOutputBytes: this.budgetBytes,
-    });
-    if (
-      !raw ||
-      !raw.trajectory ||
-      !Array.isArray(raw.trajectory.steps) ||
-      !Array.isArray(raw.trajectory.generatorMetadata)
-    ) {
-      return null;
-    }
-    const count =
-      resolvedSummary?.stepCount === undefined ? null : Number(resolvedSummary.stepCount);
-    const numSteps = raw.trajectory.steps.length;
-    const numGens = raw.trajectory.generatorMetadata.length;
-    if (!allowPartialCount) {
-      if (count !== null && Number.isSafeInteger(count) && count >= 0) {
-        if (numSteps < count) return null;
-        if (count > 0 && numSteps === 0 && numGens === 0) return null;
-      } else if (numSteps === 0 && numGens === 0) {
-        return null;
-      }
-    } else if (numSteps === 0 && numGens === 0) {
-      return null;
-    }
-    const meta = readSqliteConversationMeta(dbPath, id);
-    const status = normalizeSqliteStatus(raw.status, resolvedSummary?.status);
-    return {
-      ...raw,
-      status,
-      numTotalSteps: numSteps,
-      numTotalGeneratorMetadata: numGens,
-      ...(meta ? { trajectoryMetadata: meta } : {}),
-    } as TrajectoryResult;
+    bytes: number,
+  ): TrajectoryResult {
+    this.cachedBytes -= entry.bytes;
+    entry.bytes = bytes;
+    this.cachedBytes += bytes;
+    entry.data = value;
+    entry.summary = resolvedSummary;
+    entry.mark = mark;
+    entry.withTimeline = wantTimeline;
+    entry.rev = (entry.rev || 0) + 1;
+    entry.verifiedAt = this.currentNow();
+    this.promoteEntry(id, entry);
+    this.trim(id);
+    return value;
+  }
+
+  private commitSqliteEntry(
+    id: string,
+    entry: TrajectoryCacheEntry,
+    value: TrajectoryResult,
+    resolvedSummary: TrajectorySummaryLike,
+    mark: string,
+    wantTimeline: boolean,
+  ): TrajectoryResult {
+    const steps = value.trajectory.steps;
+    const generators = value.trajectory.generatorMetadata;
+    const bytes =
+      steps.length || generators.length
+        ? 30 + estimateJsonBytes(steps) + estimateJsonBytes(generators)
+        : 34;
+    if (bytes > this.budgetBytes) throw new Error('会话统计数据超过内存预算');
+    return this.commitEntry(id, entry, value, resolvedSummary, mark, wantTimeline, bytes);
   }
 
   private async loadLocalDirectEntry(
@@ -354,12 +322,10 @@ export class TrajectoryReader implements RemoteReaderHost {
     const mark = `sqlite:${stamp}`;
     if (!force && entry.data && entry.withTimeline === wantTimeline && entry.mark === mark) {
       entry.verifiedAt = this.currentNow();
-      this.touchEntry(entry);
-      this.entries.delete(id);
-      this.entries.set(id, entry);
+      this.promoteEntry(id, entry);
       return entry.data;
     }
-    const sqliteVal = this.readFromSqlite(id, dbPath, provided ?? null, wantTimeline, true);
+    const sqliteVal = readTrajectoryFromSqlite(id, dbPath, provided ?? null, wantTimeline, this.budgetBytes, true);
     assertCurrent();
     if (!sqliteVal) throw new Error('会话暂时没有可用统计');
     const resolvedSummary: TrajectorySummaryLike = {
@@ -368,37 +334,6 @@ export class TrajectoryReader implements RemoteReaderHost {
       status: sqliteVal.status,
     };
     return this.commitSqliteEntry(id, entry, sqliteVal, resolvedSummary, mark, wantTimeline);
-  }
-
-  private commitSqliteEntry(
-    id: string,
-    entry: TrajectoryCacheEntry,
-    value: TrajectoryResult,
-    resolvedSummary: TrajectorySummaryLike,
-    mark: string,
-    wantTimeline: boolean,
-  ): TrajectoryResult {
-    const steps = value.trajectory.steps;
-    const generators = value.trajectory.generatorMetadata;
-    const bytes =
-      steps.length || generators.length
-        ? Buffer.byteLength(JSON.stringify({ steps, generatorMetadata: generators }))
-        : 34;
-    if (bytes > this.budgetBytes) throw new Error('会话统计数据超过内存预算');
-    this.cachedBytes -= entry.bytes;
-    entry.bytes = bytes;
-    this.cachedBytes += bytes;
-    entry.data = value;
-    entry.summary = resolvedSummary;
-    entry.mark = mark;
-    entry.withTimeline = wantTimeline;
-    entry.rev = (entry.rev || 0) + 1;
-    entry.verifiedAt = this.currentNow();
-    this.touchEntry(entry);
-    this.entries.delete(id);
-    this.entries.set(id, entry);
-    this.trim(id);
-    return value;
   }
 
   private async loadEntry(
@@ -416,8 +351,10 @@ export class TrajectoryReader implements RemoteReaderHost {
     const hasSnapshotFn = typeof this.client.readAgentStateSnapshot === 'function';
     if (id.includes('/') && hasSnapshotFn) isRemote = true;
     else {
-      try { summary = await this.summary(id, provided, force); assertCurrent(); }
-      catch (err) {
+      try {
+        summary = await this.summary(id, provided, force);
+        assertCurrent();
+      } catch (err) {
         if ((err as Error)?.message === '会话暂时没有可用统计') {
           if (
             !force &&
@@ -425,13 +362,11 @@ export class TrajectoryReader implements RemoteReaderHost {
             entry.withTimeline === wantTimeline &&
             this.currentNow() - (entry.verifiedAt ?? 0) < this.idleRecheckMs
           ) {
-            this.touchEntry(entry);
-            this.entries.delete(id);
-            this.entries.set(id, entry);
+            this.promoteEntry(id, entry);
             return entry.data;
           }
           if (dbPath && isNativeAccelAvailable()) {
-            const sqliteVal = this.readFromSqlite(id, dbPath, null, wantTimeline);
+            const sqliteVal = readTrajectoryFromSqlite(id, dbPath, null, wantTimeline, this.budgetBytes);
             if (sqliteVal) {
               assertCurrent();
               const synthSummary: TrajectorySummaryLike = {
@@ -441,9 +376,7 @@ export class TrajectoryReader implements RemoteReaderHost {
               const synthMark = JSON.stringify([sqliteVal.numTotalSteps, undefined, sqliteVal.status, undefined]);
               if (!force && entry.data && entry.withTimeline === wantTimeline && entry.mark === synthMark) {
                 entry.verifiedAt = this.currentNow();
-                this.touchEntry(entry);
-                this.entries.delete(id);
-                this.entries.set(id, entry);
+                this.promoteEntry(id, entry);
                 return entry.data;
               }
               return this.commitSqliteEntry(id, entry, sqliteVal, synthSummary, synthMark, wantTimeline);
@@ -455,8 +388,11 @@ export class TrajectoryReader implements RemoteReaderHost {
       }
     }
     if (isRemote || (summary?.trajectoryMetadata?.remoteControlDetails && hasSnapshotFn)) {
-      try { return await this.readRemote(id, entry, force, assertCurrent, wantTimeline); }
-      catch (remoteErr) { if (isRemote) throw remoteErr; }
+      try {
+        return await this.readRemote(id, entry, force, assertCurrent, wantTimeline);
+      } catch (remoteErr) {
+        if (isRemote) throw remoteErr;
+      }
     }
     const resolvedSummary = summary!;
     const count = resolvedSummary.stepCount === undefined ? null : Number(resolvedSummary.stepCount);
@@ -466,78 +402,46 @@ export class TrajectoryReader implements RemoteReaderHost {
     const timelineModeMismatch = Boolean(old) && entry.withTimeline !== wantTimeline;
     const same = Boolean(old) && !timelineModeMismatch && entry.mark === mark;
     if (!force && same && old && settled(resolvedSummary.status) && resolvedSummary.lastModifiedTime && this.currentNow() - (entry.verifiedAt ?? 0) < this.idleRecheckMs) {
-      this.touchEntry(entry);
-      this.entries.delete(id); this.entries.set(id, entry); return old;
+      this.promoteEntry(id, entry);
+      return old;
     }
     const isRunning = Boolean(resolvedSummary.status && !settled(resolvedSummary.status));
     if (!isRunning && dbPath && isNativeAccelAvailable()) {
-      const sqliteVal = this.readFromSqlite(id, dbPath, resolvedSummary, wantTimeline);
+      const sqliteVal = readTrajectoryFromSqlite(id, dbPath, resolvedSummary, wantTimeline, this.budgetBytes);
       if (sqliteVal) {
         assertCurrent();
         return this.commitSqliteEntry(id, entry, sqliteVal, resolvedSummary, mark, wantTimeline);
       }
     }
-    const incremental = Boolean(
-      old && !force && !timelineModeMismatch && count !== null && count >= old.trajectory.steps.length &&
-      (count > old.trajectory.steps.length || !settled(entry.summary?.status) || same),
-    );
-    let stepOffset = 0, metadataOffset = 0;
-    if (incremental && old) {
-      const lastInput = old.trajectory.steps.findLastIndex((s) => /USER_INPUT/.test(String(s?.type || '')));
-      stepOffset = lastInput < 0 ? 0 : lastInput + 1;
-      const gs = old.trajectory.generatorMetadata;
-      if (gs.length && gs.every((g) => Array.isArray(g.stepIndices) && g.stepIndices.length && g.stepIndices.every((i) => typeof i === 'number' && Number.isInteger(i) && i >= 0))) {
-        metadataOffset = Math.max(0, gs.length - 1);
-        const associated = (gs.at(-1)?.stepIndices || []).filter(
-          (i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < old.trajectory.steps.length && !/USER_INPUT/.test(String(old.trajectory.steps[i]?.type || '')),
-        );
-        stepOffset = associated.length ? Math.min(...associated) : old.trajectory.steps.length;
-      }
-      const pendingTool = old.trajectory.steps.findIndex(
-        (s) => s?.metadata && (s.metadata.startedAt || s.metadata.createdAt) && !s.metadata.completedAt && (TOOL_STEP.test(String(s.type || '')) || Boolean(s.metadata.toolCall)),
-      );
-      if (pendingTool >= 0) stepOffset = Math.min(stepOffset, pendingTool);
-      if (gs.some((g) => !Array.isArray(g.stepIndices) || !g.stepIndices.length)) metadataOffset = 0;
-    }
-    const steps: Array<ProjectedStep | undefined> = incremental && old ? old.trajectory.steps.slice(0, stepOffset) : [];
-    const generators: RawGeneratorMetadataLike[] = incremental && old ? old.trajectory.generatorMetadata.slice(0, metadataOffset) : [];
-    let planModel = incremental && old ? old.trajectory.planModel || null : null;
-    let bytes = steps.length || generators.length ? Buffer.byteLength(JSON.stringify({ steps, generatorMetadata: generators })) : 34;
-    const deadline = this.client.now() + 30000;
-    const append = <T>(target: T[], items: readonly T[]): void => {
-      for (const item of items) {
-        bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
-        if (bytes > this.budgetBytes) throw new Error('会话统计数据超过内存预算');
-        target.push(item);
-      }
-    };
-    const check = (): void => { assertCurrent(); if (this.client.now() > deadline) throw new Error('会话统计分页读取超时'); };
+    const { incremental, stepOffset, metadataOffset } = computeIncrementalOffsets({
+      old,
+      force,
+      timelineModeMismatch,
+      count,
+      same,
+      prevStatus: entry.summary?.status,
+    });
+    let paginated;
     try {
-      while (count === null || steps.length < count) {
-        check();
-        const page = await this.callStepRpc<{ steps?: ProjectedStep[]; planModel?: unknown }>('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: steps.length, trajectoryVerbosity: 3 }, wantTimeline);
-        check();
-        const items = page.steps || [];
-        if (!Array.isArray(items)) throw new Error('会话统计分页格式无效');
-        if (!items.length) { if (count === null) break; throw new Error('完整会话统计分页暂不可用'); }
-        const pagePlan = (typeof page.planModel === 'string' && page.planModel.trim() ? page.planModel.trim().slice(0, 256) : null) || extractPlanModelFromSteps(items);
-        if (pagePlan) planModel = pagePlan;
-        append(steps, items);
-      }
-      for (;;) {
-        check();
-        const page = await this.client.call<{ generatorMetadata?: RawGeneratorMetadataLike[]; generatorMetadatas?: RawGeneratorMetadataLike[] }>('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: generators.length, includeMessages: false });
-        check();
-        const items = page.generatorMetadata || page.generatorMetadatas || [];
-        if (!Array.isArray(items)) throw new Error('会话统计分页格式无效');
-        if (!items.length) break;
-        append(generators, items);
-      }
+      paginated = await paginateTrajectoryRpc({
+        id,
+        count,
+        old,
+        incremental,
+        stepOffset,
+        metadataOffset,
+        budgetBytes: this.budgetBytes,
+        wantTimeline,
+        now: () => this.client.now(),
+        assertCurrent,
+        callStepRpc: (body, wt) => this.callStepRpc('GetCascadeTrajectorySteps', body, wt),
+        callGeneratorRpc: (body) => this.client.call('GetCascadeTrajectoryGeneratorMetadata', body),
+      });
     } catch (err) {
       const e = err as { message?: string; status?: number } | null;
       if (e?.message === '后台已重新连接，请等待刷新' || e?.message === '会话统计数据超过内存预算') throw err;
       if (dbPath && isNativeAccelAvailable()) {
-        const sqliteFallback = this.readFromSqlite(id, dbPath, resolvedSummary, wantTimeline, true);
+        const sqliteFallback = readTrajectoryFromSqlite(id, dbPath, resolvedSummary, wantTimeline, this.budgetBytes, true);
         if (sqliteFallback) {
           assertCurrent();
           return this.commitSqliteEntry(id, entry, sqliteFallback, resolvedSummary, mark, wantTimeline);
@@ -548,47 +452,11 @@ export class TrajectoryReader implements RemoteReaderHost {
       }
       throw err;
     }
+    const { steps, generators, planModel, bytes } = paginated;
     if (generators.some((g) => (g.stepIndices || []).some((i) => typeof i === 'number' && Number.isInteger(i) && i >= steps.length))) {
       if (settled(resolvedSummary.status)) throw new Error('会话仍在更新，请等待下一次刷新');
     }
-    if (dbPath && isNativeAccelAvailable() && generators.length > 0) {
-      let lastChat: RawGeneratorMetadataLike['chatModel'] | null = null;
-      for (let i = generators.length - 1; i >= 0; i--) {
-        if (generators[i]?.chatModel) {
-          lastChat = generators[i]!.chatModel;
-          break;
-        }
-      }
-      const csm = lastChat?.chatStartMetadata;
-      const cw =
-        csm && typeof csm === 'object'
-          ? (csm as Record<string, unknown>).contextWindowMetadata
-          : null;
-      if (cw && typeof cw === 'object' && !Array.isArray(cw) && !(cw as Record<string, unknown>).breakdown) {
-        const cwObj = cw as Record<string, unknown>;
-        const side = readSqliteContextBreakdown(dbPath);
-        if (side?.breakdown && typeof side.breakdown === 'object') {
-          const rpcUsed = Number(cwObj.estimatedTokensUsed);
-          const sideUsed = Number(side.estimatedTokensUsed);
-          const rpcMax = Number(cwObj.maxContextTokens);
-          const sideMax = Number(side.maxContextTokens);
-          const maxOk =
-            !Number.isFinite(rpcMax) ||
-            !Number.isFinite(sideMax) ||
-            rpcMax <= 0 ||
-            sideMax <= 0 ||
-            rpcMax === sideMax;
-          const usedClose =
-            !Number.isFinite(rpcUsed) ||
-            !Number.isFinite(sideUsed) ||
-            rpcUsed <= 0 ||
-            Math.abs(rpcUsed - sideUsed) <= Math.max(2048, rpcUsed * 0.08);
-          if (maxOk && usedClose) {
-            cwObj.breakdown = side.breakdown;
-          }
-        }
-      }
-    }
+    mergeSqliteContextBreakdown(dbPath, generators);
     const value: TrajectoryResult = {
       trajectory: { cascadeId: id, ...(planModel ? { planModel } : {}), steps, generatorMetadata: generators },
       numTotalSteps: steps.length,
@@ -596,12 +464,7 @@ export class TrajectoryReader implements RemoteReaderHost {
       status: resolvedSummary.status,
     };
     assertCurrent();
-    this.cachedBytes -= entry.bytes; entry.bytes = bytes; this.cachedBytes += bytes;
-    entry.data = value; entry.summary = resolvedSummary; entry.mark = mark; entry.withTimeline = wantTimeline;
-    entry.rev = (entry.rev || 0) + 1; entry.verifiedAt = this.currentNow();
-    this.touchEntry(entry);
-    this.entries.delete(id); this.entries.set(id, entry); this.trim(id);
-    return value;
+    return this.commitEntry(id, entry, value, resolvedSummary, mark, wantTimeline, bytes);
   }
 
   readRemote(id: string, entry: TrajectoryCacheEntry, force: boolean, assertCurrent: () => void, wantTimeline = this.isTimelineEnabled()): Promise<TrajectoryResult> {

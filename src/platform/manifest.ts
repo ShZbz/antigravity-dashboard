@@ -13,6 +13,7 @@ export const IDE_EXTENSION_ID = `${IDE_PUBLISHER}.${IDE_PACKAGE_NAME}`;
 export const CLI_INSTALL_NAME = 'antigrative-dashboard-cli';
 
 export const DESKTOP_RUNTIME_ROOTS = ['assets', 'compat', 'mcp', 'sidecars', 'mcp_config.json', 'plugin.json'] as const;
+export const DESKTOP_PLUGIN_README_SOURCE = 'docs/PLUGIN_README.md';
 
 export const DESKTOP_RUNTIME_EXCLUDED_DIRS = new Set<string>([
   'tests',
@@ -20,6 +21,9 @@ export const DESKTOP_RUNTIME_EXCLUDED_DIRS = new Set<string>([
 
 export const DESKTOP_RUNTIME_EXCLUDED_REL_FILES = new Set<string>([
   'sidecars/panel/toolbar-preview.html',
+  'compat/ipc-host.cjs',
+  'compat/patch-loader.py',
+  'compat/platform_paths.py',
 ]);
 
 export const DESKTOP_RUNTIME_IGNORED_SUFFIXES = new Set<string>([
@@ -36,6 +40,8 @@ export const DESKTOP_REQUIRED_FILES = [
   'mcp_config.json',
   'mcp/server.mjs',
   'mcp/apps/usage.html',
+  'compat/atomic-fs.mjs',
+  'compat/native-bridge.mjs',
   'compat/inline-widget.cjs',
   'compat/runtime-ui.mjs',
   'compat/i18n.cjs',
@@ -73,6 +79,10 @@ export const PACKAGER_IGNORED_NAMES = new Set<string>([
   ...PRIVATE_RUNTIME_DIRS,
 ]);
 
+export const PACKAGER_IGNORED_REL_FILES = new Set<string>([
+  'tools/reconcile-usage-ledger.mjs',
+]);
+
 export const PACKAGER_IGNORED_SUFFIXES = new Set<string>([
   '.log',
   '.pyc',
@@ -108,6 +118,8 @@ export const RELEASE_NATIVE_ALLOWED_FILES = new Set<string>([
 ]);
 
 export const IDE_VSIX_MODULES = [
+  'compat/atomic-fs.mjs',
+  'compat/native-bridge.mjs',
   'compat/runtime-ui.mjs',
   'compat/platform.mjs',
   'compat/preferences.mjs',
@@ -213,6 +225,8 @@ export const RELEASE_ZIP_REQUIRED_FILES = [
   'install.ps1',
   'uninstall.ps1',
   'manage.mjs',
+  'compat/atomic-fs.mjs',
+  'compat/native-bridge.mjs',
   'compat/runtime-ui.mjs',
   'compat/theme.cjs',
   'compat/host-theme.mjs',
@@ -235,6 +249,8 @@ export const RELEASE_VSIX_REQUIRED_FILES = [
   'extension/ide/surface.cjs',
   'extension/ide/manage.mjs',
   'extension/ide/manage.py',
+  'extension/compat/atomic-fs.mjs',
+  'extension/compat/native-bridge.mjs',
   'extension/compat/inline-widget.cjs',
   'extension/README.md',
   'extension/LICENSE',

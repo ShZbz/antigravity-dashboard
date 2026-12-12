@@ -7,9 +7,44 @@ import {
 
 const MAX_VNODE_SEARCH = 12000;
 const MAX_ANCESTOR_HOPS = 60;
+const VNODE_MISS_TTL_MS = 250;
 
 interface PreactElement extends Element {
   __k?: PreactVNode | null;
+}
+
+interface VNodeCacheEntry {
+  at: number;
+  treeRef: WeakRef<PreactVNode> | null;
+  matchRef: WeakRef<PreactVNode> | null;
+}
+
+const vnodeCache = new WeakMap<Element, VNodeCacheEntry>();
+
+function makeWeakRef<T extends object>(value: T | null): WeakRef<T> | null {
+  if (!value || typeof WeakRef !== 'function') return null;
+  return new WeakRef(value);
+}
+
+function resolveCascadeStateFromVNode(
+  start: PreactVNode | null,
+  rootTree: PreactVNode,
+  unavailable: ConversationState,
+): ConversationState {
+  for (let hops = 0, node = start; node && hops < MAX_ANCESTOR_HOPS; hops++, node = node.__ ?? null) {
+    const props = node.props;
+    if (props && typeof props === 'object' && Object.hasOwn(props, 'cascadeId')) {
+      const id = props.cascadeId;
+      if (isValidGuid(id)) return { id, status: 'active' };
+      // An explicitly empty native owner is a new conversation. A missing
+      // or incompatible private API must not be labelled as a new chat.
+      return id === null || id === undefined || id === ''
+        ? { id: null, status: 'new' }
+        : unavailable;
+    }
+    if (node === rootTree) break;
+  }
+  return unavailable;
 }
 
 function isVisibleElement(element: Element): boolean {
@@ -48,6 +83,19 @@ export function readIdeConversationState(composer?: ComposerTarget | null): Conv
     const tree = panel?.__k;
     if (!tree || typeof tree !== 'object') return unavailable;
 
+    const now = Date.now();
+    const cached = vnodeCache.get(composer.box);
+    if (cached) {
+      const cachedTree = cached.treeRef?.deref() ?? null;
+      const cachedMatch = cached.matchRef?.deref() ?? null;
+      if (cachedMatch && cachedMatch.__e === composer.box && cachedTree === tree) {
+        return resolveCascadeStateFromVNode(cachedMatch, tree, unavailable);
+      }
+      if (!cachedMatch && cachedTree === tree && now - cached.at < VNODE_MISS_TTL_MS) {
+        return unavailable;
+      }
+    }
+
     const pending: PreactVNode[] = [tree];
     const seen = new Set<PreactVNode>();
     let match: PreactVNode | null = null;
@@ -65,21 +113,13 @@ export function readIdeConversationState(composer?: ComposerTarget | null): Conv
       }
     }
 
-    for (let hops = 0; match && hops < MAX_ANCESTOR_HOPS; hops++, match = match.__ ?? null) {
-      const props = match.props;
-      if (props && typeof props === 'object' && Object.hasOwn(props, 'cascadeId')) {
-        const id = props.cascadeId;
-        if (isValidGuid(id)) return { id, status: 'active' };
-        // An explicitly empty native owner is a new conversation. A missing
-        // or incompatible private API must not be labelled as a new chat.
-        return id === null || id === undefined || id === ''
-          ? { id: null, status: 'new' }
-          : unavailable;
-      }
-      if (match === tree) break;
-    }
+    vnodeCache.set(composer.box, {
+      at: now,
+      treeRef: makeWeakRef(tree),
+      matchRef: makeWeakRef(match),
+    });
 
-    return unavailable;
+    return resolveCascadeStateFromVNode(match, tree, unavailable);
   } catch {
     return unavailable;
   }

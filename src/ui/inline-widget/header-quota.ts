@@ -1,6 +1,7 @@
 import type { HostThemeConfig } from '../../contracts/index.ts';
 import { createEl, setAttr } from '../../shared/dom.ts';
 import { createQuotaRingsController, type QuotaRingsController } from '../shared/quota-rings.ts';
+import quotaRingsCss from '../shared/quota-rings.css';
 import { isElementVisible } from './composer-matchers.ts';
 import headerQuotaCss from './header-quota.css';
 import type { WidgetLanguage, WidgetMetricsSnapshot, WidgetThemeController, WidgetThemeFactory } from './types.ts';
@@ -160,6 +161,10 @@ export class HeaderQuotaController {
   private enabledByPreference: boolean;
   private enabledGlobally = true;
   private hidden = false;
+  private lastHiddenReason: string | null | undefined = undefined;
+  private anchorContainer: HTMLElement | null = null;
+  private anchorBefore: Element | null = null;
+  private anchorKind: 'toolbar' | 'aux' | null = null;
   private hasRenderedQuota = false;
   private lastData: WidgetMetricsSnapshot | null = null;
   private lastHostTheme: HostThemeConfig | undefined;
@@ -190,7 +195,7 @@ export class HeaderQuotaController {
     const root = host.attachShadow({ mode: 'open' });
 
     const styleEl = document.createElement('style');
-    styleEl.textContent = `${this.theme.shadowCss()}\n${headerQuotaCss}`;
+    styleEl.textContent = `${this.theme.shadowCss()}\n${quotaRingsCss}\n${headerQuotaCss}`;
 
     const inner = createEl('div', { class: 'header-quota-inner' });
     const pill = createEl('button', {
@@ -282,8 +287,33 @@ export class HeaderQuotaController {
     this.auxResizeObserver.observe(target);
   }
 
+  private isAnchorStillValid(): boolean {
+    const host = this.host;
+    const container = this.anchorContainer;
+    if (!host || !container || !host.isConnected || host.parentElement !== container) return false;
+    if (!isElementVisible(container)) return false;
+    if (this.anchorKind === 'aux') {
+      return Boolean(this.anchorBefore?.isConnected && host.nextElementSibling === this.anchorBefore);
+    }
+    if (this.anchorKind === 'toolbar') {
+      // Ensure no new visible native button was prepended ahead of us.
+      for (let prev = host.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (isElementVisible(prev)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   mount(): boolean {
     if (this.disposed) return false;
+    if (this.isAnchorStillValid()) {
+      this.observeAuxSplit();
+      this.bindTransitionListeners();
+      this.syncVisibility();
+      return true;
+    }
+
     const anchor = findHeaderQuotaAnchor(document);
     if (!anchor) {
       this.unmount();
@@ -314,10 +344,14 @@ export class HeaderQuotaController {
       if (this.lastHostTheme) this.themeController.setHostTheme(this.lastHostTheme);
     }
 
+    this.anchorContainer = anchor.container;
+    this.anchorBefore = anchor.before;
+    this.anchorKind = anchor.kind;
+
     this.observeAuxSplit();
     this.bindTransitionListeners();
     this.syncVisibility();
-    if (this.lastData) {
+    if (!alreadyPlaced && this.lastData) {
       this.render(this.lastData);
     }
     return true;
@@ -326,6 +360,10 @@ export class HeaderQuotaController {
   private unmount(): void {
     this.auxResizeObserver?.disconnect();
     this.observedAuxTarget = null;
+    this.anchorContainer = null;
+    this.anchorBefore = null;
+    this.anchorKind = null;
+    this.lastHiddenReason = undefined;
     this.unbindTransitionListeners();
     if (!this.host) return;
     this.rings?.dispose();
@@ -344,9 +382,20 @@ export class HeaderQuotaController {
     if (!this.host || !this.innerEl) return;
     const ownSidebarOpen = isOwnSidebarPanelVisible(document, window);
     const shouldHide = !this.enabledByPreference || !this.enabledGlobally || ownSidebarOpen;
+    const reason = !this.enabledByPreference
+      ? 'preference'
+      : !this.enabledGlobally
+        ? 'disabled'
+        : ownSidebarOpen
+          ? 'sidebar'
+          : null;
+    if (this.lastHiddenReason !== undefined && this.hidden === shouldHide && this.lastHiddenReason === reason) {
+      return;
+    }
     this.hidden = shouldHide;
+    this.lastHiddenReason = reason;
     setAttr(this.host, 'data-hidden', shouldHide ? 'true' : 'false');
-    setAttr(this.host, 'data-hidden-reason', !this.enabledByPreference ? 'preference' : !this.enabledGlobally ? 'disabled' : ownSidebarOpen ? 'sidebar' : null);
+    setAttr(this.host, 'data-hidden-reason', reason);
     setAttr(this.host, 'aria-hidden', shouldHide ? 'true' : null);
     this.innerEl.inert = shouldHide;
     if (shouldHide) {

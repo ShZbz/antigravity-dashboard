@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { discoverDevToolsTargets } from '../platform/devtools.ts';
 import { platformPaths } from '../platform/paths.ts';
+import { isPidAlive } from '../shared/file-lock.ts';
 import { discoverProcesses, type DiscoveredProcess } from './discovery.ts';
 
 export interface HostLivenessWatchdogOptions {
@@ -9,6 +10,9 @@ export interface HostLivenessWatchdogOptions {
   probeHostAlive?: () => Promise<boolean> | boolean;
   probeRendererCount?: () => Promise<number> | number;
   hostPredicate?: (proc: DiscoveredProcess) => boolean;
+  getKnownHostPids?: () => readonly (number | null | undefined)[];
+  isAlive?: (pid: number) => boolean;
+  pidRefreshIntervalMs?: number;
   profiles?: readonly string[];
   pollIntervalMs?: number;
   absenceThresholdMs?: number;
@@ -66,6 +70,9 @@ export class HostLivenessWatchdog {
   private readonly customProbeHostAlive: (() => Promise<boolean> | boolean) | null;
   private readonly customProbeRendererCount: (() => Promise<number> | number) | null;
   private readonly hostPredicate: (proc: DiscoveredProcess) => boolean;
+  private readonly getKnownHostPids: (() => readonly (number | null | undefined)[]) | null;
+  private readonly isAlive: (pid: number) => boolean;
+  private readonly pidRefreshIntervalMs: number;
   private readonly profiles: string[];
   private readonly pollIntervalMs: number;
   private readonly absenceThresholdMs: number;
@@ -82,12 +89,17 @@ export class HostLivenessWatchdog {
   private hasSeenHost = false;
   private absentSince: number | null = null;
   private startedAt = 0;
+  private cachedHostPids: number[] = [];
+  private lastProcessScanAt = 0;
 
   constructor(options: HostLivenessWatchdogOptions) {
     this.onShutdown = options.onShutdown;
     this.customProbeHostAlive = options.probeHostAlive ?? null;
     this.customProbeRendererCount = options.probeRendererCount ?? null;
     this.hostPredicate = options.hostPredicate ?? defaultHostPredicate;
+    this.getKnownHostPids = options.getKnownHostPids ?? null;
+    this.isAlive = options.isAlive ?? isPidAlive;
+    this.pidRefreshIntervalMs = options.pidRefreshIntervalMs ?? 60_000;
     this.profiles = options.profiles?.length ? [...options.profiles] : [platformPaths().profile];
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_WATCHDOG_POLL_INTERVAL_MS;
     this.absenceThresholdMs = options.absenceThresholdMs ?? DEFAULT_WATCHDOG_ABSENCE_THRESHOLD_MS;
@@ -205,13 +217,44 @@ export class HostLivenessWatchdog {
     }
   }
 
+  private hasAliveCachedHostPid(nowMs: number): boolean {
+    if (this.getKnownHostPids) {
+      try {
+        for (const pid of this.getKnownHostPids()) {
+          if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && this.isAlive(pid)) {
+            return true;
+          }
+        }
+      } catch {
+        // Fall through to cached PIDs / process scan.
+      }
+    }
+    if (
+      this.cachedHostPids.length > 0 &&
+      (this.pidRefreshIntervalMs <= 0 || nowMs - this.lastProcessScanAt < this.pidRefreshIntervalMs)
+    ) {
+      for (const pid of this.cachedHostPids) {
+        if (this.isAlive(pid)) return true;
+      }
+      this.cachedHostPids = [];
+    }
+    return false;
+  }
+
   private async safeProbeHost(): Promise<boolean | null> {
     try {
       if (this.customProbeHostAlive) {
         return Boolean(await this.customProbeHostAlive());
       }
+      const nowMs = this.now();
+      if (this.hasAliveCachedHostPid(nowMs)) {
+        return true;
+      }
       const processes = await discoverProcesses();
-      return processes.some(this.hostPredicate);
+      const matched = processes.filter(this.hostPredicate);
+      this.cachedHostPids = matched.map((p) => p.ProcessId);
+      this.lastProcessScanAt = nowMs;
+      return matched.length > 0;
     } catch {
       return null;
     }

@@ -5,6 +5,7 @@ export { UsageLedger, addManualUsage, deleteManualUsage } from './summary.ts';
 export {
   queryProjectUsageOverview,
   queryProjectConversationDetail,
+  trimProjectStatsCache,
   type ProjectStatsStoreLike,
   type ProjectUsageQueryOptions,
   type ProjectDetailQueryOptions,

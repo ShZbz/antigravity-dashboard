@@ -115,8 +115,9 @@ export function walkReactFibers(
 
     const queue: ReactFiberNode[] = [hostRoot];
     const seen = new Set<ReactFiberNode>();
-    while (queue.length > 0 && seen.size < maxTreeNodes) {
-      const current = queue.shift();
+    let head = 0;
+    while (head < queue.length && seen.size < maxTreeNodes) {
+      const current = queue[head++];
       if (!current || seen.has(current)) continue;
       seen.add(current);
       if (visitor(current)) return;

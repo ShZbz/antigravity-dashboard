@@ -1,8 +1,7 @@
+import { SVG_NS } from '../shared/model-donut.ts';
 import type { UsageDayIndex } from './aggregator.ts';
 import type { TooltipController } from './tooltip.ts';
 import type { UsageDomContext, UsageTotalsResult } from './types.ts';
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface SplinePointInput {
   x: number;
@@ -94,6 +93,90 @@ function svgEl<K extends keyof SVGElementTagNameMap>(
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
   if (txt !== undefined) n.textContent = txt;
   return n;
+}
+
+interface HourlyHoverEntry {
+  x: string;
+  y: string;
+  val: number;
+  circle: SVGCircleElement;
+  bucket: UsageTotalsResult;
+}
+
+interface HourlyChartDelegationState {
+  entries: HourlyHoverEntry[];
+  crosshair: SVGLineElement;
+  focusRing: SVGCircleElement;
+  tooltip: TooltipController;
+  activeHour: number | null;
+}
+
+const hourlyChartDelegations = new WeakMap<HTMLElement, HourlyChartDelegationState>();
+
+function bindHourlyChartDelegation(
+  chartEl: HTMLElement,
+  nextState: Omit<HourlyChartDelegationState, 'activeHour'>,
+): void {
+  const existing = hourlyChartDelegations.get(chartEl);
+  if (existing) {
+    existing.entries = nextState.entries;
+    existing.crosshair = nextState.crosshair;
+    existing.focusRing = nextState.focusRing;
+    existing.tooltip = nextState.tooltip;
+    existing.activeHour = null;
+    return;
+  }
+  const delegate: HourlyChartDelegationState = { ...nextState, activeHour: null };
+  hourlyChartDelegations.set(chartEl, delegate);
+
+  const clearActive = (): void => {
+    if (delegate.activeHour !== null) {
+      const prev = delegate.entries[delegate.activeHour];
+      if (prev) {
+        prev.circle.setAttribute('r', prev.val > 0 ? '2.5' : '1.5');
+        prev.circle.setAttribute('fill-opacity', prev.val > 0 ? '1' : '0.4');
+      }
+      delegate.activeHour = null;
+    }
+    delegate.crosshair.style.opacity = '0';
+    delegate.focusRing.style.opacity = '0';
+    delegate.tooltip.hide();
+  };
+
+  chartEl.addEventListener('pointerover', (event) => {
+    const bar = (event.target as Element | null)?.closest?.<SVGRectElement>('.hourly-hover');
+    if (!bar) return;
+    const h = Number(bar.getAttribute('data-h'));
+    if (!Number.isInteger(h) || h === delegate.activeHour) return;
+    const entry = delegate.entries[h];
+    if (!entry) return;
+    if (delegate.activeHour !== null) {
+      const prev = delegate.entries[delegate.activeHour];
+      if (prev) {
+        prev.circle.setAttribute('r', prev.val > 0 ? '2.5' : '1.5');
+        prev.circle.setAttribute('fill-opacity', prev.val > 0 ? '1' : '0.4');
+      }
+    }
+    delegate.activeHour = h;
+    delegate.crosshair.setAttribute('x1', entry.x);
+    delegate.crosshair.setAttribute('x2', entry.x);
+    delegate.crosshair.style.opacity = '1';
+    delegate.focusRing.setAttribute('cx', entry.x);
+    delegate.focusRing.setAttribute('cy', entry.y);
+    delegate.focusRing.style.opacity = '1';
+    entry.circle.setAttribute('r', '4');
+    entry.circle.setAttribute('fill-opacity', '1');
+    delegate.tooltip.show(entry.bucket, bar);
+  });
+
+  chartEl.addEventListener('pointerout', (event) => {
+    if (delegate.activeHour === null) return;
+    const related = event.relatedTarget as Element | null;
+    if (related?.closest?.('.hourly-hover')) return;
+    clearActive();
+  });
+
+  chartEl.addEventListener('pointerleave', clearActive);
 }
 
 export function renderHourlySpline(
@@ -228,6 +311,7 @@ export function renderHourlySpline(
     svg.append(svgEl('text', { x: pts[h].x.toFixed(1), y: height - 6, 'text-anchor': 'middle', fill: 'var(--pulse-muted)', 'font-size': '9' }, `${String(h).padStart(2, '0')}:00`));
   }
 
+  const hoverEntries: HourlyHoverEntry[] = [];
   for (const p of pts) {
     const reqCount = hasHourRequests ? hourRequests[p.hour] || 0 : 0;
     const bucket: UsageTotalsResult = {
@@ -243,26 +327,18 @@ export function renderHourlySpline(
     };
     const bar = svgEl('rect', { x: (p.x - wPlot / 46).toFixed(1), y: padT, width: (wPlot / 23).toFixed(1), height: hPlot, fill: 'transparent', class: 'hourly-hover', 'data-h': p.hour, 'data-v': p.val, 'data-req': reqCount });
     bar.style.cursor = 'pointer';
-    const circle = circles[p.hour];
-    bar.addEventListener('pointerenter', () => {
-      crosshair.setAttribute('x1', p.x.toFixed(1));
-      crosshair.setAttribute('x2', p.x.toFixed(1));
-      crosshair.style.opacity = '1';
-      focusRing.setAttribute('cx', p.x.toFixed(1));
-      focusRing.setAttribute('cy', p.y.toFixed(1));
-      focusRing.style.opacity = '1';
-      circle.setAttribute('r', '4');
-      circle.setAttribute('fill-opacity', '1');
-      tooltip.show(bucket, bar);
-    });
-    bar.addEventListener('pointerleave', () => {
-      crosshair.style.opacity = '0';
-      focusRing.style.opacity = '0';
-      circle.setAttribute('r', p.val > 0 ? '2.5' : '1.5');
-      circle.setAttribute('fill-opacity', p.val > 0 ? '1' : '0.4');
-      tooltip.hide();
-    });
+    hoverEntries[p.hour] = {
+      x: p.x.toFixed(1),
+      y: p.y.toFixed(1),
+      val: p.val,
+      circle: circles[p.hour],
+      bucket,
+    };
     svg.append(bar);
   }
-  $('hourly-chart')?.replaceChildren(svg);
+  const chartEl = $('hourly-chart');
+  if (chartEl) {
+    chartEl.replaceChildren(svg);
+    bindHourlyChartDelegation(chartEl, { entries: hoverEntries, crosshair, focusRing, tooltip });
+  }
 }

@@ -1,39 +1,49 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
+  DESKTOP_PLUGIN_README_SOURCE,
   DESKTOP_RUNTIME_EXCLUDED_DIRS,
   DESKTOP_RUNTIME_EXCLUDED_REL_FILES,
   DESKTOP_RUNTIME_IGNORED_SUFFIXES,
   DESKTOP_RUNTIME_ROOTS,
-  IDE_EXTENSION_ID,
   PACKAGER_IGNORED_NAMES,
   PLUGIN_NAME,
   PRIVATE_RUNTIME_DIRS,
 } from '../platform/manifest.ts';
 import { instancePaths, type InstancePaths } from '../platform/paths.ts';
-import { withFileLockSync } from '../shared/file-lock.ts';
-import { restoreVerifiedLegacyAdapter } from './asar-recovery.ts';
 import {
-  applyDebugLaunch,
-  getDebugLaunchStatus,
-} from './debug-launch.ts';
+  hasLegacyPreloadMarkerFromFile,
+  restoreVerifiedLegacyAdapter,
+} from './asar-recovery.ts';
+import { applyDebugLaunch, getDebugLaunchStatus } from './debug-launch.ts';
 import {
   copyTreeFilteredSync,
   isReparseOrSymlink,
   readJsonObjectSync,
   writeJsonObjectSync,
 } from './fs-helpers.ts';
+import {
+  IDE_DEBUG_ARGS,
+  type IdeManageOptions,
+  manageIde,
+  resolveIdeApplication,
+} from './ide-installer.ts';
+import {
+  guardDuplicatePlugins,
+  ownPlugin,
+  type PluginConfigFile,
+  removePluginDir,
+  withLifecycleLock,
+} from './plugin-guards.ts';
+
+export { IDE_DEBUG_ARGS, type IdeManageOptions, manageIde, resolveIdeApplication };
 
 export type LifecycleInstanceTarget = 'all' | 'pro' | 'vertex';
 
@@ -51,20 +61,6 @@ export interface InstallDesktopOptions extends LifecycleEnvOptions {
   enableDebugLaunch?: boolean;
 }
 
-export interface IdeManageOptions {
-  action: 'install' | 'launch' | 'uninstall';
-  executable: string;
-  sourceRoot: string;
-  vsix?: string;
-  workspace?: string;
-  platform?: string;
-}
-
-interface PluginConfigFile {
-  plugins?: Record<string, { enabled?: boolean; [key: string]: unknown }>;
-  [key: string]: unknown;
-}
-
 interface DesktopSettingsFile {
   enabled?: boolean;
   inline?: boolean;
@@ -73,11 +69,6 @@ interface DesktopSettingsFile {
   profile?: string;
   [key: string]: unknown;
 }
-
-export const IDE_DEBUG_ARGS = [
-  '--remote-debugging-port=0',
-  '--remote-debugging-address=127.0.0.1',
-] as const;
 
 const PRIVATE_RUNTIME_DIR_SET = new Set<string>(PRIVATE_RUNTIME_DIRS);
 
@@ -116,112 +107,6 @@ function resolveTargets(options: LifecycleEnvOptions): { pro: InstancePaths; ver
   return { pro, vertex };
 }
 
-function ownPlugin(pluginDir: string, homeDir: string): void {
-  const geminiRoot = resolve(join(homeDir, '.gemini'));
-  const configRoot = resolve(join(geminiRoot, 'config'));
-  const pluginsRoot = resolve(join(configRoot, 'plugins'));
-  if (
-    isReparseOrSymlink(geminiRoot) ||
-    isReparseOrSymlink(configRoot) ||
-    isReparseOrSymlink(pluginsRoot) ||
-    isReparseOrSymlink(pluginDir) ||
-    (existsSync(pluginDir) && realpathSync(dirname(resolve(pluginDir))) !== realpathSync(pluginsRoot))
-  ) {
-    throw new Error('Plugin destination must be a regular directory inside the customization root.');
-  }
-  if (existsSync(pluginDir)) {
-    const manifest = readJsonObjectSync<{ name?: string }>(join(pluginDir, 'plugin.json'));
-    if (manifest.name !== PLUGIN_NAME) {
-      throw new Error('Destination is not an Antigrative Dashboard installation; refusing to overwrite it.');
-    }
-  }
-}
-
-function guardDuplicatePlugins(pluginDir: string, configFile: string): void {
-  const parent = dirname(pluginDir);
-  if (!existsSync(parent) || !statSync(parent).isDirectory()) return;
-  const targetName = pluginDir.split(/[\\/]/).pop();
-  const duplicates: string[] = [];
-
-  for (const entry of readdirSync(parent, { withFileTypes: true }).sort((a, b) =>
-    a.name.localeCompare(b.name),
-  )) {
-    if (!entry.isDirectory() || entry.name === targetName || entry.name.startsWith('.')) continue;
-    const child = join(parent, entry.name);
-    try {
-      const meta = readJsonObjectSync<{ name?: string }>(join(child, 'plugin.json'));
-      if (meta.name === PLUGIN_NAME) duplicates.push(child);
-    } catch {
-      // Ignore unreadable directories.
-    }
-  }
-  if (duplicates.length === 0) return;
-
-  if (existsSync(configFile)) {
-    const conf = readJsonObjectSync<PluginConfigFile>(configFile);
-    if (conf.plugins && typeof conf.plugins === 'object' && !Array.isArray(conf.plugins)) {
-      let changed = false;
-      for (const dup of duplicates) {
-        const dupName = dup.split(/[\\/]/).pop() || '';
-        const item = conf.plugins[dupName];
-        if (item && item.enabled !== false) {
-          item.enabled = false;
-          changed = true;
-        }
-      }
-      if (changed) writeJsonObjectSync(configFile, conf);
-    }
-  }
-  for (const dup of duplicates) {
-    console.error(
-      `WARNING: Duplicate antigravity-pulse folder found in plugins directory (move backups out of ${parent} to avoid sidecar hijacking): ${dup}`,
-    );
-  }
-}
-
-function withLifecycleLock<T>(pluginDir: string, fn: () => T): T {
-  const pluginsParent = dirname(pluginDir);
-  const lockPath = join(pluginsParent, '.antigravity-pulse-update.lock');
-  if (isReparseOrSymlink(lockPath)) {
-    throw new Error('Linked lifecycle lock is unsupported');
-  }
-  const transactionJournal = join(pluginsParent, '.antigravity-pulse-update-transaction', 'journal.json');
-  const assertNoInterruptedTx = () => {
-    if (existsSync(transactionJournal)) {
-      throw new Error(
-        'An interrupted update requires recovery. Run the saved recover.py helper before installing or uninstalling.',
-      );
-    }
-  };
-
-  // If Python's update-lock.py holds an OS flock/msvcrt lock on '.antigravity-pulse-update.lock',
-  // file exists with non-JSON content '0' or raises read lock error.
-  if (existsSync(lockPath)) {
-    let content = '';
-    try {
-      content = readFileSync(lockPath, 'utf8');
-    } catch {
-      throw new Error('Another lifecycle operation is running');
-    }
-    if (content === '0') {
-      try {
-        rmSync(lockPath);
-      } catch {
-        throw new Error('Another lifecycle operation is running');
-      }
-    }
-  }
-
-  return withFileLockSync(
-    lockPath,
-    () => {
-      assertNoInterruptedTx();
-      return fn();
-    },
-    { timeoutMs: 25, timeoutMessage: 'Another lifecycle operation is running' },
-  );
-}
-
 function updateInstanceEnabled(
   enabled: boolean,
   inst: InstancePaths,
@@ -246,24 +131,6 @@ function updateInstanceEnabled(
     settings.enabled = enabled;
     writeJsonObjectSync(inst.instanceSettings, settings);
   }
-}
-
-function removePluginDir(pluginDir: string, homeDir: string): void {
-  const resolved = resolve(pluginDir);
-  const geminiRoot = resolve(join(homeDir, '.gemini'));
-  const configRoot = resolve(join(geminiRoot, 'config'));
-  const expectedParent = resolve(join(configRoot, 'plugins'));
-  if (
-    isReparseOrSymlink(geminiRoot) ||
-    isReparseOrSymlink(configRoot) ||
-    isReparseOrSymlink(expectedParent) ||
-    isReparseOrSymlink(pluginDir) ||
-    dirname(resolved) !== expectedParent ||
-    resolved !== resolve(join(expectedParent, PLUGIN_NAME))
-  ) {
-    throw new Error('Plugin target is outside the expected directory; refusing to delete it.');
-  }
-  rmSync(resolved, { recursive: true, force: true });
 }
 
 /**
@@ -306,6 +173,7 @@ export function installDesktop(options: InstallDesktopOptions): void {
     if (installVertex) destinations.push(vertex.pluginDir);
 
     const localAccounts = join(options.sourceRoot, '.data', 'usage-accounts.local.json');
+    const pluginReadme = join(options.sourceRoot, DESKTOP_PLUGIN_README_SOURCE);
     for (const dest of destinations) {
       mkdirSync(dest, { recursive: true });
       for (const name of DESKTOP_RUNTIME_ROOTS) {
@@ -317,6 +185,16 @@ export function installDesktop(options: InstallDesktopOptions): void {
           prune: true,
           shouldPreserve: shouldPreserveDesktopRuntimeEntry,
         });
+      }
+      if (
+        existsSync(pluginReadme) &&
+        !isReparseOrSymlink(pluginReadme) &&
+        statSync(pluginReadme).isFile()
+      ) {
+        const targetReadme = join(dest, 'README.md');
+        if (resolve(pluginReadme) !== resolve(targetReadme) && resolve(options.sourceRoot) !== resolve(dest)) {
+          copyTreeFilteredSync(pluginReadme, targetReadme, shouldSkipDesktopRuntimeEntry, 'README.md');
+        }
       }
       if (resolve(options.sourceRoot) !== resolve(dest)) {
         const strayLock = join(dest, '.antigravity-pulse-update.lock');
@@ -492,15 +370,7 @@ export function statusDesktop(
   const proEnabled = proInstalled && (proConf.plugins?.[PLUGIN_NAME]?.enabled ?? true);
   const proHealth = existsSync(pro.health) ? readJsonObjectSync(pro.health) : null;
   const recoverable =
-    existsSync(pro.appAsar) &&
-    (() => {
-      try {
-        const buf = readFileSync(pro.appAsar);
-        return existsSync(pro.backups) && buf.length > 0 && restorePreviewRecoverable(buf, pro.backups);
-      } catch {
-        return false;
-      }
-    })();
+    existsSync(pro.backups) && existsSync(pro.appAsar) && hasLegacyPreloadMarkerFromFile(pro.appAsar);
 
   const proPayload = {
     installed: proInstalled,
@@ -534,83 +404,4 @@ export function statusDesktop(
   const payload = { ...(instance === 'vertex' ? vPayload : proPayload), vertex: vPayload };
   console.log(JSON.stringify(payload, null, 2));
   return payload;
-}
-
-function restorePreviewRecoverable(current: Buffer, backupsDir: string): boolean {
-  try {
-    return current.includes('// AG_PULSE_INLINE_V1') && existsSync(backupsDir);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Resolves the standalone Antigravity IDE executable and bundled `resources/app` directory.
- */
-export function resolveIdeApplication(executable: string): { executable: string; appDir: string } {
-  const resolved = resolve(executable);
-  if (!existsSync(resolved) || !statSync(resolved).isFile()) {
-    throw new Error('--exe must name the IDE executable, not its directory or .app bundle');
-  }
-  const candidates = [
-    join(dirname(resolved), 'resources', 'app'),
-    join(dirname(dirname(resolved)), 'Resources', 'app'),
-  ];
-  for (const appDir of candidates) {
-    try {
-      const product = readJsonObjectSync<{ applicationName?: string }>(join(appDir, 'product.json'));
-      if (product.applicationName === 'antigravity-ide' && existsSync(join(appDir, 'out', 'cli.js'))) {
-        return { executable: resolved, appDir };
-      }
-    } catch {
-      // Try next candidate.
-    }
-  }
-  throw new Error('This installer supports the standalone Antigravity IDE only');
-}
-
-/**
- * Installs, launches with loopback debugging, or uninstalls the standalone Antigravity IDE extension.
- */
-export function manageIde(options: IdeManageOptions): ChildProcess | void {
-  const { executable, appDir } = resolveIdeApplication(options.executable);
-  const platform = options.platform ?? process.platform;
-  if (options.action === 'launch') {
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const args: string[] = [...IDE_DEBUG_ARGS];
-    if (options.workspace) args.push(resolve(options.workspace));
-    const child = spawn(executable, args, {
-      env,
-      stdio: 'ignore',
-      detached: platform !== 'win32',
-      windowsHide: platform === 'win32',
-    });
-    child.unref();
-    return child;
-  }
-
-  let cliArgs: string[];
-  if (options.action === 'install') {
-    let vsixPath = options.vsix;
-    if (!vsixPath) {
-      const pkg = readJsonObjectSync<{ version: string }>(join(options.sourceRoot, 'ide', 'package.json'));
-      vsixPath = join(options.sourceRoot, 'dist', `antigrative-dashboard-ide-${pkg.version}.vsix`);
-    }
-    const resolvedVsix = resolve(vsixPath);
-    if (!existsSync(resolvedVsix)) {
-      throw new Error(`VSIX package not found: ${resolvedVsix}`);
-    }
-    cliArgs = ['--install-extension', resolvedVsix, '--force'];
-  } else if (options.action === 'uninstall') {
-    cliArgs = ['--uninstall-extension', IDE_EXTENSION_ID];
-  } else {
-    throw new Error('Unknown IDE action');
-  }
-
-  execFileSync(executable, [join(appDir, 'out', 'cli.js'), ...cliArgs], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'inherit',
-    windowsHide: platform === 'win32',
-  });
 }

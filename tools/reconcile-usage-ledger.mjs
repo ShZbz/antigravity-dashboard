@@ -307,7 +307,7 @@ async function main() {
       continue;
     }
     if (!hasRecordOverlap(infos)) continue;
-    const cls = classifyOverlap(fileName, infos, meta, historyByScope, burstByScope);
+    const cls = classifyOverlap(fileName, infos, meta, historyByScope);
     stats.byReason[cls.reason] = (stats.byReason[cls.reason] || 0) + 1;
     if (cls.kind === 'ambiguous') {
       stats.ambiguousLeft++;
@@ -445,7 +445,7 @@ async function main() {
     recentDaysBeforeOrAfter: recentDays,
     projectedRecentDays: opts.apply ? undefined : projectedRecentDays,
     splits: actions.filter(a => a.type === 'split').map(a => ({ fileName: a.fileName, convId: a.convId, early: a.owner.slice(0, 8), split: a.splitItem.scope.slice(0, 8), keptSplitRecords: a.splitKept.length })),
-    ambiguousFiles: [...fileEntries.entries()].filter(([f, infos]) => infos.length > 1 && hasRecordOverlap(infos) && classifyOverlap(f, infos, meta, historyByScope, burstByScope).kind === 'ambiguous').map(([f, infos]) => ({ fileName: f, convId: uuidMap.get(f) || null, scopes: infos.map(i => ({ s: i.scope.slice(0, 8), inHistory: i.inHistory, maxAt: Number.isFinite(i.maxAt) ? new Date(i.maxAt).toISOString() : null, mtime: new Date(i.mtimeMs).toISOString() })) }))
+    ambiguousFiles: [...fileEntries.entries()].filter(([f, infos]) => infos.length > 1 && hasRecordOverlap(infos) && classifyOverlap(f, infos, meta, historyByScope).kind === 'ambiguous').map(([f, infos]) => ({ fileName: f, convId: uuidMap.get(f) || null, scopes: infos.map(i => ({ s: i.scope.slice(0, 8), inHistory: i.inHistory, maxAt: Number.isFinite(i.maxAt) ? new Date(i.maxAt).toISOString() : null, mtime: new Date(i.mtimeMs).toISOString() })) }))
   };
 
   console.log(JSON.stringify(report, null, 2));

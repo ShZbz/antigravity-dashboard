@@ -2,7 +2,7 @@ import type { DevToolsTarget } from '../../platform/devtools.ts';
 import type { CdpConnectionOptions, RuntimeSessionConnection } from './types.ts';
 
 export interface SessionLifecycleContext {
-  source: string;
+  source: string | (() => string);
   owner: string | null;
   binding: string;
   stopping: boolean;
@@ -10,7 +10,12 @@ export interface SessionLifecycleContext {
   targetOrigin: (target: DevToolsTarget) => string;
   connect: (url: string, options: CdpConnectionOptions) => RuntimeSessionConnection;
   onEvent: (connection: RuntimeSessionConnection, message: Record<string, unknown>) => void;
+  onClose?: (connection: RuntimeSessionConnection) => void;
   rendererGuard: (expression: string) => string;
+}
+
+function resolveSource(source: string | (() => string)): string {
+  return typeof source === 'function' ? source() : source;
 }
 
 export function buildGuardedSource(source: string, origin: string | undefined): string {
@@ -25,6 +30,9 @@ export async function attachTargetSession(
   const connection = ctx.connect(wsUrl, {
     onEvent: (message) => {
       ctx.onEvent(connection, message as Record<string, unknown>);
+    },
+    onClose: () => {
+      ctx.onClose?.(connection);
     },
   });
   connection.origin = ctx.targetOrigin(target);
@@ -43,12 +51,12 @@ export async function attachTargetSession(
     await connection.command('Page.enable');
     await connection.command('Runtime.enable');
     await connection.command('Runtime.addBinding', { name: ctx.binding });
-    const guardedSource = buildGuardedSource(ctx.source, connection.origin);
+    const guardedSource = buildGuardedSource(resolveSource(ctx.source), connection.origin);
     // Provide on-demand getter for existing test doubles without retaining a duplicate 500 KB string per connection.
     Object.defineProperty(connection, 'guardedSource', {
       configurable: true,
       enumerable: false,
-      get: () => buildGuardedSource(ctx.source, connection.origin),
+      get: () => buildGuardedSource(resolveSource(ctx.source), connection.origin),
     });
     const added = (await connection.command('Page.addScriptToEvaluateOnNewDocument', {
       source: guardedSource,
@@ -130,7 +138,7 @@ export async function verifyTargetSession(
   if (status && (!status.installed || !status.bridge)) {
     if (!(await ctx.owns())) return false;
     const recovery = (await connection.command('Runtime.evaluate', {
-      expression: buildGuardedSource(ctx.source, connection.origin),
+      expression: buildGuardedSource(resolveSource(ctx.source), connection.origin),
     })) as { exceptionDetails?: unknown };
     if (recovery.exceptionDetails) throw new Error('Widget recovery failed');
   }

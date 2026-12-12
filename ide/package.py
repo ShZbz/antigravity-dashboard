@@ -1,68 +1,59 @@
-"""Build the allowlisted Antigravity IDE VSIX without third-party dependencies."""
-import argparse
-import hashlib
-import json
+"""Thin Python CLI shim delegating IDE VSIX packaging to ide/package.mjs."""
 import os
 from pathlib import Path
-from xml.sax.saxutils import escape, quoteattr
-import zipfile
+import shutil
+import subprocess
+import sys
 
-ROOT = Path(__file__).resolve().parent.parent
-RELEASE_NATIVE_PLATFORMS = ('win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64')
-RELEASE_NATIVE_ADDONS = [f'sidecars/panel/pulse-accel.{tag}.node' for tag in RELEASE_NATIVE_PLATFORMS]
-MODULES = [f'compat/{name}' for name in ['runtime-ui.mjs', 'platform.mjs', 'preferences.mjs',
-    'sidecar-owner.mjs', 'i18n.cjs', 'theme.cjs', 'inline-widget.cjs', 'usage-ui.cjs']]
-MODULES += [f'sidecars/panel/{name}.mjs' for name in ['client', 'trajectory-json', 'trajectory-reader', 'discovery', 'store', 'history', 'metrics', 'rate-quality', 'context', 'transcript', 'usage', 'local-conversations', 'delegated-usage', 'delegation', 'timeline', 'timeline-store', 'task-usage']]
-MODULES += [f'ide/{name}' for name in ['extension.cjs', 'host.cjs', 'main.mjs', 'client.mjs',
-    'discovery.mjs', 'runtime.mjs', 'surface.cjs', 'launch.mjs', 'manage.mjs', 'manage.py']]
+HERE = Path(__file__).resolve().parent
+TARGET = HERE / 'package.mjs'
 
 
-def build(output=None, require_native=None):
-    if require_native is None:
-        require_native = os.environ.get('AG_PULSE_REQUIRE_NATIVE') == '1'
-    package = json.loads((ROOT / 'ide/package.json').read_text(encoding='utf-8'))
-    output = Path(output) if output else ROOT / 'dist' / f"antigrative-dashboard-ide-{package['version']}.vsix"
-    files = MODULES + ['LICENSE', 'ide/README.md']
-    for name in files:
-        if not (ROOT / name).is_file():
-            raise ValueError('Missing IDE package file: ' + name)
-    native_addons = []
-    for name in RELEASE_NATIVE_ADDONS:
-        if (ROOT / name).is_file():
-            native_addons.append(name)
-        elif require_native:
-            raise ValueError('Missing native VSIX addon required for release: ' + name)
-    manifest = f'''<?xml version="1.0" encoding="utf-8"?>
-<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
-<Metadata><Identity Language="en-US" Id={quoteattr(package['name'])} Version={quoteattr(package['version'])} Publisher={quoteattr(package['publisher'])}/>
-<DisplayName>{escape(package['displayName'])}</DisplayName><Description xml:space="preserve">{escape(package['description'])}</Description>
-<Tags>antigravity,dashboard</Tags><Categories>Other</Categories>
-<Properties><Property Id="Microsoft.VisualStudio.Code.Engine" Value={quoteattr(package['engines']['vscode'])}/></Properties></Metadata>
-<Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation><Dependencies/>
-<Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
-<Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
-<Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true"/></Assets></PackageManifest>'''
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_name(output.name + '.tmp')
-    try:
-        with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('extension.vsixmanifest', manifest)
-            archive.writestr('[Content_Types].xml', '''<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="json" ContentType="application/json"/><Default Extension="mjs" ContentType="text/javascript"/><Default Extension="cjs" ContentType="text/javascript"/><Default Extension="node" ContentType="application/octet-stream"/><Default Extension="py" ContentType="text/plain"/><Default Extension="md" ContentType="text/markdown"/><Default Extension="vsixmanifest" ContentType="text/xml"/><Override PartName="/extension/LICENSE" ContentType="text/plain"/></Types>''')
-            archive.writestr('extension/package.json', json.dumps(package, indent=2) + '\n')
-            for name in files + native_addons:
-                target = 'README.md' if name == 'ide/README.md' else name
-                archive.write(ROOT / name, 'extension/' + target)
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
-    output.with_suffix('.vsix.sha256').write_text(
-        hashlib.sha256(output.read_bytes()).hexdigest() + '  ' + output.name + '\n', encoding='utf-8')
-    return output
+def _find_node_runtime():
+    node = shutil.which('node')
+    if node:
+        return node, False
+    if sys.platform == 'win32':
+        local = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+        prog = os.environ.get('ProgramFiles') or r'C:\Program Files'
+        candidates = [
+            Path(local) / 'Programs' / 'Antigravity' / 'Antigravity.exe',
+            Path(local) / 'Programs' / 'antigravity' / 'Antigravity.exe',
+            Path(prog) / 'Antigravity' / 'Antigravity.exe',
+        ]
+    elif sys.platform == 'darwin':
+        candidates = [
+            Path('/Applications/Antigravity.app/Contents/MacOS/Antigravity'),
+            Path.home() / 'Applications' / 'Antigravity.app' / 'Contents' / 'MacOS' / 'Antigravity',
+        ]
+    else:
+        candidates = [
+            Path('/usr/lib/antigravity/antigravity'),
+            Path('/usr/share/antigravity/antigravity'),
+            Path('/opt/Antigravity/antigravity'),
+            Path('/opt/antigravity/antigravity'),
+            Path.home() / '.local' / 'share' / 'antigravity' / 'antigravity',
+        ]
+    for path in candidates:
+        if path.is_file():
+            return str(path), True
+    return None, False
+
+
+def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not TARGET.is_file():
+        print(f'Antigrative Dashboard: missing runtime script: {TARGET}', file=sys.stderr)
+        return 1
+    runtime, is_electron = _find_node_runtime()
+    if not runtime:
+        print('Antigrative Dashboard: Node.js 20+ (or Antigravity desktop runtime) is required.', file=sys.stderr)
+        return 1
+    env = dict(os.environ)
+    if is_electron:
+        env['ELECTRON_RUN_AS_NODE'] = '1'
+    return subprocess.run([runtime, str(TARGET), *args], env=env).returncode
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path)
-    parser.add_argument('--require-native', action='store_true')
-    args = parser.parse_args()
-    print(build(args.output, True if args.require_native else None))
+    raise SystemExit(main())

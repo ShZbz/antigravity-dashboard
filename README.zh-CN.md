@@ -7,9 +7,9 @@
 模型选择旁常驻显示生成速率、缓存命中与上下文占用；悬停上下文，一并查看上下文、5 小时和周额度详情。<br>
 缩略信息常驻；鼠标悬停或打开侧边栏，展开完整多维监控。
 
-[![Version 0.12.9](https://img.shields.io/badge/version-0.12.9-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.12.10](https://img.shields.io/badge/version-0.12.10-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
-[![Antigravity 2.21.1 - 2.35.1](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.35.1-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
+[![Antigravity 2.21.1 - 2.39.0](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.39.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
 
 [看看效果](#看看效果) · [IDE](#antigravity-ide) · [CLI](#antigravity-cli-状态栏) · [开始安装](#安装) · [启用与停用](#可插拔) · [兼容性](#兼容性) · [常见问题](#常见问题) · [English](README.md)
@@ -21,6 +21,8 @@
 
 > [!IMPORTANT]
 > **`v0.12.0` Rust 原生引擎提示与回退说明：** `v0.12.0` 正式引入 **Rust 原生加速引擎（`pulse-accel`）**，通过 SQLite 本地直读旁路、二进制用量索引、堆外结构化 Diff 与文本脱敏等底层加速大幅提升界面响应速度，并显著缓解早期版本长时间运行或大账本场景下内存占用过高的问题。由于新引擎刚全量上线，如您在使用过程中遇到任何异常、数据偏差或兼容性问题，欢迎及时前往 [GitHub Issues](https://github.com/ShZbz/antigravity-dashboard/issues) 反馈；如需临时关闭原生加速，可设置环境变量 `PULSE_DISABLE_NATIVE_ACCEL=1` 无缝切换回纯 TypeScript 模式，若问题暂时无法容忍亦可先回退至 **`v0.11.0`** 版本。
+
+**v0.12.10 更新：** 新增 **四色流光（Spectrum）/ 极简原生（Native）** 双主题风格切换（`themeStyle`，覆盖活动概览、用量详情与侧边栏，中性炭黑深色与浅色全满足 WCAG AA）并全面改版活动概览（KPI Bento 卡片配真实 SVG 趋势曲线与公平已过时段环比、中部「成本估算 / 主力模型 / 缓存效率」三卡洞察与峰值花销流光高亮、多色梯度热力图与单日/单周明细下钻卡）；推出四段 **API 成本估算引擎** 与原生 `<dialog>` 价格设置弹窗（内置 2026-12 主流模型单价、`USD/CNY` 币种汇率持久化、单按钮直切 `简易/详细` 与纵轴 `Token ⇄ 成本`，TS + Rust 双端贯通按模型/按用户/项目统计全维度）；修复 `/swarm fork` 等分叉会话跨文件重复计费（全局 `record.id` 去重）、无时间戳记录伪造 `1970-01-01` 日桶、`< 10ms` 非工具尖峰与空重试误杀 TPS（`RATE_VERSION` 升至 4）及缺失 `context.sampledAt` 恢复，补齐 8 个实盘核验模型占位别名、CLI `1.5.20` 缓存白名单与 Antigravity `2.39.0` 原生 v1 清单及运行时 `README.md` 同步；全链路大幅瘦身提速（零依赖 SEP-1865 客户端使 `mcp/apps/usage.html` **-73%**、同实例 Sidecar 环回代理、CDP 懒注入 `usage-ui.cjs` **-70%**、Rust 3-Crate 拆分使 `.node` **-28.6%** / CLI **-34.3%**、安全压缩运行时产物 **-43%**、清除闲置 I/O 风暴并修复 8 处隐蔽缺陷）。
 
 **v0.12.9 更新：** 重构侧边栏上下文窗口卡片 — 基于 Rust 原生只读 WAL 解码（`readSqliteContextBreakdownJson`）实时呈现双段进度条、可交互 SVG 构成环形图、`已压缩` 标签及可折叠明细，全面对齐宿主原生字体与中性石墨哑光视觉并补全 `Gemini 4 Neon (XHigh)` / `Hydrogen (High)` / `Carbon (Medium)` 映射；在主窗口右上角镜像展示 Gemini / Claude 品牌矢量双环额度胶囊（独立开关 `inlineShowHeaderQuota`、本插件侧栏展开时精准自动隐藏、官方配色与 `< 25%` 黄灯预警）；新增底栏速度/缓存/上下文三卡片独立开关与 CDP 即时推送；修复 24 小时趋势图悬停恒显示 `0 次请求`、长账号名导致设置弹窗横向溢出及 Windows Python `manage.py` 锁定 `.node` 热替换问题。
 
@@ -99,7 +101,7 @@
 ## Antigravity IDE
 
 **v0.7.0+** 提供反重力独立 IDE 的专用 VSIX 适配。从发布页下载
-`antigrative-dashboard-ide-0.12.9.vsix`，在 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。
+`antigrative-dashboard-ide-0.12.10.vsix`，在 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。
 
 完全退出 IDE 后，使用带
 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`
@@ -119,7 +121,7 @@ Windows IDE **2.5.5** 已验证真实对话；Linux/macOS IDE 具备三平台 CI
 
 以下命令安装**桌面 App 适配器**；IDE 用户请使用[上方专用 VSIX 安装流程](#antigravity-ide)。
 
-适用于 **Windows / Linux / macOS 的 Antigravity 桌面 App 2.21.1 / 2.22.0 / 2.33.0 + Node.js 20+（或通过安装脚本直接调用宿主自带 Electron 运行时）或 Python 3.10+**。三系统共用同一个 release ZIP，零第三方 npm / pip 运行时依赖。完整验证范围见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+适用于 **Windows / Linux / macOS 的 Antigravity 桌面 App 2.21.1 – 2.39.0 + Node.js 20+（或通过安装脚本直接调用宿主自带 Electron 运行时，附 Python 3.10+ 薄转发入口）**。三系统共用同一个 release ZIP，零第三方 npm / pip 运行时依赖。完整验证范围见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 > 模型选择旁的内嵌位置通过标准 sidecar 与本地渲染调试端口挂载控件，默认安装绝不修改 `resources/app.asar`。原生侧面板同时作为常驻多维监控面板与备用入口。
 
@@ -197,7 +199,7 @@ Windows 用户也可直接运行 `./install.ps1`，Linux / macOS 运行 `sh inst
 | 5h / 周余额与倒计时 | 账户返回的 `remainingFraction` 与 `resetTime` 差值 |
 
 输出集中到达或长 TTFT 后短促刷出工具调用时，宿主记录的流式窗口可能只有几毫秒。插件在不设人为速度上限的前提下筛除异常计时样本：
-- **不计入 TPS 的样本：** Token 口径分裂（`token-scope`）、重复记录冲突、无对应计时的重试记录、零 Token 样本，以及缓冲式工具调用窗口（`short-tool-window`：流式时长 `< 5s`、`TTFT >= 1s` 且 `TTFT / duration >= 12`）。
+- **不计入 TPS 的样本：** Token 口径分裂（`token-scope`）、重复记录冲突、无对应计时的多条非空重试记录（已自动忽略全空 429/503 失败重试）、零 Token 样本、缓冲式工具调用窗口（`short-tool-window`：流式时长 `< 5s`、`TTFT >= 1s` 且 `TTFT / duration >= 12`），以及 `< 10ms` 极短非工具单包刷新（`short-outlier`：`TTFT >= 1s` 且 `TTFT / duration >= 100`）。
 - **同模型短样本离群过滤：** 同一模型、供应商和原始 Token 口径下至少有 2 次时长 `>= 1s` 的有效采样后，时长 `< 1s` 且超过 `max(中位数 × 2.5，中位数 + MAD × 6)` 的短时尖峰将被隔离。
 - **流式思考与生成中防抖：** 持续流式思考（`duration >= 15s` 或 `duration >= max(2s, 2 × ttft)`）使用完整 `outputTokens` 配对 `streamingDuration`；执行中会话将「最近一次请求」锚定在已完成请求上，避免工具调用期间闪烁误报「计时异常」。详见[计时策略与限制](docs/TPS.md)。
 
@@ -207,16 +209,16 @@ Windows 用户也可直接运行 `./install.ps1`，Linux / macOS 运行 `sh inst
 
 ## 本地 Token 用量统计
 
-打开缓存 / 数据库图标并点击「查看用量统计」：
-- **活动概览（Activity）：** 每日与每周贡献热力图。
-- **用量详情（Usage details）：** 支持 **天 / 周 / 月 / 自定义日期范围** 堆叠柱状图与单柱点击下钻、**按模型统计 / 按用户统计 / 项目统计** 三维切换、**简易 / 详细** 模型变体归并（支持点击分组行展开 `[N variants ▸]` 变体明细）、**项目统计**会话级下钻（自动归并工作区路径与 worktree 会话、可展开子代理明细与联动 SVG 环形分布图，由 Rust `readLedgerProjectSummariesJson` + `project-ledger-v1.bin` + `project-meta-v1.json` 加速与持久化）、**24 小时交互式平滑趋势折线图**（区间汇总 / 今日视图）、三端独立 `Aa` 字体缩放（`80%`–`150%`）以及 **远程项目手动录入（`+ Remote Usage`）**。
+在 Antigravity `2.34.0+` 中无需开启 CDP 调试端口，可直接展开左侧栏可折叠 **Plugins → Token Usage** 分区打开全页 **Token Usage** MCP App（`2.39.0+` 新版侧栏已将其收纳进可折叠 **Plugins** 分区，并向 **Gemini Enterprise / Pay As You Go** 计划开放，受组织 MCP 策略控制）；也可点击右侧边栏的「用量统计」按钮，或打开内联缓存 / 数据库图标并点击「查看用量统计」：
+- **活动概览（Activity）：** 顶部 4 格 KPI Bento 卡片（含真实 SVG 趋势曲线、公平已过时段环比与等价 API 成本副行）、中部高密度三卡洞察区（`近 30 天 / 本月 / 累计` **成本估算趋势卡**配峰值花销流光高亮与近 1 天内嵌卡、**主力模型占比**、**缓存效率与活跃**配 `节省 XX.X%` 徽章），以及底部多色梯度 **Token / 成本** 热力图与单日/单周明细下钻卡。
+- **用量详情（Usage details）：** 支持 **天 / 周 / 月 / 自定义日期范围** 堆叠柱状图、单柱点击下钻与纵轴 **`Token ⇄ 成本`** 一键切换；**按模型统计 / 按用户统计 / 项目统计** 全三维均支持按模型单价加权的堆叠成本与可排序 `估算成本` 列；单按钮直切 **简易 / 详细** 模型变体归并（点击分组行展开 `[N variants ▸]` 变体明细）；**项目统计**会话级下钻（全局跨文件 `record.id` 去重、自动归并 worktree 会话、可展开子代理明细与联动 SVG 环形图，由 Rust `project-ledger-v1.bin` v3 + `project-meta-v1.json` 加速）；**24 小时交互式平滑趋势折线图**（区间汇总 / 今日视图）；**四色流光 / 极简原生** 主题风格切换与 `$ USD` / `¥ CNY` 自定义单价弹窗；三端独立 `Aa` 字体缩放（`80%`–`150%`）以及 **远程项目手动录入（`+ Remote Usage`）**。
 - **多账号隔离与增量索引：** 通过 `ownership-v1.json` 与请求级去重严格按账号隔离会话归属（全面覆盖「按模型」「按用户」与「项目统计」三个维度），内置内存 `fileIndex`、二进制 `ledger-compact-v1.bin` / `project-ledger-v1.bin` 增量缓存与分批回填检查点，支持切换单账号或查看「全部账号 (汇总)」（`All Accounts (Aggregated)`）。
 
 桌面路径：`~/.gemini/antigravity/sidecar_data/antigravity-pulse/panel/data/usage-v1/`；IDE 路径：`User/globalStorage/shzbz.antigrative-dashboard-ide/usage-v1/`。日期按 `Asia/Shanghai`（UTC+8）划分，周一为每周起始。详见[统计口径、清理和边界](docs/USAGE.md)。
 
 ## 兼容性
 
-当前实机验证：**Windows 11 / Antigravity App 2.21.1、2.22.0** 及独立 **Antigravity IDE 2.5.5**（专用 VSIX）。Linux/macOS 具备三系统 CI 自动化覆盖，完整登录 GUI 仍待实机验收。
+当前实机验证：**Windows 11 / Antigravity App 2.21.1 – 2.39.0**（`2.39.0` 已实机验证插件/Sidecar/MCP App 注册、运行时挂载与 `agy plugin validate --strict` 零告警）及独立 **Antigravity IDE 2.5.5**（专用 VSIX；官方 IDE 已更新至 `2.10.0`，后续版本待实机验证）。Linux/macOS 具备三系统 CI 自动化覆盖，完整登录 GUI 仍待实机验收。
 
 > **验证与素材说明：** 上方沿用的 `v0.8.0` 顶部横幅/窄窗响应式/上下文/活动热力图/CLI 示意图及 [COMPATIBILITY.md](COMPATIBILITY.md) 中 `v0.8.7` 及以前的基线验证描述源自原上游项目（[`ATtacK030130/antigrative-dashboard`](https://github.com/ATtacK030130/antigrative-dashboard)，`AG Pulse contributors`）；`v0.8.8+` 新增特性与 `v0.11.0` 更新的会话统计卡、多模型环形卡片、子代理/Swarm 状态树、调用时间线树及多账号用量详情截图由当前维护者（`ShZbz`）独立实机验证。
 

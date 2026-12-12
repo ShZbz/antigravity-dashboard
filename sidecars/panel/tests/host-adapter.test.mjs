@@ -27,6 +27,7 @@ async function loadHostAdapterModules(t) {
     entryPoints: {
       'redux-sidebar': join(ROOT, 'src/ui/host-adapter/redux-sidebar.ts'),
       'react-fiber': join(ROOT, 'src/ui/host-adapter/react-fiber.ts'),
+      'preact-vnode': join(ROOT, 'src/ui/host-adapter/preact-vnode.ts'),
     },
     outdir: outDir,
     bundle: true,
@@ -37,7 +38,8 @@ async function loadHostAdapterModules(t) {
   });
   const reduxSidebar = await import(pathToFileURL(join(outDir, 'redux-sidebar.mjs')).href);
   const reactFiber = await import(pathToFileURL(join(outDir, 'react-fiber.mjs')).href);
-  return { reduxSidebar, reactFiber };
+  const preactVnode = await import(pathToFileURL(join(outDir, 'preact-vnode.mjs')).href);
+  return { reduxSidebar, reactFiber, preactVnode };
 }
 
 function withDomGlobals(t, { search = '', rootFiber = null } = {}) {
@@ -252,4 +254,94 @@ test('readDesktopConversationId reads ?cascadeId=<guid> and ignores invalid IDs'
 
   withDomGlobals(t, { search: '?cascadeId=invalid-id' });
   assert.equal(reactFiber.readDesktopConversationId(null), null);
+});
+
+test('readIdeConversationState caches matched Preact VNode via WeakRef and caches negative misses for 250ms TTL', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { preactVnode } = mods;
+
+  const convId = '12345678-9abc-4def-8123-456789abcdef';
+  let childReads = 0;
+  const region = {
+    querySelectorAll() { return []; },
+  };
+  const panel = { __k: null };
+  const box = {
+    isConnected: true,
+    closest(sel) {
+      if (sel === '[id="conversation"][role="region"]') return region;
+      if (sel === '.antigravity-agent-side-panel') return panel;
+      return null;
+    },
+  };
+  // Positive hit: leaf VNode points to `box` inside an ancestor holding props.cascadeId
+  const leafVNode = { type: 'div', __e: box, __: null, __k: null };
+  const stateVNode = {
+    type: () => null,
+    props: { cascadeId: convId },
+    get __k() {
+      childReads++;
+      return [leafVNode];
+    },
+    __: null,
+  };
+  leafVNode.__ = stateVNode;
+  const rootVNode = {
+    type: () => null,
+    get __k() {
+      childReads++;
+      return [stateVNode];
+    },
+  };
+  stateVNode.__ = rootVNode;
+  panel.__k = rootVNode;
+
+  // First call traverses VNode tree and caches leaf WeakRef
+  const first = preactVnode.readIdeConversationState({ box });
+  assert.deepEqual(first, { id: convId, status: 'active' });
+  const readsAfterFirst = childReads;
+  assert.ok(readsAfterFirst > 0);
+
+  // Second call hits WeakRef fast-path without re-traversing __k children
+  const second = preactVnode.readIdeConversationState({ box });
+  assert.deepEqual(second, { id: convId, status: 'active' });
+  assert.equal(childReads, readsAfterFirst, 'Expected cached WeakRef hit to avoid full __k traversal');
+
+  // Negative miss TTL test: panel tree has no matching composer VNode
+  let missReads = 0;
+  const emptyBox = {
+    isConnected: true,
+    closest(sel) {
+      if (sel === '[id="conversation"][role="region"]') return region;
+      if (sel === '.antigravity-agent-side-panel') return panel;
+      return null;
+    },
+  };
+  const emptyRoot = {
+    type: () => null,
+    get __k() {
+      missReads++;
+      return [{ type: 'span', __e: {}, __: null, __k: null }];
+    },
+  };
+  panel.__k = emptyRoot;
+
+  const miss1 = preactVnode.readIdeConversationState({ box: emptyBox });
+  assert.deepEqual(miss1, { id: null, status: 'unavailable' });
+  const readsAfterMiss1 = missReads;
+  assert.ok(readsAfterMiss1 > 0);
+
+  // Immediate repeat within 250ms TTL returns cached miss with 0 additional __k reads
+  const miss2 = preactVnode.readIdeConversationState({ box: emptyBox });
+  assert.deepEqual(miss2, { id: null, status: 'unavailable' });
+  assert.equal(missReads, readsAfterMiss1, 'Expected negative TTL cache hit with 0 VNode scans');
+
+  // Replacing panel.__k invalidates negative TTL cache immediately
+  const newLeaf = { type: 'div', __e: emptyBox, __: null, __k: null };
+  const newState = { type: () => null, props: { cascadeId: convId }, __k: [newLeaf], __: null };
+  newLeaf.__ = newState;
+  panel.__k = newState;
+  const recovered = preactVnode.readIdeConversationState({ box: emptyBox });
+  assert.deepEqual(recovered, { id: convId, status: 'active' });
 });
