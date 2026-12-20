@@ -1,4 +1,5 @@
 import type {
+  HostPrivacyConfig,
   LanguageCode,
   PreferencesSnapshot,
   ProjectConversationDetail,
@@ -21,6 +22,14 @@ export type HourlyMode = 'combined' | 'today';
 export type OverviewRange = '30d' | 'month' | 'all';
 export type UsageMetricMode = 'tokens' | 'cost';
 export type OverviewModelSort = 'cost' | 'tokens';
+export type OverviewFocusKey = 'today' | 'week' | 'month' | 'total' | 'cache';
+
+export interface OverviewLockedRange {
+  from: string;
+  to: string;
+  label: string;
+  kind: 'day' | 'week' | 'bucket';
+}
 
 export interface UsageDashboardLanguage {
   readonly language: LanguageCode;
@@ -36,10 +45,12 @@ export interface UsageDashboardOptions {
   hostLabel?: string;
   guideDismissed?: boolean;
   initialPreferences?: Partial<PreferencesSnapshot> | null;
+  initialPrivacy?: HostPrivacyConfig | null;
   bridge?: Partial<RuntimeBridgeApi> | null;
   onDismissGuide: () => Promise<void>;
   onLanguage: (next: LanguageCode) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onAccountSwitched?: (usage: UsageSummarySnapshot) => void;
   onPreferencesSaved?: (prefs: PreferencesSnapshot) => void;
 }
 
@@ -47,10 +58,12 @@ export interface UsageDashboardHandle {
   readonly isOpen: boolean;
   open(data: UsageSummarySnapshot | null | undefined, trigger: Element | null): void;
   update(data: UsageSummarySnapshot | null | undefined): void;
+  showWaiting?(message?: string): void;
   restoreModal(): void;
   close(): void;
   syncGuideDismissed(): void;
   syncPreferences?(prefs: PreferencesSnapshot): void;
+  syncPrivacy?(privacy?: HostPrivacyConfig | null): void;
   dispose(): void;
 }
 
@@ -118,13 +131,21 @@ export interface UsageModalState {
   lastManualSig: string;
   lastAccQueryKey: string;
   overviewRange: OverviewRange;
+  overviewFocus: OverviewFocusKey;
+  lastReturnedFocus: OverviewFocusKey | null;
+  trendMetric: UsageMetricMode;
   overviewModelSort: OverviewModelSort;
+  overviewLockedRange: OverviewLockedRange | null;
   heatMetric: UsageMetricMode;
+  heatEndMonday: string | null;
+  heatExpanded: boolean;
   chartMetric: UsageMetricMode;
+  refreshError: string | null;
   costCurrency: CostCurrency;
   costExchangeRate: number;
   customModelPrices: Record<string, ModelPriceRate>;
   themeStyle: ThemeStyle;
+  hideAccountInfo: boolean;
 }
 
 export interface UsageDomContext {
@@ -142,4 +163,5 @@ export interface UsageDomContext {
   full: (n: number | null | undefined) => string;
   compactNum: (n: number | null | undefined) => string;
   formatMoney: (usd: number, opts?: { compact?: boolean; approx?: boolean; unpriced?: boolean }) => string;
+  syncOverviewLink?: (source: 'trend' | 'models' | 'heatmap') => void;
 }

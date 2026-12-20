@@ -62,6 +62,23 @@ test('hourly aggregation computes 0-23 hours and todayHours based on timeZone', 
   assert.equal(summary.todayHourRequests[10], 2);
   assert.equal(summary.todayHourRequests[14], 1);
   assert.equal(summary.todayHourRequests[0], 0);
+  assert.deepEqual(summary.todayHourModels['10']['gemini-2.5-pro'], {
+    uncached: 130,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 70,
+    total: 200,
+    requests: 2,
+  });
+  assert.deepEqual(summary.todayHourModels['14']['gemini-2.5-pro'], {
+    uncached: 200,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 80,
+    total: 280,
+    requests: 1,
+  });
+  assert.equal(summary.todayHourModels['0'], undefined);
 
   const day = summary.days.find(d => d.date === '2026-11-11');
   assert.ok(day);
@@ -73,6 +90,9 @@ test('hourly aggregation computes 0-23 hours and todayHours based on timeZone', 
   assert.equal(day.hourRequests[10], 2);
   assert.equal(day.hourRequests[14], 1);
   assert.equal(day.hourRequests[1], 0);
+  assert.deepEqual(day.hourModels['10'], summary.todayHourModels['10']);
+  assert.deepEqual(day.hourModels['14'], summary.todayHourModels['14']);
+  assert.equal(day.hourModels['1'], undefined);
 });
 
 test('multi-account isolation maintains ownership-v1.json and skips foreign conversations', async t => {

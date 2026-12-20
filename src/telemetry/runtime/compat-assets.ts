@@ -17,7 +17,7 @@ export const STATIC_FILES: Record<string, [string, string]> = {
 };
 
 export function staticCacheControl(path: string, data: unknown): string {
-  if (path === '/') return 'no-cache';
+  if (path === '/') return 'no-store';
   const version =
     data && typeof data === 'object' && 'v' in data
       ? (data as { v?: unknown }).v

@@ -114,6 +114,10 @@ export function addDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+export function diffDays(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
+}
+
 export function startOfWeek(date: string): string {
   const d = new Date(`${date}T00:00:00Z`);
   return addDays(date, -((d.getUTCDay() + 6) % 7));
@@ -128,10 +132,18 @@ export function shiftMonth(date: string, shift: number): string {
 export interface AggregationQuery {
   dimension: UsageDimension;
   modelViewMode: ModelViewMode;
-  disabledModels: Set<string>;
-  disabledUsers: Set<string>;
-  disabledProjects?: Set<string>;
+  disabledModels: ReadonlySet<string>;
+  disabledUsers: ReadonlySet<string>;
+  disabledProjects?: ReadonlySet<string>;
 }
+
+export const OVERVIEW_MODEL_QUERY: AggregationQuery = Object.freeze({
+  dimension: 'model',
+  modelViewMode: 'simple',
+  disabledModels: new Set<string>(),
+  disabledUsers: new Set<string>(),
+  disabledProjects: new Set<string>(),
+});
 
 const COUNT_KEYS: ReadonlyArray<keyof UsageBucketCounts> = [
   'total',
@@ -144,6 +156,32 @@ const COUNT_KEYS: ReadonlyArray<keyof UsageBucketCounts> = [
 
 function createEmptyBucket(): UsageBucketCounts {
   return { total: 0, requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+}
+
+export interface HourlyRangeStats {
+  hours: number[];
+  requests: number[];
+  hasRequests: boolean;
+  hourModels: Array<Record<string, UsageBucketCounts>>;
+  hasHourModels: boolean;
+}
+
+export function normalizeHourModelsMap(
+  raw: Record<string, Record<string, UsageBucketCounts>> | null | undefined,
+): Array<Record<string, UsageBucketCounts>> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = Array.from({ length: 24 }, (): Record<string, UsageBucketCounts> => ({}));
+  for (const [hKey, src] of Object.entries(raw)) {
+    const h = Number(hKey);
+    if (!Number.isInteger(h) || h < 0 || h >= 24 || !src || typeof src !== 'object') continue;
+    const dest = out[h];
+    for (const [model, counts] of Object.entries(src)) {
+      if (!counts || typeof counts !== 'object') continue;
+      const b = (dest[model] ??= createEmptyBucket());
+      for (const k of COUNT_KEYS) b[k] += counts[k] || 0;
+    }
+  }
+  return out;
 }
 
 export class UsageDayIndex {
@@ -492,11 +530,13 @@ export class UsageDayIndex {
   aggregateHourlyRangeStats(
     start: string,
     end: string,
-  ): { hours: number[]; requests: number[]; hasRequests: boolean } {
+  ): HourlyRangeStats {
     const hours = Array<number>(24).fill(0);
     const requests = Array<number>(24).fill(0);
+    const hourModels = Array.from({ length: 24 }, (): Record<string, UsageBucketCounts> => ({}));
     let sawDayWithHours = false;
     let missingRequestsOnActiveDay = false;
+    let missingModelsOnActiveDay = false;
     if (start <= end && this.sortedDays.length) {
       let lo = 0;
       let hi = this.sortedDays.length;
@@ -521,10 +561,32 @@ export class UsageDayIndex {
           } else if (dayHasTokens) {
             missingRequestsOnActiveDay = true;
           }
+          const hm = day.hourModels;
+          const hmEntries = hm && typeof hm === 'object' ? Object.entries(hm) : [];
+          if (hmEntries.length > 0) {
+            for (const [hKey, src] of hmEntries) {
+              const h = Number(hKey);
+              if (!Number.isInteger(h) || h < 0 || h >= 24 || !src || typeof src !== 'object') continue;
+              const dest = hourModels[h];
+              for (const [model, counts] of Object.entries(src)) {
+                if (!counts || typeof counts !== 'object') continue;
+                const b = (dest[model] ??= createEmptyBucket());
+                for (const k of COUNT_KEYS) b[k] += counts[k] || 0;
+              }
+            }
+          } else if (dayHasTokens) {
+            missingModelsOnActiveDay = true;
+          }
         }
       }
     }
-    return { hours, requests, hasRequests: !sawDayWithHours || !missingRequestsOnActiveDay };
+    return {
+      hours,
+      requests,
+      hasRequests: !sawDayWithHours || !missingRequestsOnActiveDay,
+      hourModels,
+      hasHourModels: !sawDayWithHours || !missingModelsOnActiveDay,
+    };
   }
 
   buildPeriodBuckets(

@@ -58,13 +58,19 @@ function freezeRate(rate: ModelPriceRate): Readonly<ModelPriceRate> {
 }
 
 /**
- * Verified 2026-12 standard-tier official API rates (USD per 1M tokens).
+ * Date when `DEFAULT_MODEL_PRICES` was last verified against live official API pricing.
+ */
+export const DEFAULT_MODEL_PRICES_UPDATED_AT = '2026-12-21';
+
+/**
+ * Verified 2026-12-21 standard-tier official API rates (USD per 1M tokens).
  */
 export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPriceRate>> = Object.freeze({
-  'Gemini 4 Carbon': freezeRate({ input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 }),
-  'Gemini 4 Argon': freezeRate({ input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 }),
-  'Gemini 4 Neon': freezeRate({ input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 }),
-  'Gemini 4 Hydrogen': freezeRate({ input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 }),
+  'Gemini Neon': freezeRate({ input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 }),
+  'Gemini Carbon': freezeRate({ input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 }),
+  'Gemini Helium': freezeRate({ input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 }),
+  'Gemini Hydrogen': freezeRate({ input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 }),
+  'Gemini Argon': freezeRate({ input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 }),
   'Gemini 3.8 Flash': freezeRate({ input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 }),
   'Gemini 3.7 Flash': freezeRate({ input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 }),
   'Gemini 3.6 Flash': freezeRate({ input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 }),
@@ -79,6 +85,7 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPriceRate>> = Ob
   'Gemini 2.5 Flash': freezeRate({ input: 0.3, cacheRead: 0.03, cacheWrite: 0.3, output: 2.5 }),
   'Claude Opus 5.5': freezeRate({ input: 4.0, cacheRead: 0.2, cacheWrite: 5.0, output: 20.0 }),
   'Claude Sonnet 5.5': freezeRate({ input: 2.0, cacheRead: 0.1, cacheWrite: 2.5, output: 10.0 }),
+  'Claude Haiku 5.5': freezeRate({ input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }),
   'Claude Opus 4.6': freezeRate({ input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0 }),
   'Claude Opus 4.5': freezeRate({ input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0 }),
   'Claude Sonnet 4.6': freezeRate({ input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0 }),
@@ -87,25 +94,52 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPriceRate>> = Ob
   'GPT-OSS 120B': freezeRate({ input: 0.15, cacheRead: 0.075, cacheWrite: 0.15, output: 0.6 }),
 });
 
+const LEGACY_CANONICAL_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  'gemini 4 carbon': 'Gemini Carbon',
+  'gemini 4 argon': 'Gemini Argon',
+  'gemini 4 neon': 'Gemini Neon',
+  'gemini 4 hydrogen': 'Gemini Hydrogen',
+});
+
+const CANONICAL_TO_LEGACY_KEY: Readonly<Record<string, string>> = Object.freeze({
+  'Gemini Carbon': 'Gemini 4 Carbon',
+  'Gemini Argon': 'Gemini 4 Argon',
+  'Gemini Neon': 'Gemini 4 Neon',
+  'Gemini Hydrogen': 'Gemini 4 Hydrogen',
+});
+
 const DEFAULT_MODEL_ORDER = new Map<string, number>(
   Object.keys(DEFAULT_MODEL_PRICES).map((key, index) => [key, index]),
 );
 
 const RAW_PRICING_ALIASES: Record<string, string> = {
-  'orchestrator (neon)': 'Gemini 4 Neon',
-  'orchestrator-neon': 'Gemini 4 Neon',
-  'orchestrator neon': 'Gemini 4 Neon',
-  'gemini-pro-orchestrator-neon': 'Gemini 4 Neon',
-  'orchestrator (argon)': 'Gemini 4 Argon',
-  'orchestrator-argon': 'Gemini 4 Argon',
-  'orchestrator argon': 'Gemini 4 Argon',
-  'gemini-pro-orchestrator-g1-pro': 'Gemini 4 Argon',
-  'orchestrator (hydrogen)': 'Gemini 4 Hydrogen',
-  'orchestrator-hydrogen': 'Gemini 4 Hydrogen',
-  'orchestrator hydrogen': 'Gemini 4 Hydrogen',
-  'orchestrator (carbon)': 'Gemini 4 Carbon',
-  'orchestrator-carbon': 'Gemini 4 Carbon',
-  'orchestrator carbon': 'Gemini 4 Carbon',
+  'orchestrator (neon)': 'Gemini Neon',
+  'orchestrator-neon': 'Gemini Neon',
+  'orchestrator neon': 'Gemini Neon',
+  'gemini-pro-orchestrator-neon': 'Gemini Neon',
+  'gemini pro orchestrator neon': 'Gemini Neon',
+  'orchestrator (argon)': 'Gemini Argon',
+  'orchestrator-argon': 'Gemini Argon',
+  'orchestrator argon': 'Gemini Argon',
+  'gemini-pro-orchestrator-g1-pro': 'Gemini Argon',
+  'gemini pro orchestrator g1 pro': 'Gemini Argon',
+  'gemini-pro-orchestrator-argon': 'Gemini Argon',
+  'gemini pro orchestrator argon': 'Gemini Argon',
+  'orchestrator (hydrogen)': 'Gemini Hydrogen',
+  'orchestrator-hydrogen': 'Gemini Hydrogen',
+  'orchestrator hydrogen': 'Gemini Hydrogen',
+  'gemini-pro-orchestrator-hydrogen': 'Gemini Hydrogen',
+  'gemini pro orchestrator hydrogen': 'Gemini Hydrogen',
+  'orchestrator (carbon)': 'Gemini Carbon',
+  'orchestrator-carbon': 'Gemini Carbon',
+  'orchestrator carbon': 'Gemini Carbon',
+  'gemini-pro-orchestrator-carbon': 'Gemini Carbon',
+  'gemini pro orchestrator carbon': 'Gemini Carbon',
+  'orchestrator (helium)': 'Gemini Helium',
+  'orchestrator-helium': 'Gemini Helium',
+  'orchestrator helium': 'Gemini Helium',
+  'gemini-pro-orchestrator-helium': 'Gemini Helium',
+  'gemini pro orchestrator helium': 'Gemini Helium',
   'gemini flash': 'Gemini 3.8 Flash',
   'gemini-flash': 'Gemini 3.8 Flash',
   'gemini-flash-worker-agy': 'Gemini 3.8 Flash',
@@ -122,6 +156,7 @@ const MODEL_TOKEN_CASE: Record<string, string> = {
   pro: 'Pro',
   argon: 'Argon',
   hydrogen: 'Hydrogen',
+  helium: 'Helium',
   carbon: 'Carbon',
   neon: 'Neon',
   gpt: 'GPT',
@@ -130,11 +165,11 @@ const MODEL_TOKEN_CASE: Record<string, string> = {
 };
 
 const PRICING_PAREN_SUFFIX_RE =
-  /\s*\((?:orchestrator|xhigh|high|medium|low|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
+  /\s*\((?:orchestrator|xhigh|extra(?:\s+high)?|high|medium|low|minimal|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
 const PRICING_BARE_SUFFIX_RE =
-  /(?:[\s-]+(?:orchestrator|xhigh|high|medium|low|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
-const GEMINI4_HOST_SUFFIX_RE =
-  /^(gemini[\s-]+4[\s-]+(?:carbon|argon|neon|hydrogen))-(?:s|c)$/i;
+  /(?:[\s-]+(?:orchestrator|xhigh|extra|high|medium|low|minimal|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
+const GEMINI_ELEMENT_HOST_SUFFIX_RE =
+  /^(gemini(?:[\s-]+4)?[\s-]+(?:carbon|argon|neon|helium|hydrogen))-(?:s|c)$/i;
 
 const canonicalModelCache = new Map<string, string>();
 
@@ -162,6 +197,109 @@ function isValidModelRate(rate: unknown): rate is ModelPriceRate {
   );
 }
 
+export function modelRatesEqual(
+  a: ModelPriceRate | null | undefined,
+  b: ModelPriceRate | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.input - b.input) < 1e-9 &&
+    Math.abs(a.cacheRead - b.cacheRead) < 1e-9 &&
+    Math.abs(a.cacheWrite - b.cacheWrite) < 1e-9 &&
+    Math.abs(a.output - b.output) < 1e-9
+  );
+}
+
+/**
+ * Map a legacy saved built-in pricing key (e.g. `Gemini 4 Carbon`) to its current canonical key.
+ */
+export function resolveCustomPricingKey(rawKey: string | null | undefined): string {
+  const trimmed = String(rawKey ?? '').trim();
+  if (!trimmed || FORBIDDEN_KEYS.has(trimmed)) return '';
+  const lower = trimmed.toLowerCase();
+  return Object.hasOwn(LEGACY_CANONICAL_KEYS, lower) ? LEGACY_CANONICAL_KEYS[lower] : trimmed;
+}
+
+/**
+ * Migrate legacy built-in pricing keys to canonical keys and strip redundant overrides that
+ * exactly match the built-in default rate for their canonical key.
+ */
+export function normalizeCustomModelPrices(
+  customPrices?: Record<string, ModelPriceRate> | null,
+): Record<string, ModelPriceRate> {
+  const out: Record<string, ModelPriceRate> = {};
+  if (!customPrices || typeof customPrices !== 'object') return out;
+
+  const merged = new Map<string, ModelPriceRate>();
+  const directKeys = new Set<string>();
+
+  for (const [rawKey, rawRate] of Object.entries(customPrices)) {
+    const trimmed = rawKey.trim();
+    if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || !isValidModelRate(rawRate)) continue;
+    if (Object.hasOwn(LEGACY_CANONICAL_KEYS, trimmed.toLowerCase())) continue;
+    merged.set(trimmed, rawRate);
+    directKeys.add(trimmed);
+  }
+
+  for (const [rawKey, rawRate] of Object.entries(customPrices)) {
+    const trimmed = rawKey.trim();
+    if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || !isValidModelRate(rawRate)) continue;
+    const lower = trimmed.toLowerCase();
+    const migrated = Object.hasOwn(LEGACY_CANONICAL_KEYS, lower)
+      ? LEGACY_CANONICAL_KEYS[lower]
+      : '';
+    if (!migrated || directKeys.has(migrated)) continue;
+    merged.set(migrated, rawRate);
+  }
+
+  for (const [key, rate] of merged.entries()) {
+    if (
+      Object.hasOwn(DEFAULT_MODEL_PRICES, key) &&
+      modelRatesEqual(rate, DEFAULT_MODEL_PRICES[key])
+    ) {
+      continue;
+    }
+    out[key] = {
+      input: rate.input,
+      cacheRead: rate.cacheRead,
+      cacheWrite: rate.cacheWrite,
+      output: rate.output,
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Returns true only if `customPrices` contains at least one effective override that differs
+ * from the built-in default rate or targets a non-built-in model.
+ */
+export function hasEffectiveCustomPrices(
+  customPrices?: Record<string, ModelPriceRate> | null,
+): boolean {
+  if (!customPrices || typeof customPrices !== 'object') return false;
+  return Object.keys(normalizeCustomModelPrices(customPrices)).length > 0;
+}
+
+function findLegacyCustomRate(
+  customPrices: Record<string, ModelPriceRate>,
+  canonical: string,
+): ModelPriceRate | null {
+  if (!Object.hasOwn(CANONICAL_TO_LEGACY_KEY, canonical)) return null;
+  const legacyKey = CANONICAL_TO_LEGACY_KEY[canonical];
+  if (Object.hasOwn(customPrices, legacyKey) && isValidModelRate(customPrices[legacyKey])) {
+    return customPrices[legacyKey];
+  }
+  const legacyLower = legacyKey.toLowerCase();
+  for (const rawKey in customPrices) {
+    if (!Object.hasOwn(customPrices, rawKey)) continue;
+    if (rawKey.trim().toLowerCase() === legacyLower && isValidModelRate(customPrices[rawKey])) {
+      return customPrices[rawKey];
+    }
+  }
+  return null;
+}
+
 function safeTokenCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
@@ -175,7 +313,10 @@ export function canonicalPricingModelKey(rawModel: string | null | undefined): s
   const cached = canonicalModelCache.get(raw);
   if (cached !== undefined) return cached;
 
-  const directAlias = RAW_PRICING_ALIASES[raw.toLowerCase()];
+  const rawLower = raw.toLowerCase();
+  const directAlias = Object.hasOwn(RAW_PRICING_ALIASES, rawLower)
+    ? RAW_PRICING_ALIASES[rawLower]
+    : '';
   if (directAlias) {
     if (canonicalModelCache.size > 2000) canonicalModelCache.clear();
     canonicalModelCache.set(raw, directAlias);
@@ -187,7 +328,7 @@ export function canonicalPricingModelKey(rawModel: string | null | undefined): s
     const next = current
       .replace(PRICING_PAREN_SUFFIX_RE, '')
       .replace(PRICING_BARE_SUFFIX_RE, '')
-      .replace(GEMINI4_HOST_SUFFIX_RE, '$1')
+      .replace(GEMINI_ELEMENT_HOST_SUFFIX_RE, '$1')
       .trim();
     if (next === current || !next) break;
     current = next;
@@ -197,14 +338,22 @@ export function canonicalPricingModelKey(rawModel: string | null | undefined): s
   current = current.replace(/-(?![^(]*\))/g, ' ').replace(/\s+/g, ' ').trim();
   current = current
     .split(' ')
-    .map(
-      (tok) =>
-        MODEL_TOKEN_CASE[tok.toLowerCase()] || (/^\d+b$/i.test(tok) ? tok.toUpperCase() : tok),
-    )
+    .map((tok) => {
+      const lower = tok.toLowerCase();
+      return Object.hasOwn(MODEL_TOKEN_CASE, lower)
+        ? MODEL_TOKEN_CASE[lower]
+        : /^\d+b$/i.test(tok)
+          ? tok.toUpperCase()
+          : tok;
+    })
     .join(' ');
   current = current.replace(/^GPT OSS\b/, 'GPT-OSS');
+  current = current.replace(/^Gemini 4 (Carbon|Argon|Neon|Helium|Hydrogen)$/, 'Gemini $1');
 
-  const postAlias = RAW_PRICING_ALIASES[current.toLowerCase()];
+  const currentLower = current.toLowerCase();
+  const postAlias = Object.hasOwn(RAW_PRICING_ALIASES, currentLower)
+    ? RAW_PRICING_ALIASES[currentLower]
+    : '';
   const out = postAlias || current || raw;
   if (canonicalModelCache.size > 2000) canonicalModelCache.clear();
   canonicalModelCache.set(raw, out);
@@ -212,7 +361,8 @@ export function canonicalPricingModelKey(rawModel: string | null | undefined): s
 }
 
 /**
- * Resolve a model's 4-part rate: custom (raw -> canonical), then builtin, else unpriced.
+ * Resolve a model's 4-part rate: custom (raw -> canonical -> legacy canonical), then builtin, else unpriced.
+ * Custom entries whose 4 rates equal the built-in default for that key resolve cleanly as `builtin`.
  */
 export function resolveModelPrice(
   rawModel: string,
@@ -222,15 +372,28 @@ export function resolveModelPrice(
   const canonical = canonicalPricingModelKey(trimmedRaw);
 
   if (customPrices && typeof customPrices === 'object') {
+    const rawIsLegacy = Boolean(trimmedRaw) && Object.hasOwn(LEGACY_CANONICAL_KEYS, trimmedRaw.toLowerCase());
     if (
       trimmedRaw &&
+      !rawIsLegacy &&
       !FORBIDDEN_KEYS.has(trimmedRaw) &&
       Object.hasOwn(customPrices, trimmedRaw) &&
       isValidModelRate(customPrices[trimmedRaw])
     ) {
+      const rate = customPrices[trimmedRaw];
+      if (
+        Object.hasOwn(DEFAULT_MODEL_PRICES, trimmedRaw) &&
+        modelRatesEqual(rate, DEFAULT_MODEL_PRICES[trimmedRaw])
+      ) {
+        return {
+          key: trimmedRaw,
+          rate: DEFAULT_MODEL_PRICES[trimmedRaw],
+          source: 'builtin',
+        };
+      }
       return {
         key: trimmedRaw,
-        rate: customPrices[trimmedRaw],
+        rate,
         source: 'custom',
       };
     }
@@ -240,11 +403,42 @@ export function resolveModelPrice(
       Object.hasOwn(customPrices, canonical) &&
       isValidModelRate(customPrices[canonical])
     ) {
+      const rate = customPrices[canonical];
+      if (
+        Object.hasOwn(DEFAULT_MODEL_PRICES, canonical) &&
+        modelRatesEqual(rate, DEFAULT_MODEL_PRICES[canonical])
+      ) {
+        return {
+          key: canonical,
+          rate: DEFAULT_MODEL_PRICES[canonical],
+          source: 'builtin',
+        };
+      }
       return {
         key: canonical,
-        rate: customPrices[canonical],
+        rate,
         source: 'custom',
       };
+    }
+    if (canonical && !FORBIDDEN_KEYS.has(canonical)) {
+      const legacyRate = findLegacyCustomRate(customPrices, canonical);
+      if (legacyRate) {
+        if (
+          Object.hasOwn(DEFAULT_MODEL_PRICES, canonical) &&
+          modelRatesEqual(legacyRate, DEFAULT_MODEL_PRICES[canonical])
+        ) {
+          return {
+            key: canonical,
+            rate: DEFAULT_MODEL_PRICES[canonical],
+            source: 'builtin',
+          };
+        }
+        return {
+          key: canonical,
+          rate: legacyRate,
+          source: 'custom',
+        };
+      }
     }
   }
 
@@ -439,15 +633,12 @@ export function listKnownPricingModels(
 ): KnownPricingModelEntry[] {
   const ledgerKeySet = new Set<string>();
   const allKeys = new Set<string>();
-  const customMap = new Map<string, ModelPriceRate>();
+  const customMap = new Map<string, ModelPriceRate>(
+    Object.entries(normalizeCustomModelPrices(customPrices)),
+  );
 
-  if (customPrices && typeof customPrices === 'object') {
-    for (const [rawKey, rawRate] of Object.entries(customPrices)) {
-      const key = rawKey.trim();
-      if (!key || FORBIDDEN_KEYS.has(key) || !isValidModelRate(rawRate)) continue;
-      customMap.set(key, rawRate);
-      allKeys.add(key);
-    }
+  for (const key of customMap.keys()) {
+    allKeys.add(key);
   }
 
   for (const rawModel of ledgerModels || []) {

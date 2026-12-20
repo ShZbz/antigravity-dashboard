@@ -7,7 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {bindWindowFactory} from '../compat/runtime-ui.mjs';
-import {panelAppSource,panelPageSource} from '../sidecars/panel/panel-source.mjs';
+import {injectPanelPagePreferences,panelAppSource,panelPageSource} from '../sidecars/panel/panel-source.mjs';
 import {trajectoryMetrics} from '../sidecars/panel/metrics.mjs';
 import {isDirectEntry,launchTestBrowser} from './ui-runner.mjs';
 const createTheme=createRequire(import.meta.url)('../compat/theme.cjs');
@@ -121,11 +121,13 @@ const server=createServer(async(req,res)=>{
  if(path==='/logo.svg'){res.setHeader('Content-Type','image/svg+xml');res.end(await readFile(join(repo,'assets/logo.svg')));return;}
  if(path==='/preload.js'){res.setHeader('Content-Type','application/javascript');res.end(url.searchParams.has('sdk')?`window.sidecar={conversationId:${JSON.stringify(id)},fetch:(p,init)=>fetch(${JSON.stringify(base)}+p,init)};document.addEventListener('DOMContentLoaded',()=>document.body.style.background='#fafafa');`:'');return;}
  if(path==='/frame'){
-  const inner=html.replace('<head>',`<head><base href="${base}/">`).replace('/preload.js','/preload.js?sdk');
+  const baseHtml=url.searchParams.has('boot-prefs')?injectPanelPagePreferences(html,prefs):html;
+  const inner=baseHtml.replace('<head>',`<head><base href="${base}/">`).replace('/preload.js','/preload.js?sdk');
   res.setHeader('Content-Type','text/html');res.end(`<iframe title="Dashboard sidecar" style="width:400px;height:640px;border:0" sandbox="allow-scripts" srcdoc="${inner.replaceAll('&','&amp;').replaceAll('"','&quot;')}"></iframe>`);return;
  }
  if(path==='/'){
-  let content=url.searchParams.has('sync')?html.replace('<script defer src=','<script src='):html;
+  const baseHtml=url.searchParams.has('boot-prefs')?injectPanelPagePreferences(html,prefs):html;
+  let content=url.searchParams.has('sync')?baseHtml.replace('<script defer src=','<script src='):baseHtml;
   if(preview){const light=url.searchParams.get('theme')==='light';content=content.replace('</head>',`<style>:root{--background:${light?'#f5f6f8':'#16181c'};--foreground:${light?'#242830':'#e2e4e8'}}.preview-note{position:fixed;top:12px;left:16px;font:12px sans-serif;color:${light?'#606978':'#9ca5b4'}}.preview-note a{color:inherit}</style></head>`).replace('<body>',`<body><aside class="preview-note">侧栏本地预览 · 示例数据 · <a href="/?theme=dark">Dark</a> / <a href="/?theme=light">Light</a></aside>`);}
   res.setHeader('Content-Type','text/html');res.end(content);return;
  }
@@ -419,6 +421,56 @@ try{
   assert.equal(after.deSt,0,'Document root must not capture wheel scroll');
   results.push({mode:'opaque-iframe-wheel',bounded:true,scrolledTop:after.st});
   await page.close();
+ }
+ {
+  // Server-bootstrapped native theme style must never flash spectrum on first paint,
+  // even when /api/metrics is delayed and localStorage is empty, blocked, or stale.
+  scenario='default';
+  rate=38.7;
+  prefs={language:'zh-CN',revision:1,modelTimelineEnabled:false,debugLaunchEnabled:false,usageFontScale:1,sidebarFontScale:1.1,inlineFontScale:1,inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,inlineShowHeaderQuota:true,themeStyle:'native'};
+  const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>{
+   try{localStorage.setItem('ag-pulse-theme-style','spectrum');}catch{}
+   window.__pulseStylesSeen=[];
+   const attach=()=>{
+    const root=document.documentElement;
+    if(!root)return false;
+    const rec=()=>{const v=root.getAttribute('data-pulse-style');if(v!==null)window.__pulseStylesSeen.push(v);};
+    rec();
+    new MutationObserver(rec).observe(root,{attributes:true,attributeFilter:['data-pulse-style']});
+    return true;
+   };
+   if(!attach()){
+    new MutationObserver((_,obs)=>{if(attach())obs.disconnect();}).observe(document,{childList:true});
+   }
+  });
+  await page.route('**/api/metrics**',async route=>{
+   await new Promise(r=>setTimeout(r,150));
+   await route.continue();
+  });
+  await page.goto(base+'/?boot-prefs=1');
+  assert.equal(await page.locator('html').getAttribute('data-pulse-style'),'native','Bootstrapped native style applies before /api/metrics settles');
+  await page.locator('#strip-tps').filter({hasText:'38.7'}).waitFor();
+  const seen=await page.evaluate(()=>window.__pulseStylesSeen);
+  assert.ok(Array.isArray(seen)&&seen.length>0&&seen.every(v=>v==='native'),`Expected zero spectrum flash on native boot, saw: ${JSON.stringify(seen)}`);
+  assert.equal(await page.locator('html').evaluate(h=>h.style.getPropertyValue('--pulse-sidebar-font-scale')),'1.1');
+  await page.locator('#settings-button').click();
+  assert.equal(await page.locator('#style-opt-native').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#style-opt-spectrum').getAttribute('aria-pressed'),'false');
+  await page.close();
+
+  const iframePage=await browser.newPage();iframePage.on('pageerror',e=>errors.push(e.message));
+  await iframePage.route('**/api/metrics**',async route=>{
+   await new Promise(r=>setTimeout(r,150));
+   await route.continue();
+  });
+  await iframePage.goto(base+'/frame?boot-prefs=1');
+  const iframeView=iframePage.frameLocator('iframe');
+  assert.equal(await iframeView.locator('html').getAttribute('data-pulse-style'),'native','Opaque iframe preserves server-bootstrapped native style without localStorage');
+  await iframeView.locator('#strip-tps').filter({hasText:'38.7'}).waitFor();
+  assert.equal(await iframeView.locator('html').getAttribute('data-pulse-style'),'native');
+  results.push({mode:'native-boot-no-flash',seenStyles:seen,opaqueIframeNative:true});
+  await iframePage.close();
  }
  scenario='default';
  const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));prefs={language:'en',revision:1,modelTimelineEnabled:false};failMetrics=true;

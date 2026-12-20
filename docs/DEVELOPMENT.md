@@ -1,4 +1,4 @@
-# 开发与验证（v0.11.0+ / v0.12.x）
+# 开发与验证（v0.11.0+ / v0.13.x）
 
 ## 架构与目录结构
 
@@ -7,11 +7,11 @@
 ```text
 src/
 ├── contracts/              IPC、指标、用量账本、调用时间线与偏好设置的唯一类型契约 (SSOT)
-├── shared/                 数字/时间格式化、API 四段成本计费 (pricing.ts)、WCAG 色彩合成、Trusted-Types DOM、原子写盘、PID 文件锁与零依赖 ZIP
+├── shared/                 数字/时间格式化、API 四段成本计费 (pricing.ts)、规范账号/项目排序 (account-order.ts)、WCAG 色彩合成、Trusted-Types DOM、原子写盘、PID 文件锁与零依赖 ZIP
 ├── platform/               manifest.ts (打包与脱敏清单唯一真源)、Pro + Vertex 双实例路径、native-bridge 模块、DevTools 发现与实例锁
 ├── telemetry/              后端遥测核心库 (projector/, reader/, client/, metrics/, delegation/, ledger/, timeline/, runtime/, store/)
-├── mcp/                    按需零依赖 stdio MCP Server、同实例 Sidecar 环回代理与工具定义
-├── ui/                     前端组件与样式 (host-adapter/, inline-widget/, usage-modal/, mcp-usage-app/, panel-webview/, update-banner/, theme/, shared/)
+├── mcp/                    按需零依赖 stdio MCP Server、同实例 Sidecar 环回 Keep-Alive 代理与工具定义
+├── ui/                     前端组件与样式 (host-adapter/, inline-widget/, usage-modal/ [含 B-v3 overview-spotlight, settings-popover], mcp-usage-app/, panel-webview/, update-banner/, theme/ [含 readHostPrivacy], shared/ [含 privacy.ts, anchored-popover.ts])
 ├── ide/                    独立 Antigravity IDE 扩展与发现适配器
 └── lifecycle/              安装/双实例同步 (installer/)、ZIP/VSIX 打包与发布 (packager/)、CLI 状态栏与脱敏导出 (sanitizer.ts)
 
@@ -36,7 +36,7 @@ npm run typecheck
 npm run build
 node tools/build.mjs --check
 
-# 2. Node 单元测试（含插件清单与 UTF-8 无 BOM 校验、Sidecar 遥测、多账号账本、子代理、时间线、CLI、共享工具与生命周期）
+# 2. Node 单元测试（含插件清单与 UTF-8 无 BOM 校验、宿主隐私脱敏、Sidecar 遥测、多账号账本、子代理、时间线、CLI、共享工具与生命周期）
 npm test
 node --test ide/tests/*.test.mjs
 # 若本机已安装 Antigravity CLI，可同步执行官方加载器严格校验：
@@ -47,7 +47,7 @@ npm run test:lifecycle
 
 # 4. Playwright 浏览器 UI 回归测试（需本机或 CI 安装 playwright）
 node tools/ui-runner.mjs --suite all
-# 或按套件分别执行：npm run test:ui / npm run test:usage-ui / npm run test:panel-ui / node tools/check-ide-ui.mjs
+# 或按套件分别执行：npm run test:ui / npm run test:usage-ui / npm run test:panel-ui / node tools/check-privacy-ui.mjs / node tools/check-ide-ui.mjs
 
 # 5. 长对话与日志流式内存预算基准测试
 node --expose-gc tools/check-trajectory-resources.mjs
@@ -55,7 +55,7 @@ node --expose-gc tools/check-transcript-resources.mjs
 
 # 6. 生成 dist/ 发行包（App/CLI ZIP + IDE VSIX + SHA256）并校验发布完整性
 npm run package
-node tools/publish-release.mjs --tag v0.12.10 --check-only
+node tools/publish-release.mjs --tag v0.13.0 --check-only
 ```
 
 ## 本地实时预览

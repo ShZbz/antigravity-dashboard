@@ -1,5 +1,6 @@
 // Formatting, date-range, and response builders for Antigrative Dashboard MCP tools.
 import type {
+  HostPrivacyConfig,
   HostThemeConfig,
   MetricsSnapshot,
   PreferencesSnapshot,
@@ -96,16 +97,23 @@ export function resolveDateRange(
   return { from, to };
 }
 
-export function formatOpenDashboardResult(initial: {
-  usage: UsageSummarySnapshot | null;
-  preferences: PreferencesSnapshot;
-  theme: HostThemeConfig;
-}): McpCallToolResult {
+export function formatOpenDashboardResult(
+  initial: {
+    usage: UsageSummarySnapshot | null;
+    preferences: PreferencesSnapshot;
+    theme: HostThemeConfig;
+    privacy?: HostPrivacyConfig;
+  },
+  knownBytes?: number,
+): McpCallToolResult {
   const u = initial.usage;
   const summaryText = u
     ? `Token Usage Dashboard ready (scope: ${u.viewScope}, total: ${compact(u.totalTokens)} tokens across ${count(u.requests)} requests; today: ${compact(u.todayTokens)}, week: ${compact(u.weekTokens)}, month: ${compact(u.monthTokens)}).`
     : 'Token Usage Dashboard ready (no recorded usage yet).';
-  const initialBytes = estimateJsonBytes(initial);
+  const initialBytes =
+    typeof knownBytes === 'number' && Number.isFinite(knownBytes) && knownBytes >= 0
+      ? knownBytes
+      : estimateJsonBytes(initial);
   if (initialBytes > INITIAL_PAYLOAD_MAX_BYTES) {
     return {
       content: [{ type: 'text', text: summaryText }],

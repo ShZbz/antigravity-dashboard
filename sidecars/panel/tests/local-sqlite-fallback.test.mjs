@@ -157,9 +157,9 @@ test('serverFromDiscovery attaches structured NO_LOCAL_CREDENTIALS metadata for 
   assert.equal(caught.port, 61734);
 });
 
-test('formatModelName maps M532 to Gemini 4 Neon (High) and i18n translates local SQLite notice', () => {
-  assert.equal(formatModelName('MODEL_PLACEHOLDER_M532'), 'Gemini 4 Neon (High)');
-  assert.equal(formatModelName('gemini-4-neon-medium'), 'Gemini 4 Neon (Medium)');
+test('formatModelName maps M532 to Gemini Neon (High) and i18n translates local SQLite notice', () => {
+  assert.equal(formatModelName('MODEL_PLACEHOLDER_M532'), 'Gemini Neon (High)');
+  assert.equal(formatModelName('gemini-4-neon-medium'), 'Gemini Neon (Medium)');
   const en = createI18n('en');
   assert.equal(
     en.errorMessage('当前版本已切换为本地 SQLite 直读模式（云端额度暂不可用）'),
@@ -235,7 +235,7 @@ test('MetricsStore & DesktopUsage recover live metrics via local SQLite when Ant
   assert.equal(snap.sessionError, null);
   assert.equal(snap.speed?.conversationId, CID_ROOT, 'skips newer subagent and selects root conversation');
   assert.equal(snap.speed?.status, 'CASCADE_RUN_STATUS_RUNNING');
-  assert.equal(snap.speed?.activeModel, 'Gemini 4 Neon (High)');
+  assert.equal(snap.speed?.activeModel, 'Gemini Neon (High)');
   assert.equal(snap.speed?.tps, 50);
   assert.equal(snap.speed?.context?.usedTokens, 50000);
   assert.equal(snap.speed?.context?.maxTokens, 512000);
@@ -646,7 +646,7 @@ test('MetricsStore.snapshot() restores email sha256 identity, cloud quota, and s
   assert.equal(snap.groups[0].name, 'Gemini Pro');
   assert.equal(snap.groups[0].windows['5h'].remaining, 0.85);
   assert.equal(snap.speed?.conversationId, CID_ROOT);
-  assert.equal(snap.speed?.activeModel, 'Gemini 4 Neon (High)');
+  assert.equal(snap.speed?.activeModel, 'Gemini Neon (High)');
   assert.equal(snap.speed?.tps, 50);
   assert.equal(
     seenMethods.includes('GetCascadeTrajectorySteps'),

@@ -1,10 +1,21 @@
 import type {
+  CostPreferences,
+  HostPrivacyConfig,
   InlineCardKey,
   InlineCardVisibility,
   PreferencesSnapshot,
   QuotaGroup,
 } from '../../contracts/index.ts';
-import { resolveFontScale, resolveHeaderQuotaVisible, resolveInlineCardVisibility } from '../../contracts/preferences.ts';
+import {
+  DEFAULT_COST_CURRENCY,
+  DEFAULT_COST_EXCHANGE_RATE,
+  resolveCostCurrency,
+  resolveCostExchangeRate,
+  resolveCustomModelPrices,
+  resolveFontScale,
+  resolveHeaderQuotaVisible,
+  resolveInlineCardVisibility,
+} from '../../contracts/preferences.ts';
 import { setMarkup as sharedSetMarkup } from '../../shared/dom.ts';
 import { CardInteractionController } from './card-interactions.ts';
 import {
@@ -32,6 +43,7 @@ import {
 } from './language-guide.ts';
 import { bindHostLifecycleListeners, mountWidgetShadowDom, renderWidgetTree } from './mount-dom.ts';
 import { WidgetPollingState } from './polling-state.ts';
+import { createDefaultCostPreferences, customModelPricesSignature } from './speed-card.ts';
 import type {
   ComposerMatch,
   UpdateMenuHandle,
@@ -78,6 +90,7 @@ export default function installAgPulseInlineWidget(): void {
   let pendingUsageOpen: Promise<void> | null = null;
   let pendingUsageFactoryLoad: Promise<boolean> | null = null;
   let latestPreferences: PreferencesSnapshot | null = null;
+  let latestPrivacy: HostPrivacyConfig | null = null;
   let inlineFontScale = resolveFontScale(localGet('ag-pulse-inline-font-scale'));
   const applyInlineFontScale = (scale: unknown): void => {
     inlineFontScale = resolveFontScale(scale);
@@ -101,6 +114,59 @@ export default function installAgPulseInlineWidget(): void {
   };
   let headerQuotaVisible: boolean = parseCachedHeaderQuota();
   let lastHeaderQuotaRevision = -1;
+  const parseCachedCostPreferences = (): CostPreferences => {
+    const raw = localGet('ag-pulse-cost-prefs');
+    if (!raw) return createDefaultCostPreferences();
+    try {
+      const parsed = JSON.parse(raw) as Partial<CostPreferences>;
+      return {
+        costCurrency: resolveCostCurrency(parsed?.costCurrency, DEFAULT_COST_CURRENCY),
+        costExchangeRate: resolveCostExchangeRate(parsed?.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE),
+        customModelPrices: resolveCustomModelPrices(parsed?.customModelPrices),
+      };
+    } catch {
+      return createDefaultCostPreferences();
+    }
+  };
+  let costPreferences: CostPreferences = parseCachedCostPreferences();
+  let costPricesSig = customModelPricesSignature(costPreferences.customModelPrices);
+  let lastCostPrefsRevision = -1;
+  const applyCostPreferences = (prefs: PreferencesSnapshot | null | undefined): boolean => {
+    if (!prefs || typeof prefs !== 'object' || 'error' in prefs) return false;
+    const hasAny =
+      'costCurrency' in prefs ||
+      'costExchangeRate' in prefs ||
+      'customModelPrices' in prefs;
+    if (!hasAny) return false;
+    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
+    if (rev !== null && rev < lastCostPrefsRevision) return false;
+    if (rev !== null) lastCostPrefsRevision = rev;
+    const nextCurrency =
+      'costCurrency' in prefs
+        ? resolveCostCurrency(prefs.costCurrency, DEFAULT_COST_CURRENCY)
+        : costPreferences.costCurrency;
+    const nextRate =
+      'costExchangeRate' in prefs
+        ? resolveCostExchangeRate(prefs.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE)
+        : costPreferences.costExchangeRate;
+    const nextPrices =
+      'customModelPrices' in prefs
+        ? resolveCustomModelPrices(prefs.customModelPrices)
+        : costPreferences.customModelPrices;
+    const nextSig = customModelPricesSignature(nextPrices);
+    const changed =
+      nextCurrency !== costPreferences.costCurrency ||
+      nextRate !== costPreferences.costExchangeRate ||
+      nextSig !== costPricesSig;
+    costPreferences = {
+      costCurrency: nextCurrency,
+      costExchangeRate: nextRate,
+      customModelPrices: nextPrices,
+    };
+    costPricesSig = nextSig;
+    localSet('ag-pulse-cost-prefs', JSON.stringify(costPreferences));
+    return changed;
+  };
   const headerQuota: HeaderQuotaController | null = surface
     ? null
     : new HeaderQuotaController({
@@ -168,9 +234,10 @@ export default function installAgPulseInlineWidget(): void {
       applyInlineFontScale(prefs.inlineFontScale);
     }
     const cardsChanged = applyCardVisibility(prefs);
+    const costChanged = applyCostPreferences(prefs);
     applyHeaderQuotaVisibility(prefs);
     usageDashboard?.syncPreferences?.(prefs);
-    if (renderIfChanged && cardsChanged && root) {
+    if (renderIfChanged && (cardsChanged || costChanged) && root) {
       if (polling.data) render();
       else {
         fit();
@@ -222,6 +289,10 @@ export default function installAgPulseInlineWidget(): void {
       themeController?.setHostTheme(hostTheme);
       headerQuota?.setHostTheme(hostTheme);
     },
+    onPrivacySync: (privacy) => {
+      latestPrivacy = privacy ?? null;
+      usageDashboard?.syncPrivacy?.(privacy);
+    },
   });
   polling.report('boot', { hostFound: true });
 
@@ -235,7 +306,9 @@ export default function installAgPulseInlineWidget(): void {
         applyInlineFontScale(value.inlineFontScale);
       }
       applyHeaderQuotaVisibility(value);
-      if (applyCardVisibility(value) && root) {
+      const costChanged = applyCostPreferences(value);
+      const cardsChanged = applyCardVisibility(value);
+      if ((cardsChanged || costChanged) && root) {
         if (polling.data) render();
         else {
           fit();
@@ -328,11 +401,14 @@ export default function installAgPulseInlineWidget(): void {
       hostLabel: surface?.usageHostLabel || 'Antigravity',
       guideDismissed: guide.usageGuideDismissed,
       initialPreferences: latestPreferences ?? polling.data?.preferences ?? null,
+      initialPrivacy: latestPrivacy ?? polling.data?.privacy ?? null,
       onPreferencesSaved: (prefs) => {
         latestPreferences = prefs;
         if ('inlineFontScale' in prefs) applyInlineFontScale(prefs.inlineFontScale);
+        const costChanged = applyCostPreferences(prefs);
         guide.sync(prefs);
         preferences.sync(prefs);
+        if (costChanged && root && polling.data) render();
       },
       onDismissGuide: async () => {
         const saved = await polling.setPreferences({ usageGuideDismissed: true });
@@ -343,6 +419,9 @@ export default function installAgPulseInlineWidget(): void {
       },
       onLanguage: (next) => preferences.choose(next),
       onRefresh: () => polling.refreshManually(() => cards.closeGroup()),
+      onAccountSwitched: (usage) => {
+        polling.applySwitchedUsage(usage);
+      },
     });
     return usageDashboard;
   }
@@ -474,6 +553,7 @@ export default function installAgPulseInlineWidget(): void {
       surface,
       language,
       cardVisibility,
+      costPreferences,
       onSelectGroup: (groupId, trigger) => {
         chosen = groupId;
         localSet('ag-pulse-group', chosen);
@@ -527,6 +607,7 @@ export default function installAgPulseInlineWidget(): void {
     pendingUsageOpen = null;
     pendingUsageFactoryLoad = null;
     latestPreferences = null;
+    latestPrivacy = null;
     polling.dispose();
     density.dispose(node);
     clearInterval(timerId);

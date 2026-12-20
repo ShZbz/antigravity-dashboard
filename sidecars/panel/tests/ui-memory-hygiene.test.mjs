@@ -456,8 +456,9 @@ test('panel-webview excludes eager usage-modal bundle and lazy-loads /usage-ui.j
   if (!panelCode) return;
   assert.doesNotMatch(panelCode, /usage-intro-history/);
   assert.doesNotMatch(panelCode, /录入远程用量/);
-  // Unminified slim panel bundle stays far below the ~470 KB eager-usage-modal size.
-  assert.ok(Buffer.byteLength(panelCode, 'utf8') < 300 * 1024, `Expected slim panel bundle < 300 KB, got ${Buffer.byteLength(panelCode, 'utf8')}`);
+  // Unminified slim panel bundle stays far below the ~470 KB eager-usage-modal size
+  // (~309 KB after B-v3 palette tokens + 3-slot sidebar ribbon).
+  assert.ok(Buffer.byteLength(panelCode, 'utf8') < 330 * 1024, `Expected slim panel bundle < 330 KB, got ${Buffer.byteLength(panelCode, 'utf8')}`);
 
   const doc = createFakeEventTarget('document');
   doc.readyState = 'complete';
@@ -1161,10 +1162,22 @@ test('UsageDayIndex caches per-day costs and heatmap delegates events + cleans u
   const page = createFakeEventTarget('div');
   const dialog = createFakeEventTarget('dialog');
   const heatEl = createFakeEventTarget('div');
+  const bottomSplitEl = createFakeEventTarget('section');
+  const modelsColEl = createFakeEventTarget('div');
+  modelsColEl.offsetWidth = 360;
+  const expandBtnEl = createFakeEventTarget('button');
+  const resetBtnEl = createFakeEventTarget('button');
+  const weekStageEl = createFakeEventTarget('div');
   const els = new Map([
     ['heat', heatEl],
-    ['months', createFakeEventTarget('div')],
-    ['weekdays', createFakeEventTarget('div')],
+    ['heat-months', createFakeEventTarget('div')],
+    ['heat-weekdays', createFakeEventTarget('div')],
+    ['heat-day-stage', createFakeEventTarget('div')],
+    ['heat-week-stage', weekStageEl],
+    ['heat-expand', expandBtnEl],
+    ['heat-reset', resetBtnEl],
+    ['bottom-split', bottomSplitEl],
+    ['models-col', modelsColEl],
     ['year', createFakeEventTarget('button')],
     ['year-menu', createFakeEventTarget('div')],
     ['selection-models', createFakeEventTarget('div')],
@@ -1185,13 +1198,17 @@ test('UsageDayIndex caches per-day costs and heatmap delegates events + cleans u
     year: '2026',
     heatMode: 'day',
     heatMetric: 'cost',
+    heatExpanded: false,
+    heatEndMonday: null,
+    overviewLockedRange: null,
     selected: null,
     anchor: '2026-11-27',
     customModelPrices: {},
   };
+  const textValues = new Map();
   const ctx = {
     $: (id) => els.get(id) || null,
-    text: () => {},
+    text: (id, val) => { textValues.set(id, val); },
     w: (_cn, en) => en,
     zh: () => false,
     full: (n) => String(n),
@@ -1212,35 +1229,133 @@ test('UsageDayIndex caches per-day costs and heatmap delegates events + cleans u
   );
   assert.equal(view.listenerCount('pointerdown'), 1);
 
+  // Default 16-week sliding ribbon renders 112 day cells with 0 per-button listeners.
   cellListenersAdded = 0;
   heatmap.renderHeat();
-  // Year menu buttons (1 year) may bind click, but 371 heatmap cells must bind 0 listeners!
-  const heatCellButtons = heatEl.children;
-  assert.ok(heatCellButtons.length >= 365, `Expected full year of cells, got ${heatCellButtons.length}`);
+  const ribbonCells = heatEl.children;
+  assert.equal(ribbonCells.length, 16 * 7, `Expected 16-week default ribbon (112 cells), got ${ribbonCells.length}`);
   assert.equal(
-    heatCellButtons.reduce((sum, btn) => sum + btn.allListeners().length, 0),
+    ribbonCells.reduce((sum, btn) => sum + btn.allListeners().length, 0),
     0,
-    'Heatmap day cells must have 0 per-button event listeners',
+    'Heatmap 16-week ribbon cells must have 0 per-button event listeners',
   );
 
-  // Delegated click selects the cell's bucket
-  const activeBtn = heatCellButtons.find((b) => b.dataset.from === '2026-11-27');
+  // Delegated click on the ribbon selects & locks the cell's bucket.
+  const activeBtn = ribbonCells.find((b) => b.dataset.from === '2026-11-27');
   assert.ok(activeBtn);
   activeBtn.closest = (sel) => (sel.includes('data-heat-idx') ? activeBtn : null);
   heatEl.dispatchEvent({ type: 'click', target: activeBtn });
   assert.equal(state.selected?.from, '2026-11-27');
   assert.equal(state.selected?.total, 2000);
+  assert.equal(state.overviewLockedRange?.from, '2026-11-27');
 
-  // Delegated pointerover shows tooltip
+  // Delegated pointerover shows tooltip.
   heatEl.dispatchEvent({ type: 'pointerover', target: activeBtn });
   assert.equal(shownTips.length, 1);
   assert.equal(shownTips[0].bucket.from, '2026-11-27');
 
-  // dispose() removes view pointerdown, window resize, page scroll, and #heat delegated listeners
+  // Expanding to full-year 365-day panorama still binds 0 per-button listeners.
+  expandBtnEl.dispatchEvent({ type: 'click' });
+  assert.equal(state.heatExpanded, true);
+  const fullYearCells = heatEl.children;
+  assert.ok(fullYearCells.length >= 365, `Expected full year of cells when expanded, got ${fullYearCells.length}`);
+  assert.equal(
+    fullYearCells.reduce((sum, btn) => sum + btn.allListeners().length, 0),
+    0,
+    'Expanded 365-day heatmap cells must have 0 per-button event listeners',
+  );
+
+  // dispose() removes view pointerdown, window resize, page scroll, and delegated heatmap listeners.
   heatmap.dispose();
   assert.equal(view.listenerCount('pointerdown'), 0);
   assert.equal(win.listenerCount('resize'), 0);
   assert.equal(page.listenerCount('scroll'), 0);
+  assert.equal(heatEl.listenerCount('click'), 0);
+  assert.equal(weekStageEl.listenerCount('click'), 0);
+  assert.equal(expandBtnEl.listenerCount('click'), 0);
+  assert.equal(resetBtnEl.listenerCount('click'), 0);
+
+  // Cross-tab isolation regression: Details tab switching to project/user dimension with a
+  // partial projectDayMap or stale state.selected must never blank out heatmap cells or show 0 req.
+  idx.rebuildProjects({
+    accountKey: 't',
+    from: '2026-11-27',
+    to: '2026-11-27',
+    projects: [],
+    days: [
+      {
+        date: '2026-11-27',
+        projects: {
+          'ws:demo': { total: 2000, requests: 4, uncached: 1000, cacheRead: 600, cacheWrite: 0, output: 400 },
+        },
+      },
+    ],
+    totalTokens: 2000,
+    requests: 4,
+    unknownTokens: 0,
+    unknownRequests: 0,
+    updatedAt: '2026-11-27T00:00:00Z',
+  });
+  const projectHeatmap = heatMod.createHeatmapController(
+    ctx,
+    idx,
+    tooltipStub,
+    () => ({
+      dimension: 'project',
+      modelViewMode: 'detailed',
+      disabledModels: new Set(['Claude Sonnet 4.6']),
+      disabledUsers: new Set(),
+      disabledProjects: new Set(),
+    }),
+    { modelColor: () => '#5b8ff9', sync: () => {} },
+  );
+  state.heatExpanded = false;
+  state.heatMode = 'day';
+  state.heatMetric = 'tokens';
+  state.overviewLockedRange = null;
+  state.selected = null;
+  projectHeatmap.renderHeat();
+  const prevDayBtn = heatEl.children.find((b) => b.dataset.from === '2026-11-26');
+  assert.ok(prevDayBtn, 'Expected 2026-11-26 cell in heatmap');
+  assert.notEqual(prevDayBtn.dataset.level, '0', 'Token heatmap must read full dayMap instead of partial projectDayMap');
+  prevDayBtn.closest = (sel) => (sel.includes('data-heat-idx') ? prevDayBtn : null);
+  const tipsBeforeProjectHover = shownTips.length;
+  heatEl.dispatchEvent({ type: 'pointerover', target: prevDayBtn });
+  assert.equal(shownTips.length, tipsBeforeProjectHover + 1);
+  assert.equal(shownTips.at(-1).bucket.total, 1000, 'Heatmap tooltip bucket must keep full day tokens');
+  assert.equal(shownTips.at(-1).bucket.requests, 2, 'Heatmap tooltip bucket must keep full day request count');
+  heatEl.dispatchEvent({ type: 'click', target: prevDayBtn });
+  assert.ok(
+    textValues.get('selection-value')?.includes('1000 Token') && textValues.get('selection-value')?.includes('2 req'),
+    `Heatmap selection bar must show real requests instead of 0 req: ${textValues.get('selection-value')}`,
+  );
+  // Stale state.selected (e.g. from pre-backfill snapshot or Details bar click) must recompute live from dayIndex.
+  state.selected = {
+    from: '2026-11-26',
+    to: '2026-11-26',
+    models: {},
+    modelVariants: {},
+    users: {},
+    legacyTokens: 0,
+    total: 0,
+    requests: 0,
+  };
+  projectHeatmap.showSelection();
+  assert.ok(
+    textValues.get('selection-value')?.includes('1000 Token') && textValues.get('selection-value')?.includes('2 req'),
+    `showSelection must recompute fresh totals instead of keeping stale 0-request selection: ${textValues.get('selection-value')}`,
+  );
+  assert.equal(state.selected.requests, 2, 'showSelection should refresh cached state.selected counts');
+  state.heatMode = 'week';
+  state.overviewLockedRange = null;
+  state.selected = null;
+  projectHeatmap.renderHeat();
+  assert.ok(
+    textValues.get('selection-value')?.includes('3000 Token'),
+    `Week-mode annual total must include full ledger days even when Details is in project dimension: ${textValues.get('selection-value')}`,
+  );
+  projectHeatmap.dispose();
+  assert.equal(view.listenerCount('pointerdown'), 0);
   assert.equal(heatEl.listenerCount('click'), 0);
 });
 
@@ -1263,4 +1378,244 @@ test('panel-webview subagent sources avoid raw innerHTML and inline HTML event h
   assert.equal(en.errorMessage('请先打开 Antigravity'), 'Open Antigravity to connect.');
   assert.equal(en.errorMessage('Antigravity 接口 GetUserStatus 返回 503'), 'Antigravity GetUserStatus returned HTTP 503.');
   assert.equal(en.errorMessage('未知错误'), 'Statistics are temporarily unavailable.');
+});
+
+test('heatmap preserves historical year & heatEndMonday across switching to a newer account and back; account-switcher uses single-trip includeSnapshot with switchSeq ordering', async (t) => {
+  const [heatCode, aggCode, switcherCode] = await Promise.all([
+    bundleTsModule(t, 'src/ui/usage-modal/heatmap.ts', 'cjs'),
+    bundleTsModule(t, 'src/ui/usage-modal/aggregator.ts', 'cjs'),
+    bundleTsModule(t, 'src/ui/usage-modal/account-switcher.ts', 'cjs'),
+  ]);
+  if (!heatCode || !aggCode || !switcherCode) return;
+
+  const makeDomGlobals = () => {
+    const doc = {
+      addEventListener() {},
+      removeEventListener() {},
+      createElement: (tag) => createFakeEventTarget(tag),
+      createDocumentFragment() {
+        const frag = { children: [], append(...items) { this.children.push(...items); } };
+        return frag;
+      },
+    };
+    const win = {
+      addEventListener() {},
+      removeEventListener() {},
+      innerWidth: 1200,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: () => ({}),
+    };
+    return { document: doc, window: win };
+  };
+
+  // 1. Heatmap preserves earlier heatEndMonday & year when switching through a newer-firstDate account
+  const dom1 = makeDomGlobals();
+  const { exports: aggMod } = loadCjsInSandbox(aggCode, 'aggregator-preserve.js', dom1);
+  const { exports: heatMod } = loadCjsInSandbox(heatCode, 'heatmap-preserve.js', dom1);
+  const idx = new aggMod.UsageDayIndex();
+  const nodes = new Map();
+  const getNode = (id, tag = 'div') => {
+    if (!nodes.has(id)) {
+      const el = createFakeEventTarget(tag);
+      el.id = id;
+      el.replaceChildren = (...items) => {
+        el.children.length = 0;
+        for (const it of items) {
+          if (it && Array.isArray(it.children) && it.nodeType !== 1) el.children.push(...it.children);
+          else if (it) el.children.push(it);
+        }
+      };
+      el.querySelector = () => null;
+      el.querySelectorAll = () => [];
+      nodes.set(id, el);
+    }
+    return nodes.get(id);
+  };
+  for (const id of ['heat', 'heat-months', 'heat-weekdays', 'heat-day-stage', 'heat-week-stage', 'heat-nav-group', 'bottom-split', 'models-col', 'year-menu']) getNode(id, 'div');
+  for (const id of ['year', 'heat-prev', 'heat-next', 'heat-expand', 'heat-reset']) getNode(id, 'button');
+
+  const olderAccountSnap = {
+    accountKey: 'acct-old',
+    viewScope: 'acct-old',
+    today: '2026-12-15',
+    firstDate: '2025-01-10',
+    days: [{ date: '2025-11-10', models: { m1: { uncached: 500, cacheRead: 0, cacheWrite: 0, output: 0, total: 500, requests: 1 } }, users: {}, hours: new Array(24).fill(0), legacyTokens: 0 }],
+    models: ['m1'],
+    users: [],
+    userMeta: {},
+  };
+  const newerAccountSnap = {
+    accountKey: 'acct-new',
+    viewScope: 'acct-new',
+    today: '2026-12-15',
+    firstDate: '2026-12-01',
+    days: [{ date: '2026-12-10', models: { m1: { uncached: 100, cacheRead: 0, cacheWrite: 0, output: 0, total: 100, requests: 1 } }, users: {}, hours: new Array(24).fill(0), legacyTokens: 0 }],
+    models: ['m1'],
+    users: [],
+    userMeta: {},
+  };
+
+  const state = {
+    value: olderAccountSnap,
+    tab: 'overview',
+    heatMode: 'day',
+    heatMetric: 'tokens',
+    heatEndMonday: '2025-12-01',
+    heatExpanded: false,
+    year: '2025',
+    selected: null,
+    overviewLockedRange: null,
+    customModelPrices: {},
+    costCurrency: 'USD',
+    costExchangeRate: 7.2,
+    disposed: false,
+  };
+  const view = createFakeEventTarget('div');
+  view.getElementById = (id) => nodes.get(id) ?? null;
+  const ctx = {
+    root: view,
+    dialog: createFakeEventTarget('dialog'),
+    view,
+    page: createFakeEventTarget('div'),
+    intro: createFakeEventTarget('section'),
+    options: { language: { language: 'en' }, setMarkup: (el, markup) => { el.markup = markup; } },
+    state,
+    $: (id) => nodes.get(id) ?? null,
+    text: () => {},
+    zh: () => false,
+    w: (_cn, en) => en,
+    full: (n) => String(n || 0),
+    compactNum: (n) => String(n || 0),
+    formatMoney: (u) => `$${u.toFixed(2)}`,
+  };
+  idx.rebuild(olderAccountSnap);
+  const heat = heatMod.createHeatmapController(ctx, idx, { show() {}, hide() {} });
+  heat.renderHeat();
+  assert.equal(state.heatEndMonday, '2025-12-01');
+  assert.equal(state.year, '2025');
+
+  // Switch to account whose firstDate is 2026-12-01: preserved historical window must NOT snap forward
+  state.value = newerAccountSnap;
+  idx.rebuild(newerAccountSnap);
+  heat.renderHeat();
+  assert.equal(state.heatEndMonday, '2025-12-01', 'Switching to a newer account must preserve historical heatEndMonday');
+  assert.equal(state.year, '2025', 'Switching to a newer account must preserve selected historical year');
+  assert.ok(nodes.get('year').dataset.years.split(',').includes('2025'), 'Year dropdown must keep preserved historical year');
+  assert.equal(nodes.get('heat-prev').disabled, true, 'Prev button disables at preserved historical floor');
+  assert.equal(nodes.get('heat-next').disabled, false, 'Next button stays enabled to move forward toward latest');
+  heat.dispose();
+
+  // 2. AccountSwitcher sends includeSnapshot:true, skips onRefresh when res.usage present, and drops stale out-of-order switch
+  const dom2 = makeDomGlobals();
+  const { exports: switcherMod } = loadCjsInSandbox(switcherCode, 'account-switcher-fast.js', dom2);
+  const swNodes = new Map();
+  const mk = (id, tag = 'div') => {
+    const el = createFakeEventTarget(tag);
+    el.id = id;
+    el.replaceChildren = (...items) => {
+      el.children.length = 0;
+      for (const it of items) {
+        if (it && Array.isArray(it.children) && it.nodeType !== 1) el.children.push(...it.children);
+        else if (it) el.children.push(it);
+      }
+    };
+    el.querySelector = () => null;
+    el.querySelectorAll = (sel) => {
+      if (sel.includes('role="option"') || sel.includes('account-option')) {
+        return el.children.filter((c) => c.dataset?.value !== undefined);
+      }
+      return [];
+    };
+    swNodes.set(id, el);
+    return el;
+  };
+  mk('account-picker', 'div');
+  mk('account-switcher', 'button');
+  mk('account-switcher-icon', 'span');
+  mk('account-switcher-label', 'span');
+  const menuEl = mk('account-menu', 'div');
+
+  const pendingResolvers = [];
+  const switchCalls = [];
+  let refreshCalls = 0;
+  const appliedUsages = [];
+
+  const swState = {
+    value: {
+      accountKey: 'all',
+      viewScope: 'all',
+      accounts: [
+        { id: 'all', name: 'All', active: true },
+        { id: 'acc-1', name: 'One', active: false },
+        { id: 'acc-2', name: 'Two', active: false },
+      ],
+      userMeta: {},
+    },
+    hideAccountInfo: false,
+    lastAccQueryKey: '',
+    disposed: false,
+  };
+  const swView = createFakeEventTarget('div');
+  swView.getElementById = (id) => swNodes.get(id) ?? null;
+  const swCtx = {
+    root: swView,
+    dialog: createFakeEventTarget('dialog'),
+    view: swView,
+    page: createFakeEventTarget('div'),
+    intro: createFakeEventTarget('section'),
+    options: {
+      language: { language: 'en' },
+      setMarkup: (el, m) => { el.markup = m; },
+      bridge: {
+        switchAccount: (input) => {
+          switchCalls.push(input);
+          return new Promise((resolve) => {
+            pendingResolvers.push({ account: input.account, resolve });
+          });
+        },
+      },
+      onRefresh: async () => { refreshCalls += 1; },
+    },
+    state: swState,
+    $: (id) => swNodes.get(id) ?? null,
+    text: () => {},
+    zh: () => false,
+    w: (_cn, en) => en,
+    full: String,
+    compactNum: String,
+    formatMoney: String,
+  };
+  const switcher = switcherMod.createAccountSwitcherController(swCtx, {
+    onSwitchedUsage: (usage) => {
+      appliedUsages.push(usage.viewScope);
+      swState.value = usage;
+    },
+  });
+  await switcher.sync();
+
+  const opt1 = menuEl.children.find((c) => c.dataset?.value === 'acc-1');
+  const opt2 = menuEl.children.find((c) => c.dataset?.value === 'acc-2');
+  assert.ok(opt1 && opt2);
+  opt1.closest = () => opt1;
+  opt2.closest = () => opt2;
+
+  // Click acc-1 then rapidly click acc-2 before acc-1 resolves
+  menuEl.dispatchEvent({ type: 'click', target: opt1 });
+  menuEl.dispatchEvent({ type: 'click', target: opt2 });
+  assert.equal(switchCalls.length, 2);
+  assert.equal(switchCalls[0].includeSnapshot, true);
+  assert.equal(switchCalls[1].includeSnapshot, true);
+
+  // Resolve acc-2 FIRST, then stale acc-1 SECOND: stale acc-1 must be dropped
+  pendingResolvers[1].resolve({ success: true, active: 'acc-2', activeAccount: 'acc-2', usage: { accountKey: 'acc-2', viewScope: 'acc-2' } });
+  await Promise.resolve();
+  await Promise.resolve();
+  pendingResolvers[0].resolve({ success: true, active: 'acc-1', activeAccount: 'acc-1', usage: { accountKey: 'acc-1', viewScope: 'acc-1' } });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.deepEqual(appliedUsages, ['acc-2'], 'Only latest switch response should apply; stale out-of-order response must be dropped');
+  assert.equal(refreshCalls, 0, 'Single-trip includeSnapshot response must skip full onRefresh');
+  switcher.dispose();
 });

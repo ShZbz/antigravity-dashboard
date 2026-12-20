@@ -2,17 +2,17 @@
 
 | 系统 | 安装 / 后台发现 | 验证范围 |
 | --- | --- | --- |
-| Windows | Node.js / Python / PowerShell，CIM 筛选 standalone + 单次 netstat / Get-NetTCPConnection PID 监听端口 | Windows 11 / 桌面 App 2.21.1、2.22.0、2.33.0、2.34.0、2.39.0（其中 2.39.0 已实机验证插件/Sidecar/MCP App 注册、`state: "mounted"` 运行时挂载与 `agy plugin validate --strict` 零告警）；真实对话上下文、合并悬浮卡、多模型环形图、子代理/Swarm 状态树、调用时间线、侧边栏齿轮设置、环境变量 RPC 额度与多账号账本已实机验证；CI 生命周期与数据测试 |
+| Windows | Node.js / Python / PowerShell，CIM 筛选 standalone + 单次 netstat / Get-NetTCPConnection PID 监听端口 | Windows 11 / 桌面 App 2.21.1、2.22.0、2.33.0、2.34.0、2.39.0、2.40.0（其中 2.39.0 已实机验证插件/Sidecar/MCP App 注册、`state: "mounted"` 运行时挂载与 `agy plugin validate --strict` 零告警；2.40.0 已适配 `draftCascadeIds` / `sidePanelV2/ensureDraftCascadeId` 草稿作用域侧边栏冷启动与 `hideAccountInfo` 宿主隐私单向同步）；真实对话上下文、合并悬浮卡、多模型环形图、子代理/Swarm 状态树、调用时间线、侧边栏齿轮设置、环境变量 RPC 额度与多账号账本已实机验证；CI 生命周期与数据测试 |
 | Linux | Node.js / Python3 / POSIX shell，当前用户 `/proc` + TCP/TCP6 socket inode | Ubuntu CI 原生端口测试、安装生命周期、官方 2.21.1 资源与 SDK 检查；完整登录 App GUI 待用户实机验证 |
 | macOS | Node.js / Python3 / POSIX shell，当前用户 `ps` + `lsof` PID 所属端口 | macOS CI 原生端口测试、安装生命周期、官方 2.21.1 资源与 SDK 检查；完整登录 App GUI 待用户实机验证 |
 
-上表面向 **Antigravity 桌面 App 2.21.1 – 2.39.0**（含 2.33.0 默认关闭调试端口下的纯侧边栏用法统计入口与可选桌面快捷方式调试开关、2.34.0 环境变量本地 RPC 凭据恢复 / 无凭据本地 SQLite 直读兜底 / MCP Apps 全页 **Token Usage** 大盘，以及 2.39.0 新版左侧栏可折叠 **Plugins → Token Usage** 分区入口与面向 **Gemini Enterprise / Pay As You Go** 计划开放的 MCP Apps，受组织 MCP 策略控制）。尽管 2.39.0 已支持 Agent Plugins 1.1.0（当前上游仍为 Working Draft），本插件刻意保留 Antigravity 原生清单（`$schema: "https://antigravity.google/schemas/v1/plugin.json"` + `mcp_config.json` + `sidecars/panel/sidecar.json`），以避免旧版 App 与 CLI（如 `agy 1.5.20`）直接跳过 `1.1.0` 清单。CLI 使用独立 `statusLine` 适配；独立 Antigravity IDE 使用专用 VSIX。VS Code、Visual Studio、JetBrains、Zed、Xcode 中的 Antigravity 扩展以及 iOS 尚未兼容。Linux/macOS 官方资源检查固定为桌面 App 2.21.1，不等同于验证 IDE 或其 2.22.0 登录界面。
+上表面向 **Antigravity 桌面 App 2.21.1 – 2.40.0**（含 2.33.0 默认关闭调试端口下的纯侧边栏用法统计入口与可选桌面快捷方式调试开关、2.34.0 环境变量本地 RPC 凭据恢复 / 无凭据本地 SQLite 直读兜底 / MCP Apps 全页 **Token Usage** 大盘、2.39.0 新版左侧栏可折叠 **Plugins → Token Usage** 分区入口与面向 **Gemini Enterprise / Pay As You Go** 计划开放的 MCP Apps，以及 2.40.0 首页/新建会话 `draftCascadeIds` 草稿作用域侧边栏派发与 `<profile>/app_storage.json` `hideAccountInfo` 隐私模式单向只读同步）。尽管 2.39.0+ 已支持 Agent Plugins 1.1.0（当前上游仍为 Working Draft），本插件刻意保留 Antigravity 原生清单（`$schema: "https://antigravity.google/schemas/v1/plugin.json"` + `mcp_config.json` + `sidecars/panel/sidecar.json`），以避免旧版 App 与 CLI（如 `agy 1.5.20`）直接跳过 `1.1.0` 清单。CLI 使用独立 `statusLine` 适配；独立 Antigravity IDE 使用专用 VSIX。VS Code、Visual Studio、JetBrains、Zed、Xcode 中的 Antigravity 扩展以及 iOS 尚未兼容。Linux/macOS 官方资源检查固定为桌面 App 2.21.1，不等同于验证 IDE 或其 2.22.0 登录界面。
 
 自 **v0.11.0** 起，生命周期管理统一采用原生 Node.js（`node manage.mjs <action>`，或通过 `./install.ps1` / `sh install.sh` / `python manage.py <action>` 薄转发脚本自动调用本机 Node.js 20+ 或宿主内置 `ELECTRON_RUN_AS_NODE=1`；离线自更新事务仍保留原生 Python `compat/update-worker.py`），零第三方 npm / pip 运行时依赖。自 **v0.12.0** 起，可选原生 Rust 加速模块（`sidecars/panel/pulse-accel*.node` 与独立 CLI 二进制 `ag-pulse-statusline`）在可用时自动启用；未编译原生模块或设置 `PULSE_DISABLE_NATIVE_ACCEL=1` 时自动无缝回退至纯 TypeScript 实现。后台使用宿主 Node，内嵌桥接需原生 WebSocket，建议 Node 20+ / 24。官方系统要求见 [Antigravity 下载页](https://antigravity.google/download)。
 
 ## Antigravity 自带 IDE
 
-专用包为 `antigrative-dashboard-ide-0.12.10.vsix`，安装入口与桌面 App 独立。
+专用包为 `antigrative-dashboard-ide-0.13.0.vsix`，安装入口与桌面 App 独立。
 Windows 11 / IDE 2.5.5（VS Code base 1.107.0）已用真实对话验证速率、缓存、上下文、重启历史恢复和窄宽布局（官方独立 IDE 已更新至 2.10.0，2.5.5 之后版本待进一步实机验证）。
 Linux/macOS 的 IDE 进程筛选、端口归属、安装打包（含解包 Node 入口冒烟测试）和 Trusted Types 浏览器 fixture 纳入 CI；登录后的 IDE GUI 仍待实机验收。
 当前仅支持默认用户 profile；私有 Preact/DOM 或 RPC 变化可能需要适配，不能保证未来 IDE 版本无需维护。
@@ -61,7 +61,7 @@ Linux/macOS 的 IDE 进程筛选、端口归属、安装打包（含解包 Node 
 
 三系统共用同一套合并布局和 V4 桥接协议。每个宿主后台具有独立实例标识与绑定；data 目录中的 `active-sidecar.json` 由新实例原子接管，旧实例每 2 秒检测接管后解绑退出。启动接管用短期文件锁串行化，异常退出的锁可恢复；不终止无关 PID。
 
-内嵌悬浮卡与侧边栏多模型额度弹出卡均通过浏览器原生 popover 顶层展示（侧边栏支持 CSS Anchor Positioning 并保留视口回退定位），避免输入区或容器裁剪导致按钮遮挡；不支持该 API 的旧宿主回退为普通固定定位。侧边栏通过 `@container sidebar` 容器查询随面板自身宽度自适应布局，控件、卡片、图表与配额菜单自动跟随宿主深浅主题与自定义 `--primary`、`--background`、`--foreground` 颜色并校正对比度。
+内嵌悬浮卡、侧边栏多模型额度弹出卡以及用量统计页的账号/设置下钻菜单均通过浏览器原生 `popover="manual"` 顶层展示（支持 CSS Anchor Positioning 与视口回退定位，并防预滚动误关），避免输入区或容器裁剪导致按钮遮挡；不支持该 API 的旧宿主回退为普通固定定位。侧边栏与用量页采用 B-v3 开放画布与 `@container sidebar` 容器查询自适应宽度，控件、卡片、图表与配额菜单自动跟随宿主深浅主题与 **微光蓝紫 / 素雅单色** WCAG AA 色板；Pro 与 `.antigravity-vertex` 隔离实例各自按严格白名单只读解析 `<profile>/app_storage.json` 中的 `hideAccountInfo`，实现宿主「Hide name and email」隐私模式实时单向同步。
 
 汉化与子代理兼容：通过 WAI-ARIA 可编辑语义、稳定 `data-testid` 与最近 `[data-cascade-id]` 作用域定位主对话与多级子代理输入区；完整数值放不下时通过 240ms WAAPI 动画平滑降级为三个图标，发生实际可见碰撞时安全隐藏。
 

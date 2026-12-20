@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isNativeAccelAvailable } from '../../../src/platform/native-bridge.ts';
+import { isNativeAccelAvailable, releaseNativeCaches } from '../../../src/platform/native-bridge.ts';
 import { UsageLedger } from '../usage.mjs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
@@ -143,6 +143,12 @@ test('Stage 8B-2: cold build creates ledger-compact-v1.bin, warm hit skips JSON 
   assert.equal(multiDay.users[beta].models['Gemini 3.8']?.total, 400);
   assert.equal(multiDay.users[beta].models['Gemini 2.5 Pro']?.total, 40);
   assert.equal(multiDay.users.legacy.models['Gemini 3.8']?.total, 250);
+  assert.equal(multiDay.hourModels['10']?.['Gemini 3.8']?.total, 650);
+  assert.equal(multiDay.hourModels['10']?.['Gemini 3.8']?.requests, 2);
+  assert.equal(multiDay.hourModels['12']?.['Gemini 2.5 Pro']?.total, 40);
+  assert.equal(multiDay.hourModels['13']?.['manual-pro']?.total, 150);
+  assert.equal(multiDay.hourModels['0'], undefined);
+  assert.deepEqual(allSnap.todayHourModels, multiDay.hourModels);
 
   const alphaSnap = await assertNativeMatchesTs(dir, alpha, nowMs, opts);
   const alphaDay = alphaSnap.days.find((d) => d.date === '2026-10-11');
@@ -316,5 +322,98 @@ test('Stage 8B-2: dirtyRelPaths preserves unscanned scope & resolves relative PU
   await ledger.summary(scopeB, Date.parse('2026-10-11T10:00:00Z'));
   if (isNativeAccelAvailable()) {
     assert.equal(ledger.dirtyRelPaths.has(dirtyBRel), false);
+  }
+});
+
+test('Stage 8B-3: >=32-file multi-scope u64 bitmask dedup matches TS 100% and incremental async persist flushes cleanly on full release', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-stage8b-async-'));
+  t.after(async () => {
+    releaseNativeCaches('full');
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const scopeA = sha('bitmask-a@example.test');
+  const scopeB = sha('bitmask-b@example.test');
+  const scopeC = sha('bitmask-c@example.test');
+  const knownAccounts = {
+    [scopeA]: { email: 'bitmask-a@example.test', name: 'A', primary: true },
+    [scopeB]: { email: 'bitmask-b@example.test', name: 'B', primary: false },
+    [scopeC]: { email: 'bitmask-c@example.test', name: 'C', primary: false },
+  };
+  const opts = { knownAccounts, timeZone: 'Asia/Shanghai', source: 'desktop-local' };
+  const ledger = new UsageLedger(dir, opts);
+  await ledger.registerAccount(scopeA, { email: 'bitmask-a@example.test', primary: true, addedAt: 1000 });
+  await ledger.registerAccount(scopeB, { email: 'bitmask-b@example.test', primary: false, addedAt: 2000 });
+  await ledger.registerAccount(scopeC, { email: 'bitmask-c@example.test', primary: false, addedAt: 3000 });
+
+  // Seed 36 files across 3 scopes (> ASYNC_PERSIST_MIN_ENTRIES = 32), including cross-scope duplicate records
+  for (let i = 0; i < 36; i++) {
+    const convId = `${String(i + 1).padStart(8, '0')}-2222-4222-8222-222222222222`;
+    const targetScope = i < 14 ? scopeA : i < 26 ? scopeB : scopeC;
+    await ledger.ingest(
+      targetScope,
+      convId,
+      rawDoc({
+        time: `2026-10-${String((i % 20) + 1).padStart(2, '0')}T06:00:00Z`,
+        responseId: `bm-req-${i}`,
+        inputTokens: 100 + i * 10,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      }),
+    );
+  }
+  // Cross-scope shared duplicate (unowned -> legacy in 'all', primary in single-scope) + owned override
+  const dupConv = 'aaaaaaaa-2222-4222-8222-222222222222';
+  const ownConv = 'bbbbbbbb-2222-4222-8222-222222222222';
+  await ledger.ingest(scopeA, dupConv, rawDoc({ responseId: 'bm-dup', inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  await ledger.ingest(scopeB, dupConv, rawDoc({ responseId: 'bm-dup', inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  await ledger.ingest(scopeA, ownConv, rawDoc({ responseId: 'bm-own', inputTokens: 600, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  await ledger.ingest(scopeC, ownConv, rawDoc({ responseId: 'bm-own', inputTokens: 600, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  await ledger.registerOwnership(ownConv, scopeC, { overwrite: true });
+
+  const nowMs = Date.parse('2026-10-25T10:00:00Z');
+  // Cold build: creates ledger-compact-v1.bin synchronously and matches TS across every scope
+  const coldAll = await assertNativeMatchesTs(dir, 'all', nowMs, opts);
+  await assertNativeMatchesTs(dir, scopeA, nowMs, opts);
+  await assertNativeMatchesTs(dir, scopeB, nowMs, opts);
+  await assertNativeMatchesTs(dir, scopeC, nowMs, opts);
+  assert.equal(coldAll.legacyTokens, 500);
+
+  if (process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1' && isNativeAccelAvailable()) {
+    assert.equal(existsSync(join(dir, 'ledger-compact-v1.bin')), true);
+
+    // Mutate 1 file to trigger incremental async persist (>= 32 entries with valid existing bin)
+    const mutatedConv = '00000001-2222-4222-8222-222222222222';
+    await ledger.ingest(
+      scopeA,
+      mutatedConv,
+      rawDoc({
+        time: '2026-10-01T06:00:00Z',
+        responseId: 'bm-req-0',
+        inputTokens: 999,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      }),
+    );
+
+    const updatedAll = await ledger.summary('all', nowMs);
+    assert.equal(updatedAll.totalTokens, coldAll.totalTokens + (999 - 100));
+
+    // Immediate subsequent switch reads updated in-memory cache consistently even while async write may be in flight
+    const updatedA = await ledger.summary(scopeA, nowMs);
+    const tsA = await withNativeDisabled(async () => new UsageLedger(dir, opts).summary(scopeA, nowMs));
+    assert.deepEqual(updatedA, tsA);
+
+    // Full release must flush & join the background persist before clearing memory
+    releaseNativeCaches('full');
+
+    // Fresh UsageLedger reloads from the updated ledger-compact-v1.bin on disk without rewriting it
+    const stBefore = await stat(join(dir, 'ledger-compact-v1.bin'));
+    const reloaded = await new UsageLedger(dir, opts).summary('all', nowMs);
+    assert.deepEqual(reloaded, updatedAll);
+    const stAfter = await stat(join(dir, 'ledger-compact-v1.bin'));
+    assert.equal(stAfter.mtimeNs, stBefore.mtimeNs, 'Flushed bin must already include the incremental update');
   }
 });

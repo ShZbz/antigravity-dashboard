@@ -1,5 +1,6 @@
 import { App } from './sep1865-client.ts';
 import type {
+  HostPrivacyConfig,
   HostThemeConfig,
   LanguageCode,
   PreferencesSnapshot,
@@ -42,7 +43,7 @@ function ensureHostElement(): HTMLElement {
 }
 
 const STATUS_STYLE = `
-.mcp-usage-status{display:grid;place-items:center;height:100%;padding:24px;box-sizing:border-box;background:var(--pulse-background,#1c1d1f);color:var(--pulse-muted,#adb2ba);font:13px/1.5 var(--pulse-font,system-ui,-apple-system,sans-serif);text-align:center}
+.mcp-usage-status{position:fixed;inset:0;z-index:20;display:grid;place-items:center;height:100%;padding:24px;box-sizing:border-box;background:var(--pulse-background,#1c1d1f);color:var(--pulse-muted,#adb2ba);font:13px/1.5 var(--pulse-font,system-ui,-apple-system,sans-serif);text-align:center}
 .mcp-usage-status[hidden]{display:none}
 .mcp-usage-status-card{display:flex;flex-direction:column;align-items:center;gap:12px;max-width:420px}
 .mcp-usage-status-msg{color:var(--pulse-foreground,#e1e3e7)}
@@ -84,18 +85,29 @@ function initMcpUsageApp(): void {
   const bridge = createMcpUsageBridge(app);
 
   let dashboard: UsageDashboardHandle | null = null;
+  let hasOpenedDashboard = false;
   let currentUsage: UsageSummarySnapshot | null = null;
   let currentPrefs: PreferencesSnapshot | null = null;
+  let currentPrivacy: HostPrivacyConfig | null = null;
   let explicitLanguageSet = false;
   let sawToolInput = false;
+  let disposed = false;
   let snapshotPromise: Promise<void> | null = null;
+  let hostStatePromise: Promise<void> | null = null;
+  let lastHostStateAt = 0;
+  let hostStateTimer: ReturnType<typeof setInterval> | null = null;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   const w = (zh: string, en: string): string => (i18n.language === 'zh-CN' ? zh : en);
 
   const renderStatus = (mode: 'loading' | 'empty' | 'error', detail?: string): void => {
-    if (dashboard) {
+    if (hasOpenedDashboard) {
       statusWrap.hidden = true;
+      return;
+    }
+    if (mode === 'loading' && dashboard?.showWaiting) {
+      statusWrap.hidden = true;
+      dashboard.showWaiting(w('正在加载 Token 用量统计…', 'Loading token usage dashboard…'));
       return;
     }
     statusWrap.hidden = false;
@@ -113,10 +125,14 @@ function initMcpUsageApp(): void {
     }
   };
 
-  const syncPreferences = (prefs?: PreferencesSnapshot | null, hostLocale?: string | null): void => {
+  const syncPreferences = (
+    prefs?: PreferencesSnapshot | null,
+    hostLocale?: string | null,
+    opts?: { skipThemeStyle?: boolean },
+  ): void => {
     if (!prefs || 'error' in prefs) return;
     currentPrefs = prefs;
-    if ('themeStyle' in prefs) {
+    if (!opts?.skipThemeStyle && 'themeStyle' in prefs) {
       themeBridge.setThemeStyle(resolveThemeStyle(prefs.themeStyle));
     }
     if (prefs.language === 'zh-CN' || prefs.language === 'en') {
@@ -132,76 +148,114 @@ function initMcpUsageApp(): void {
     }
   };
 
+  const applyHostPrivacy = (privacy?: HostPrivacyConfig | null): void => {
+    if (privacy === undefined) return;
+    currentPrivacy = privacy ?? null;
+    dashboard?.syncPrivacy?.(currentPrivacy);
+  };
+
+  const ensureDashboard = (): UsageDashboardHandle => {
+    if (dashboard) return dashboard;
+    const validPrefs = currentPrefs && !('error' in currentPrefs) ? currentPrefs : undefined;
+    dashboard = createUsageDashboard({
+      root: shadowRoot,
+      language: i18n,
+      setMarkup,
+      displayMode: 'fullpage',
+      hostLabel: 'Antigravity',
+      bridge,
+      initialPreferences: validPrefs,
+      initialPrivacy: currentPrivacy,
+      guideDismissed: Boolean(validPrefs?.usageGuideDismissed),
+      onDismissGuide: async () => {
+        const saved = await bridge.setPreferences({ usageGuideDismissed: true });
+        if ('error' in saved) throw new Error(saved.error);
+        syncPreferences(saved, app.getHostContext()?.locale);
+      },
+      onLanguage: async (next) => {
+        explicitLanguageSet = true;
+        i18n.setLanguage(next);
+        if (currentUsage) dashboard?.update(currentUsage);
+        try {
+          const saved = await bridge.setPreferences({ language: next });
+          if (!('error' in saved)) syncPreferences(saved, app.getHostContext()?.locale);
+        } catch {
+          // Keep responsive local language switch if preference write fails transiently.
+        }
+      },
+      onRefresh: async () => {
+        const snap = await bridge.getSnapshot({ force: true });
+        const hasTheme = snap.theme !== undefined;
+        const validSnapPrefs = snap.preferences && !('error' in snap.preferences) ? snap.preferences : null;
+        const hasStyle = Boolean(validSnapPrefs && 'themeStyle' in validSnapPrefs);
+        if (hasTheme || hasStyle) {
+          themeBridge.applyBatch({
+            ...(hasTheme ? { hostTheme: (snap.theme ?? null) as HostThemeConfig | null } : {}),
+            ...(hasStyle ? { themeStyle: resolveThemeStyle(validSnapPrefs?.themeStyle) } : {}),
+          });
+        }
+        if (snap.privacy !== undefined) applyHostPrivacy(snap.privacy);
+        if (snap.preferences) {
+          syncPreferences(snap.preferences, app.getHostContext()?.locale, { skipThemeStyle: hasStyle });
+        }
+        if (snap.usage) {
+          currentUsage = snap.usage;
+          dashboard?.update(snap.usage);
+        }
+      },
+      onAccountSwitched: (usage) => {
+        currentUsage = usage;
+      },
+      onPreferencesSaved: (saved) => {
+        syncPreferences(saved, app.getHostContext()?.locale);
+      },
+    });
+    return dashboard;
+  };
+
   const applySnapshot = (payload: McpInitialSnapshot): void => {
-    if (payload.theme !== undefined) {
-      themeBridge.setHostTheme((payload.theme ?? null) as HostThemeConfig | null);
+    const validPrefs =
+      payload.preferences && !('error' in payload.preferences) ? payload.preferences : null;
+    const hasTheme = payload.theme !== undefined;
+    const hasStyle = Boolean(validPrefs && 'themeStyle' in validPrefs);
+    if (hasTheme || hasStyle) {
+      themeBridge.applyBatch({
+        ...(hasTheme ? { hostTheme: (payload.theme ?? null) as HostThemeConfig | null } : {}),
+        ...(hasStyle ? { themeStyle: resolveThemeStyle(validPrefs?.themeStyle) } : {}),
+      });
+    }
+    if (payload.privacy !== undefined) {
+      applyHostPrivacy(payload.privacy);
     }
     if (payload.preferences) {
-      syncPreferences(payload.preferences, app.getHostContext()?.locale);
+      syncPreferences(payload.preferences, app.getHostContext()?.locale, { skipThemeStyle: hasStyle });
     }
     if (!payload.usage) {
-      if (!dashboard) renderStatus('empty');
+      if (!hasOpenedDashboard) renderStatus('empty');
       return;
     }
 
     currentUsage = payload.usage;
     statusWrap.hidden = true;
-    if (!dashboard) {
-      const validPrefs = currentPrefs && !('error' in currentPrefs) ? currentPrefs : undefined;
-      dashboard = createUsageDashboard({
-        root: shadowRoot,
-        language: i18n,
-        setMarkup,
-        displayMode: 'fullpage',
-        hostLabel: 'Antigravity',
-        bridge,
-        initialPreferences: validPrefs,
-        guideDismissed: Boolean(validPrefs?.usageGuideDismissed),
-        onDismissGuide: async () => {
-          const saved = await bridge.setPreferences({ usageGuideDismissed: true });
-          if ('error' in saved) throw new Error(saved.error);
-          syncPreferences(saved, app.getHostContext()?.locale);
-        },
-        onLanguage: async (next) => {
-          explicitLanguageSet = true;
-          i18n.setLanguage(next);
-          if (currentUsage) dashboard?.update(currentUsage);
-          try {
-            const saved = await bridge.setPreferences({ language: next });
-            if (!('error' in saved)) syncPreferences(saved, app.getHostContext()?.locale);
-          } catch {
-            // Keep responsive local language switch if preference write fails transiently.
-          }
-        },
-        onRefresh: async () => {
-          const snap = await bridge.getSnapshot({ force: true });
-          if (snap.theme !== undefined) themeBridge.setHostTheme(snap.theme ?? null);
-          if (snap.preferences) syncPreferences(snap.preferences, app.getHostContext()?.locale);
-          if (snap.usage) {
-            currentUsage = snap.usage;
-            dashboard?.update(snap.usage);
-          }
-        },
-        onPreferencesSaved: (saved) => {
-          syncPreferences(saved, app.getHostContext()?.locale);
-        },
-      });
-      dashboard.open(currentUsage, null);
+    const activeDashboard = ensureDashboard();
+    if (!hasOpenedDashboard) {
+      hasOpenedDashboard = true;
+      activeDashboard.open(currentUsage, null);
     } else {
-      dashboard.update(currentUsage);
+      activeDashboard.update(currentUsage);
     }
   };
 
   const loadSnapshot = (force = false): Promise<void> => {
     if (snapshotPromise && !force) return snapshotPromise;
-    if (!dashboard) renderStatus('loading');
+    if (!hasOpenedDashboard) renderStatus('loading');
     const pending = bridge
       .getSnapshot(force ? { force: true } : undefined)
       .then((snap) => {
         applySnapshot(snap);
       })
       .catch((err) => {
-        if (!dashboard) {
+        if (!hasOpenedDashboard) {
           const msg = err instanceof Error ? err.message : String(err || '');
           renderStatus('error', msg);
         }
@@ -224,10 +278,62 @@ function initMcpUsageApp(): void {
     }
   };
 
+  const syncHostState = (force = false): void => {
+    if (disposed || hostStatePromise) return;
+    const now = Date.now();
+    if (!force && now - lastHostStateAt < 800) return;
+    lastHostStateAt = now;
+    const pending = bridge
+      .getHostState()
+      .then((res) => {
+        if (disposed || !res) return;
+        if (res.theme !== undefined) {
+          themeBridge.setHostTheme((res.theme ?? null) as HostThemeConfig | null);
+        }
+        if (res.privacy !== undefined) {
+          applyHostPrivacy(res.privacy);
+        }
+      })
+      .catch(() => {
+        // Non-fatal; next poll or refresh will reconcile host state.
+      })
+      .finally(() => {
+        if (hostStatePromise === pending) hostStatePromise = null;
+      });
+    hostStatePromise = pending;
+  };
+
+  const stopHostStatePolling = (): void => {
+    if (hostStateTimer !== null) {
+      clearInterval(hostStateTimer);
+      hostStateTimer = null;
+    }
+  };
+
+  const startHostStatePolling = (): void => {
+    if (disposed || document.hidden || hostStateTimer !== null) return;
+    hostStateTimer = setInterval(() => {
+      if (!document.hidden) syncHostState(false);
+    }, 5000);
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.hidden) {
+      stopHostStatePolling();
+    } else {
+      startHostStatePolling();
+      syncHostState(false);
+    }
+  };
+
+  const onWindowFocus = (): void => {
+    if (!document.hidden) syncHostState(false);
+  };
+
   // Register all MCP App handlers BEFORE app.connect() so initial notifications are never missed.
   app.ontoolinput = () => {
     sawToolInput = true;
-    if (!dashboard) renderStatus('loading');
+    if (!hasOpenedDashboard) renderStatus('loading');
   };
 
   app.ontoolresult = (result) => {
@@ -235,7 +341,7 @@ function initMcpUsageApp(): void {
     try {
       const payload = unwrapMcpToolPayload(result) as McpOpenDashboardResult | null;
       if (payload && payload.ok === false) {
-        if (!dashboard) renderStatus('error', payload.error);
+        if (!hasOpenedDashboard) renderStatus('error', payload.error);
         return;
       }
       if (payload?.initial) {
@@ -245,7 +351,7 @@ function initMcpUsageApp(): void {
         void loadSnapshot(false);
       }
     } catch (err) {
-      if (!dashboard) {
+      if (!hasOpenedDashboard) {
         renderStatus('error', err instanceof Error ? err.message : String(err || ''));
       }
     }
@@ -253,7 +359,7 @@ function initMcpUsageApp(): void {
 
   app.ontoolcancelled = (params) => {
     clearFallbackTimer();
-    if (!dashboard) {
+    if (!hasOpenedDashboard) {
       renderStatus('error', params?.reason || w('加载已取消。', 'Dashboard load cancelled.'));
     }
   };
@@ -272,7 +378,12 @@ function initMcpUsageApp(): void {
   };
 
   const cleanup = (): void => {
+    disposed = true;
+    hasOpenedDashboard = false;
     clearFallbackTimer();
+    stopHostStatePolling();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('focus', onWindowFocus);
     dashboard?.dispose();
     dashboard = null;
     themeBridge.dispose();
@@ -288,17 +399,24 @@ function initMcpUsageApp(): void {
     void app.close();
   });
 
+  // Start SEP-1865 handshake first, then overlap Shadow DOM & CSS pre-mount with backend data fetch.
+  const connectPromise = app.connect();
+  ensureDashboard();
   renderStatus('loading');
 
-  void app
-    .connect()
+  void connectPromise
     .then(() => {
+      if (disposed) return;
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      window.addEventListener('focus', onWindowFocus);
+      startHostStatePolling();
       const hostCtx = app.getHostContext();
       themeBridge.applyHostContext(hostCtx);
       const hasSavedLang =
         currentPrefs && !('error' in currentPrefs) && (currentPrefs.language === 'zh-CN' || currentPrefs.language === 'en');
       if (hostCtx?.locale && !hasSavedLang && !explicitLanguageSet) {
         i18n.setLanguage(detectLocaleLanguage(hostCtx.locale));
+        if (!hasOpenedDashboard) renderStatus('loading');
       }
       if (!currentUsage && !snapshotPromise) {
         fallbackTimer = setTimeout(() => {
@@ -306,12 +424,12 @@ function initMcpUsageApp(): void {
           if (!currentUsage && !snapshotPromise) {
             void loadSnapshot(false);
           }
-        }, sawToolInput ? 1500 : 250);
+        }, sawToolInput ? 1500 : 80);
       }
     })
     .catch((err) => {
       clearFallbackTimer();
-      if (!dashboard) {
+      if (!hasOpenedDashboard) {
         renderStatus('error', err instanceof Error ? err.message : String(err || ''));
       }
     });

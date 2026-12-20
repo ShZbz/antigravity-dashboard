@@ -426,9 +426,17 @@ test('addManualUsage rejects negative and invalid numeric token fields without w
  assert.equal((await ledger.summary(account)).unreadableFiles,0);
 });
 
-test('baseModelName formats gemini-4-neon as Gemini 4 Neon',()=>{
- assert.equal(baseModelName('gemini-4-neon'),'Gemini 4 Neon');
- assert.equal(baseModelName('gemini-4-neon-high'),'Gemini 4 Neon');
- assert.equal(baseModelName('gemini-4-neon-xhigh'),'Gemini 4 Neon');
- assert.equal(baseModelName('Gemini 4 Neon (High)'),'Gemini 4 Neon');
+test('baseModelName merges legacy Gemini 4 and current element models cleanly while preserving Orchestrator labels',()=>{
+ assert.equal(baseModelName('gemini-4-neon'),'Gemini Neon');
+ assert.equal(baseModelName('gemini-4-neon-high'),'Gemini Neon');
+ assert.equal(baseModelName('gemini-4-neon-xhigh'),'Gemini Neon');
+ assert.equal(baseModelName('Gemini 4 Neon (High)'),'Gemini Neon');
+ assert.equal(baseModelName('Gemini Neon (Extra)'),'Gemini Neon');
+ assert.equal(baseModelName('gemini-neon-s'),'Gemini Neon');
+ assert.equal(baseModelName('gemini-4-carbon-c'),'Gemini Carbon');
+ assert.equal(baseModelName('Gemini Helium (Minimal)'),'Gemini Helium');
+ assert.equal(baseModelName('gemini-helium-minimal'),'Gemini Helium');
+ assert.equal(baseModelName('gemini-helium-c'),'Gemini Helium');
+ assert.equal(baseModelName('Gemini 4 Hydrogen (Orchestrator)'),'Gemini Hydrogen');
+ assert.equal(baseModelName('Orchestrator (Argon)'),'Orchestrator (Argon)');
 });

@@ -2,12 +2,14 @@
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type {
+  HostPrivacyConfig,
   HostThemeConfig,
   PreferencesSnapshot,
   UsageSummarySnapshot,
 } from '../contracts/index.ts';
 import type { PlatformPaths } from '../platform/paths.ts';
 import type { PreferencesStore } from '../platform/preferences-store.ts';
+import { sortUsageUserKeys } from '../shared/account-order.ts';
 import type { DesktopUsage, DesktopUsageStore, UsageLedger } from '../telemetry/ledger/index.ts';
 import type { MetricsStore } from '../telemetry/store/index.ts';
 import {
@@ -68,6 +70,7 @@ export interface PulseMcpBackendOptions {
   store?: MetricsStore;
   usage?: DesktopUsage;
   readTheme?: () => Promise<HostThemeConfig>;
+  readPrivacy?: () => Promise<HostPrivacyConfig>;
   profileDir?: string;
   now?: () => number;
   idleDisposeMs?: number | null;
@@ -211,10 +214,10 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
 
   const tryProxy = async <T>(
     invoke: (proxy: SidecarProxyClient) => Promise<SidecarProxyResult<T>>,
-  ): Promise<{ hit: true; data: T } | { hit: false }> => {
+  ): Promise<{ hit: true; data: T; rawBytes?: number } | { hit: false }> => {
     if (!sidecarProxy) return { hit: false };
     const res = await invoke(sidecarProxy);
-    if (res.ok) return { hit: true, data: res.data };
+    if (res.ok) return { hit: true, data: res.data, rawBytes: res.rawBytes };
     if (!res.fallback) throw new Error(res.error);
     return { hit: false };
   };
@@ -309,6 +312,18 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
     const [{ readHostTheme }, p] = await Promise.all([loadThemeModule(), getPaths()]);
     return readHostTheme({ file: p.pluginConfig });
   };
+  const getPrivacy = async (): Promise<HostPrivacyConfig> => {
+    if (options.readPrivacy) return options.readPrivacy();
+    const [{ readHostPrivacy }, p] = await Promise.all([loadThemeModule(), getPaths()]);
+    return readHostPrivacy({ file: join(p.profile, 'app_storage.json') });
+  };
+  const getHostState = async (): Promise<{
+    theme: HostThemeConfig;
+    privacy: HostPrivacyConfig;
+  }> => {
+    const [theme, privacy] = await Promise.all([getTheme(), getPrivacy()]);
+    return { theme, privacy };
+  };
 
   const buildUsageSnapshot = async (force = false): Promise<UsageSummarySnapshot | null> => {
     const [ledger, usage] = await Promise.all([getLedger(), getUsage()]);
@@ -329,6 +344,7 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
       storeIdentity || activeLocal || (scope !== 'all' ? scope : firstReal) || scope;
     return {
       ...raw,
+      users: sortUsageUserKeys(raw.users || [], { accounts, userMeta: raw.userMeta }),
       viewScope: scope,
       activeAccount,
       recordingAccount,
@@ -347,14 +363,16 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
     usage: UsageSummarySnapshot | null;
     preferences: PreferencesSnapshot;
     theme: HostThemeConfig;
+    privacy: HostPrivacyConfig;
   }> => {
     const prefs = await getPrefs();
-    const [usageSnap, preferences, theme] = await Promise.all([
+    const [usageSnap, preferences, theme, privacy] = await Promise.all([
       buildUsageSnapshot(force),
       prefs.snapshot(),
       getTheme(),
+      getPrivacy(),
     ]);
-    return { usage: usageSnap, preferences, theme };
+    return { usage: usageSnap, preferences, theme, privacy };
   };
 
   const resolveScopeForWrite = async (rawScope: unknown): Promise<string> => {
@@ -379,7 +397,7 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
       }
       return proxy.getUsageSnapshot({ scope: requestedScope, force });
     });
-    if (proxied.hit) return formatOpenDashboardResult(proxied.data);
+    if (proxied.hit) return formatOpenDashboardResult(proxied.data, proxied.rawBytes);
     if (requestedScope) {
       const usage = await getUsage();
       await usage.switchAccount(requestedScope);
@@ -496,7 +514,9 @@ export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): Pul
     getStoreCache: () => storeCache,
     loadLedgerModule,
     currentViewScope,
+    buildUsageSnapshot,
     buildFullSnapshot,
+    getHostState,
     resolveScopeForWrite,
   };
 

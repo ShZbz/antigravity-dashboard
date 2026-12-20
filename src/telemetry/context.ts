@@ -32,23 +32,23 @@ const count = (value: unknown): number | null =>
 const aliases = new Map<string, string>([
   ['model_placeholder_m668', 'Orchestrator (Argon)'],
   ['model_placeholder_m669', 'Gemini Flash'],
-  ['model_placeholder_m670', 'Gemini 4 Carbon'],
-  ['model_placeholder_m417', 'Gemini 4 Argon (High)'],
-  ['model_placeholder_m418', 'Gemini 4 Argon (Medium)'],
-  ['model_placeholder_m419', 'Gemini 4 Argon (Low)'],
-  ['model_placeholder_m461', 'Gemini 4 Hydrogen (High)'],
-  ['model_placeholder_m463', 'Gemini 4 Hydrogen (Low)'],
-  ['model_placeholder_m525', 'Gemini 4 Hydrogen (High)'],
-  ['model_placeholder_m526', 'Gemini 4 Hydrogen (Medium)'],
-  ['model_placeholder_m527', 'Gemini 4 Hydrogen (Low)'],
-  ['model_placeholder_m528', 'Gemini 4 Hydrogen (XHigh)'],
-  ['model_placeholder_m530', 'Gemini 4 Hydrogen (High)'],
-  ['model_placeholder_m532', 'Gemini 4 Neon (High)'],
-  ['model_placeholder_m533', 'Gemini 4 Neon (Medium)'],
-  ['model_placeholder_m535', 'Gemini 4 Neon (XHigh)'],
+  ['model_placeholder_m670', 'Gemini Carbon'],
+  ['model_placeholder_m417', 'Gemini Argon (High)'],
+  ['model_placeholder_m418', 'Gemini Argon (Medium)'],
+  ['model_placeholder_m419', 'Gemini Argon (Low)'],
+  ['model_placeholder_m461', 'Gemini Hydrogen (High)'],
+  ['model_placeholder_m463', 'Gemini Hydrogen (Low)'],
+  ['model_placeholder_m525', 'Gemini Hydrogen (High)'],
+  ['model_placeholder_m526', 'Gemini Hydrogen (Medium)'],
+  ['model_placeholder_m527', 'Gemini Hydrogen (Low)'],
+  ['model_placeholder_m528', 'Gemini Hydrogen (XHigh)'],
+  ['model_placeholder_m530', 'Gemini Hydrogen (High)'],
+  ['model_placeholder_m532', 'Gemini Neon (High)'],
+  ['model_placeholder_m533', 'Gemini Neon (Medium)'],
+  ['model_placeholder_m535', 'Gemini Neon (XHigh)'],
   ['model_placeholder_m537', 'Orchestrator (Neon)'],
-  ['model_placeholder_m427', 'Gemini 4 Carbon (High)'],
-  ['model_placeholder_m437', 'Gemini 4 Carbon (Medium)'],
+  ['model_placeholder_m427', 'Gemini Carbon (High)'],
+  ['model_placeholder_m437', 'Gemini Carbon (Medium)'],
   ['model_placeholder_m400', 'Claude Opus 5.5 (Low)'],
   ['model_placeholder_m401', 'Claude Opus 5.5 (Medium)'],
   ['model_placeholder_m402', 'Claude Opus 5.5 (High)'],
@@ -72,9 +72,12 @@ const aliases = new Map<string, string>([
 const tierLabels: Record<string, string> = {
   thinking: 'Thinking',
   xhigh: 'XHigh',
+  'extra-high': 'Extra High',
+  extra: 'Extra',
   high: 'High',
   medium: 'Medium',
   low: 'Low',
+  minimal: 'Minimal',
 };
 
 const titleCase = (word: string): string =>
@@ -94,22 +97,28 @@ function identify(model: unknown): { key: string | null; display: string } | nul
     .replace(/(\d)[._-](\d)/g, '$1.$2')
     .replace(/[\s()_]+/g, '-')
     .replace(/-+$/, '');
-  if (normalized === 'orchestrator-argon') {
-    return { key: 'orchestrator-argon', display: 'Orchestrator (Argon)' };
+  let match = normalized.match(
+    /^(?:orchestrator|gemini-pro-orchestrator)-(argon|hydrogen|helium|carbon|neon)$/,
+  );
+  if (match) {
+    return {
+      key: `orchestrator-${match[1]}`,
+      display: `Orchestrator (${titleCase(match[1])})`,
+    };
   }
-  if (normalized === 'orchestrator-neon') {
-    return { key: 'orchestrator-neon', display: 'Orchestrator (Neon)' };
+  if (normalized === 'gemini-pro-orchestrator') {
+    return { key: 'gemini-pro-orchestrator', display: 'Orchestrator' };
   }
   if (normalized === 'gemini-flash') {
     return { key: 'gemini-flash', display: 'Gemini Flash' };
   }
-  let match = normalized.match(
-    /^gemini-4-(argon|hydrogen|carbon|neon)(?:-(?:s|c|trial|tiered))?(?:-(xhigh|high|medium|low))?$/,
+  match = normalized.match(
+    /^gemini-(?:4-)?(argon|hydrogen|helium|carbon|neon)(?:-(?:s|c|trial|tiered))?(?:-(xhigh|extra-high|extra|high|medium|low|minimal))?$/,
   );
   if (match) {
     return {
-      key: `gemini-4-${match[1]}`,
-      display: `Gemini 4 ${titleCase(match[1])}` + (match[2] ? ` (${titleCase(match[2])})` : ''),
+      key: `gemini-${match[1]}`,
+      display: `Gemini ${titleCase(match[1])}` + (match[2] ? ` (${titleCase(match[2])})` : ''),
     };
   }
   match = normalized.match(/^gemini-(3\.7|3\.8)-flash(?:-(?:n|tiered))?(?:-(high|medium|low))?$/);
@@ -161,14 +170,29 @@ export function normalizeModelId(model: unknown): string | null {
 export function isOrchestratorModel(model: unknown): boolean {
   const info = identify(model);
   return (
-    info?.key === 'orchestrator-argon' ||
-    info?.key === 'orchestrator-neon' ||
+    Boolean(info?.key?.startsWith('orchestrator-')) ||
+    info?.key === 'gemini-pro-orchestrator' ||
     /\borchestrator\b/i.test(info?.display || '')
   );
 }
 
 export function modelContextReference(model: unknown): ModelContextReference | null {
   const key = identify(model)?.key;
+  if (
+    key === 'gemini-carbon' ||
+    key === 'gemini-argon' ||
+    key === 'gemini-neon' ||
+    key === 'gemini-helium' ||
+    key === 'gemini-hydrogen'
+  ) {
+    return {
+      tokens: 1048576,
+      label: '1,048,576',
+      kind: 'provider-input-limit',
+      source: `https://ai.google.dev/gemini-api/docs/models/${key}`,
+      checkedAt: '2026-12-21',
+    };
+  }
   if (key === 'gemini-3.8-flash') {
     return {
       tokens: 1048576,

@@ -10,14 +10,17 @@ import type {
   ReassignConversationRequest,
   SetRecordingAccountRequest,
   SwitchAccountRequest,
+  SwitchAccountResponse,
+  UsageSummarySnapshot,
 } from '../../contracts/index.ts';
 import { getDebugLaunchStatus } from '../../lifecycle/debug-launch.ts';
 import { discoverDevToolsTargets } from '../../platform/devtools.ts';
 import { platformPaths, type PlatformPaths } from '../../platform/paths.ts';
 import type { SidecarOwner } from '../../platform/sidecar-owner.ts';
+import { sortUsageUserKeys } from '../../shared/account-order.ts';
 import { SHA256_HEX_RE, sha256Hex } from '../../shared/runtime-utils.ts';
 import { RuntimeUi, type RuntimePreferencesBridge } from '../../ui/runtime-ui/index.ts';
-import { readHostTheme } from '../../ui/theme/host-theme.ts';
+import { readHostPrivacy, readHostTheme } from '../../ui/theme/host-theme.ts';
 import { AntigravityClient } from '../client/index.ts';
 import type { LazyVertexController } from '../lazy-vertex.ts';
 import {
@@ -127,6 +130,62 @@ export function isSettingsEnabled(readSettings: () => Record<string, unknown>): 
   return s.enabled !== false && s.inline !== false && s.mode !== 'legacy';
 }
 
+export async function buildLightweightUsageSnapshot(params: {
+  usage: DesktopUsage;
+  store: MetricsStore;
+  scope?: string | null;
+  force?: boolean;
+}): Promise<UsageSummarySnapshot | null> {
+  const { usage, store, scope, force = false } = params;
+  const ledger = usage.ledger;
+  if (force) ledger.cache = null;
+  const effectiveScope = scope || usage.viewScope || 'all';
+  ledger.touchUsageActivity?.(Date.now());
+  const startRevision = ledger.revision;
+  const [raw, accountsRaw, activeLocal] = await Promise.all([
+    ledger.summary(effectiveScope),
+    ledger.getAccounts(effectiveScope),
+    ledger.getActiveLocalAccount().catch(() => null),
+  ]);
+  if (!raw) return null;
+  if (ledger.revision === startRevision) {
+    usage.totalsCache = {
+      revision: startRevision,
+      today: raw.today,
+      scope: effectiveScope,
+      timeZone: raw.timeZone || ledger.timeZone,
+      value: { todayTokens: raw.todayTokens, monthTokens: raw.monthTokens },
+    };
+  }
+  const accounts = accountsRaw.map((item) => ({
+    id: item.id,
+    name: item.name,
+    ...(item.email !== undefined ? { email: item.email } : {}),
+    ...(item.primary !== undefined ? { primary: item.primary } : {}),
+    active: Boolean(item.active),
+  }));
+  const storeIdentity = store.identity || null;
+  const recordingAccount = storeIdentity || activeLocal || null;
+  const firstReal = accounts.find((a) => a.id !== 'all')?.id;
+  const activeAccount =
+    storeIdentity || activeLocal || (effectiveScope !== 'all' ? effectiveScope : firstReal) || effectiveScope;
+  return {
+    ...raw,
+    users: sortUsageUserKeys(raw.users || [], { accounts, userMeta: raw.userMeta }),
+    viewScope: effectiveScope,
+    activeAccount,
+    recordingAccount,
+    localAccountMode: Boolean((store as { localFallbackActive?: boolean }).localFallbackActive),
+    accounts,
+    syncing: usage.syncing || Boolean(usage.continuation),
+    status: usage.status,
+    missingConversations: usage.missingConversations,
+    confirmedMissingConversations: usage.confirmedMissingConversations,
+    retryingConversations: usage.retryingConversations,
+    persistenceError: store.usagePersistenceError === true,
+  };
+}
+
 export function createUsageBridge(params: {
   usage: DesktopUsage;
   store: MetricsStore;
@@ -151,9 +210,14 @@ export function createUsageBridge(params: {
       onActivity?.('runtime-ui-accounts');
       return usage.getAccounts();
     },
-    switchAccount: (input?: SwitchAccountRequest) => {
+    switchAccount: async (input?: SwitchAccountRequest): Promise<SwitchAccountResponse> => {
       onActivity?.('runtime-ui-switch');
-      return usage.switchAccount(input || { account: '' });
+      const res = await usage.switchAccount(input || { account: '' });
+      const includeSnapshot =
+        typeof input === 'object' && input !== null && input.includeSnapshot === true;
+      if (!includeSnapshot) return res;
+      const snap = await buildLightweightUsageSnapshot({ usage, store, scope: res.active });
+      return { ...res, usage: snap };
     },
     getRecordingAccount: () => {
       onActivity?.('runtime-ui-accounts');
@@ -230,9 +294,10 @@ export function createMetricsCollector(params: {
     debugLaunchCache,
   } = params;
   return async (input?: PanelMetricsRequestInput): Promise<MetricsSnapshot> => {
-    const [prefs, theme] = await Promise.all([
+    const [prefs, theme, privacy] = await Promise.all([
       livePreferences.snapshot(),
       readHostTheme({ file: targetPluginConfig }),
+      readHostPrivacy({ file: join(targetProfile, 'app_storage.json') }),
     ]);
     store.setModelTimelineEnabled(
       Boolean(prefs && 'modelTimelineEnabled' in prefs && prefs.modelTimelineEnabled === true),
@@ -251,9 +316,9 @@ export function createMetricsCollector(params: {
     if (input?.includeUsage === false) {
       const { conversations: _omitted, ...compactBase } = base;
       const usageTotals = await usage.totalsSnapshot();
-      return { ...compactBase, usageTotals, preferences: prefs, theme, integration };
+      return { ...compactBase, usageTotals, preferences: prefs, theme, privacy, integration };
     }
-    return { ...base, usage: await usage.snapshot(), preferences: prefs, theme, integration };
+    return { ...base, usage: await usage.snapshot(), preferences: prefs, theme, privacy, integration };
   };
 }
 

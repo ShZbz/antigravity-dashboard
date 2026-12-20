@@ -766,11 +766,16 @@ pub(crate) fn sync_scopes_in_project_cache(
         }
     }
 
-    let dirty_set: HashSet<String> = dirty_rel_paths
-        .iter()
-        .map(|p| p.replace('\\', "/"))
-        .collect();
-    let has_dirty_hints = !dirty_set.is_empty();
+    let mut dirty_by_scope: HashMap<String, HashSet<String>> = HashMap::new();
+    for raw in dirty_rel_paths {
+        let norm = raw.replace('\\', "/");
+        if let Some((scope_part, file_part)) = norm.split_once('/') {
+            dirty_by_scope
+                .entry(scope_part.to_string())
+                .or_default()
+                .insert(file_part.to_string());
+        }
+    }
 
     let mut scope_files: Vec<(u16, String, Vec<(String, u64)>)> = Vec::with_capacity(scopes.len());
     let mut dirty_tasks: Vec<ProjectDirtyTask> = Vec::new();
@@ -780,30 +785,50 @@ pub(crate) fn sync_scopes_in_project_cache(
     for s in scopes {
         let s_idx = scope_interner.intern(s)?;
         let scope_dir = dir.join(s);
-        let mut valid_files = Vec::new();
+        let scope_dirty = dirty_by_scope.get(s.as_str());
+        let mut scanned: Vec<(String, PathBuf, i128, u64)> = Vec::new();
         match fs::read_dir(&scope_dir) {
             Ok(rd) => {
                 for entry in rd {
                     let Ok(entry) = entry else {
                         return None;
                     };
-                    if let Ok(ft) = entry.file_type() {
-                        if ft.is_dir() {
-                            continue;
-                        }
+                    let ft = entry.file_type().ok();
+                    let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
+                    if !is_symlink && ft.as_ref().is_some_and(|t| t.is_dir()) {
+                        continue;
                     }
-                    if let Some(name) = entry.file_name().to_str() {
-                        if is_ledger_file_name(name) {
-                            valid_files.push(name.to_string());
-                        }
+                    let os_name = entry.file_name();
+                    let Some(name_str) = os_name.to_str() else {
+                        continue;
+                    };
+                    if !is_ledger_file_name(name_str) {
+                        continue;
                     }
+                    let full_path = entry.path();
+                    let meta_res = if is_symlink {
+                        fs::metadata(&full_path)
+                    } else {
+                        entry.metadata()
+                    };
+                    let file_meta = match meta_res {
+                        Ok(m) => m,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(_) => return None,
+                    };
+                    if !file_meta.is_file() {
+                        continue;
+                    }
+                    let mtime_ns = mtime_ns_from_metadata(&file_meta)?;
+                    let file_size = file_meta.len();
+                    scanned.push((name_str.to_string(), full_path, mtime_ns, file_size));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
-        valid_files.sort();
-        let valid_set: HashSet<&str> = valid_files.iter().map(|n| n.as_str()).collect();
+        scanned.sort_by(|a, b| a.0.cmp(&b.0));
+        let valid_set: HashSet<&str> = scanned.iter().map(|(n, ..)| n.as_str()).collect();
 
         let has_removed = cache_arc
             .get(&s_idx)
@@ -818,41 +843,10 @@ pub(crate) fn sync_scopes_in_project_cache(
 
         stamp_hasher.update(s.as_bytes());
         stamp_hasher.update([0u8]);
-        let mut existing = Vec::with_capacity(valid_files.len());
+        let mut existing = Vec::with_capacity(scanned.len());
 
-        for name in valid_files {
-            let full_path = scope_dir.join(&name);
-            let file_meta = match fs::metadata(&full_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if cache_arc
-                        .get(&s_idx)
-                        .is_some_and(|m| m.contains_key(name.as_str()))
-                    {
-                        if let Some(scope_map) = Arc::make_mut(&mut cache_arc).get_mut(&s_idx) {
-                            scope_map.remove(name.as_str());
-                            cache_dirty = true;
-                        }
-                    }
-                    continue;
-                }
-                Err(_) => return None,
-            };
-            if !file_meta.is_file() {
-                if cache_arc
-                    .get(&s_idx)
-                    .is_some_and(|m| m.contains_key(name.as_str()))
-                {
-                    if let Some(scope_map) = Arc::make_mut(&mut cache_arc).get_mut(&s_idx) {
-                        scope_map.remove(name.as_str());
-                        cache_dirty = true;
-                    }
-                }
-                continue;
-            }
-            let mtime_ns = mtime_ns_from_metadata(&file_meta)?;
-            let file_size = file_meta.len();
-            let is_dirty = has_dirty_hints && dirty_set.contains(&format!("{s}/{name}"));
+        for (name, full_path, mtime_ns, file_size) in scanned {
+            let is_dirty = scope_dirty.is_some_and(|set| set.contains(name.as_str()));
             if is_dirty {
                 any_dirty = true;
             }

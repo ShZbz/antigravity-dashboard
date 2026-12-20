@@ -40,18 +40,28 @@ export function initPanelSettingsPopover(params: {
   }
   const rawHeaderQuota = localGet('ag-pulse-header-quota');
   const cachedHeaderQuota = rawHeaderQuota === 'false' ? false : rawHeaderQuota === 'true' ? true : true;
-  const cachedThemeStyle = resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  const bootThemeStyle = document.documentElement.dataset.pulseStyle;
+  const cachedThemeStyle = resolveThemeStyle(
+    bootThemeStyle === 'spectrum' || bootThemeStyle === 'native'
+      ? bootThemeStyle
+      : localGet('ag-pulse-theme-style'),
+    DEFAULT_THEME_STYLE,
+  );
+  const bootFontScaleRaw =
+    document.documentElement.style.getPropertyValue('--pulse-sidebar-font-scale').trim() ||
+    localGet('ag-pulse-sidebar-font-scale');
 
   ctx.settingsPopover = createSettingsPopover({
     trigger: settingsTrigger,
     mountRoot: document.body,
     language,
     initialPreferences: {
-      sidebarFontScale: resolveFontScale(localGet('ag-pulse-sidebar-font-scale')),
+      sidebarFontScale: resolveFontScale(bootFontScaleRaw ? Number(bootFontScaleRaw) : undefined),
       ...resolveInlineCardVisibility(cachedInlineCards),
       inlineShowHeaderQuota: cachedHeaderQuota,
       themeStyle: cachedThemeStyle,
     },
+    initialPrivacy: state.snapshot?.privacy ?? null,
     onToggleInlineCard: async (key, nextEnabled) => {
       const saved = await controller.savePreferences({ [key]: nextEnabled });
       if (!saved || 'error' in saved) {
@@ -187,6 +197,7 @@ export function initPanelSettingsPopover(params: {
             selected: acc.selected ?? null,
             localMode: Boolean(acc.localMode),
             accounts: extractAccountList(acc.accounts),
+            hideAccountInfo: Boolean(state.snapshot?.privacy?.hideAccountInfo),
             busy: false,
             error: null,
           });
@@ -250,6 +261,9 @@ export function initPanelSettingsPopover(params: {
   ctx.settingsPopover.syncLanguage(language.language, ctx.preferences.error);
   if (state.snapshot?.preferences) {
     ctx.settingsPopover.syncPreferences(state.snapshot.preferences);
+  }
+  if (state.snapshot?.privacy) {
+    ctx.settingsPopover.syncPrivacy(state.snapshot.privacy);
   }
   if (state.snapshot?.integration) {
     ctx.settingsPopover.syncDebugLaunch({

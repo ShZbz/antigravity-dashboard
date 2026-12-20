@@ -109,8 +109,8 @@ test('taskModelRecords and safeTaskUsage preserve multi-model usage with subagen
   assert.equal(byId['gemini-flash'].role,'worker');
   assert.equal(byId['gemini-flash'].requests,2);
   assert.equal(byId['gemini-flash'].totalTokens,290);
-  assert.equal(byId['gemini-4-hydrogen-high'].role,'subagent');
-  assert.equal(byId['gemini-4-hydrogen-high'].thinkingTokens,15);
+  assert.equal(byId['gemini-hydrogen-high'].role,'subagent');
+  assert.equal(byId['gemini-hydrogen-high'].thinkingTokens,15);
   const sanitized=safeTaskUsage({...task,modelUsage:{...task.modelUsage,secret:'PRIVATE',models:[...task.modelUsage.models,{id:'bad',name:'bad',role:'admin',requests:'nan',totalTokens:5}]}});
   assert.deepEqual(sanitized.modelUsage,task.modelUsage);
   assert.equal(JSON.stringify(sanitized).includes('PRIVATE'),false);

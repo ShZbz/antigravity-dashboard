@@ -57,10 +57,15 @@ test('cache policy validates version, model identity and unverified cache-write 
   }
   for (const id of [
     'gemini-4-neon-xhigh', 'Gemini 4 Neon (XHigh)', 'gemini-4-neon-s',
-    'Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-tiered-high', 'Gemini 4 Argon (High)', 'Gemini 4 Carbon (High)',
+    'Gemini Neon (High)', 'gemini-neon-s', 'Gemini Neon (Extra)', 'gemini-neon-extra',
+    'Gemini Helium (Minimal)', 'gemini-helium-minimal', 'gemini-helium-c', 'Gemini Helium (Extra)',
+    'Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-tiered-high', 'Gemini Hydrogen (Minimal)',
+    'Gemini 4 Argon (High)', 'Gemini 4 Carbon (High)', 'Gemini Carbon (Extra)',
     'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered', 'Gemini 3.7 Flash (Medium)', 'gemini-3.5-flash-lite',
     'claude-sonnet-4-6', 'claude-opus-4-6', 'Claude Sonnet 5.5 (High)', 'claude-opus-5-5-medium',
-    'claude-sonnet-5-5-20261001', 'gpt-oss-120b-medium', 'Orchestrator (Neon)', 'gemini-pro-orchestrator-neon',
+    'claude-sonnet-5-5-20261001', 'gpt-oss-120b-medium',
+    'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Orchestrator (Hydrogen)', 'Orchestrator (Helium)',
+    'gemini-pro-orchestrator', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator-helium',
   ]) {
     const m = normalize(cachePayload(2251, 17127, 0, { id }, '1.5.20'));
     assert.ok(Math.abs(m.cacheRate.percentage - (17127 / 19378) * 100) < 0.001, `1.5.20 ${id}`);

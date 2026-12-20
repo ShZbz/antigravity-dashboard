@@ -1,165 +1,237 @@
 {
-  "version": "0.8.0",
-  "source": "compat/inline-widget.cjs",
-  "data": "illustrative",
-  "scale": 2,
+  "pluginVersion": "0.13.0",
+  "bundleBuildTime": "2026-12-21T04:54:56+08:00",
+  "deviceScaleFactor": 2,
+  "notes": {
+    "illustrative-bundle-render": "Rendered from the built production bundles with illustrative sample data (dark Ambient theme, Asia/Shanghai UTC+8).",
+    "illustrative-mock-titlebar": "Rendered from compat/inline-widget.cjs inside an illustrative host titlebar mock containing [data-testid=\"pane-titlebar-toolbar\"].",
+    "cli-ansi-preview": "Rendered from actual ANSI stdout of cli/statusline.mjs (--width 100 --details) using an illustrative CLI 1.5.20 payload.",
+    "real-linux-cli-1.3.3": "Preserved real Linux Antigravity CLI 1.3.3 session capture with account email masked."
+  },
   "files": [
-    "hero.png",
-    "responsive.png",
-    "speed.png",
-    "widget.png",
-    "context.png",
-    "usage-overview.png",
-    "usage-details.png",
-    "hero-zh.png",
-    "responsive-zh.png",
-    "context-zh.png",
-    "usage-overview-zh.png"
-  ],
-  "diagnostics": [
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "hero.png",
+      "category": "illustrative-bundle-render",
+      "width": 2400,
+      "height": 830,
+      "bytes": 97006
     },
     {
-      "scope": "main",
-      "density": "icons",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "hero-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2400,
+      "height": 830,
+      "bytes": 115387
     },
     {
-      "scope": "subagent",
-      "density": "full",
-      "context": "12%",
-      "cache": "75.0%",
-      "tps": "160.0",
-      "nativeTargetsSafe": true
+      "file": "responsive.png",
+      "category": "illustrative-bundle-render",
+      "width": 2400,
+      "height": 668,
+      "bytes": 82612
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "responsive-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2400,
+      "height": 668,
+      "bytes": 102603
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "speed.png",
+      "category": "illustrative-bundle-render",
+      "width": 910,
+      "height": 758,
+      "bytes": 65769
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "speed-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 946,
+      "height": 758,
+      "bytes": 64243
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "widget.png",
+      "category": "illustrative-bundle-render",
+      "width": 744,
+      "height": 980,
+      "bytes": 93168
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "widget-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 744,
+      "height": 980,
+      "bytes": 87870
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "context.png",
+      "category": "illustrative-bundle-render",
+      "width": 870,
+      "height": 1040,
+      "bytes": 87562
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "context-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 906,
+      "height": 1040,
+      "bytes": 87966
     },
     {
-      "scope": "main",
-      "density": "icons",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "header-quota.png",
+      "category": "illustrative-mock-titlebar",
+      "width": 1600,
+      "height": 720,
+      "bytes": 56735
     },
     {
-      "scope": "subagent",
-      "density": "full",
-      "context": "12%",
-      "cache": "75.0%",
-      "tps": "160.0",
-      "nativeTargetsSafe": true
+      "file": "header-quota-zh.png",
+      "category": "illustrative-mock-titlebar",
+      "width": 1600,
+      "height": 720,
+      "bytes": 58736
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-panel.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1442,
+      "bytes": 232033
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-panel-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1442,
+      "bytes": 230975
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-model-mix.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1658,
+      "bytes": 255210
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-model-mix-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1658,
+      "bytes": 277410
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-subagents.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1400,
+      "bytes": 230459
     },
     {
-      "scope": "main",
-      "density": "full",
-      "context": "44%",
-      "cache": "83.8%",
-      "tps": "104.6",
-      "nativeTargetsSafe": true
+      "file": "sidebar-subagents-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1400,
+      "bytes": 239635
+    },
+    {
+      "file": "sidebar-timeline.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1490,
+      "bytes": 261550
+    },
+    {
+      "file": "sidebar-timeline-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 840,
+      "height": 1490,
+      "bytes": 260380
+    },
+    {
+      "file": "cli-statusline.png",
+      "category": "cli-ansi-preview",
+      "width": 1920,
+      "height": 584,
+      "bytes": 102188
+    },
+    {
+      "file": "cli-statusline-zh.png",
+      "category": "cli-ansi-preview",
+      "width": 1920,
+      "height": 584,
+      "bytes": 107886
+    },
+    {
+      "file": "usage-overview.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 1924,
+      "bytes": 510128
+    },
+    {
+      "file": "usage-overview-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 1924,
+      "bytes": 531762
+    },
+    {
+      "file": "usage-details.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2302,
+      "bytes": 497281
+    },
+    {
+      "file": "usage-details-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2302,
+      "bytes": 514922
+    },
+    {
+      "file": "usage-hourly-breakdown.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2878,
+      "bytes": 674450
+    },
+    {
+      "file": "usage-hourly-breakdown-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2878,
+      "bytes": 690076
+    },
+    {
+      "file": "usage-projects.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2882,
+      "bytes": 658714
+    },
+    {
+      "file": "usage-projects-zh.png",
+      "category": "illustrative-bundle-render",
+      "width": 2688,
+      "height": 2882,
+      "bytes": 658587
+    },
+    {
+      "file": "cli-conversation.png",
+      "category": "real-linux-cli-1.3.3",
+      "width": 2440,
+      "height": 1514,
+      "bytes": 169576
+    },
+    {
+      "file": "cli-conversation-zh.png",
+      "category": "real-linux-cli-1.3.3",
+      "width": 2440,
+      "height": 1514,
+      "bytes": 221068
     }
   ]
 }

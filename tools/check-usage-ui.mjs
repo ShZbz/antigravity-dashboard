@@ -29,6 +29,21 @@ const screenshot=page.screenshot.bind(page);page.screenshot=options=>screenshot(
 await mkdir(join(repo,'.data/usage'),{recursive:true});
 try{
  await page.goto(`http://127.0.0.1:${server.address().port}`);
+ const shadowEval=()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+ const openSettings=async()=>{
+  if(!(await page.locator('#settings-popover').evaluate(n=>n.matches(':popover-open')))){
+   await page.locator('#usage-dashboard #settings-trigger').scrollIntoViewIfNeeded();
+   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+   await page.locator('#usage-dashboard #settings-trigger').click();
+   await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('settings-popover').matches(':popover-open'));
+  }
+ };
+ const closeSettings=async()=>{
+  if(await page.locator('#settings-popover').evaluate(n=>n.matches(':popover-open'))){
+   await page.locator('#usage-dashboard #settings-trigger').click();
+   await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('settings-popover').matches(':popover-open'));
+  }
+ };
  // Navigation can briefly leave no discoverable composer while usage is
  // closed. Its restored entry must still own a functional, localized dialog.
  await page.locator('[data-card=cache]').waitFor({state:'visible'});
@@ -38,7 +53,7 @@ try{
  await page.evaluate(()=>document.querySelector('.rounded-composer').style.display='');
  await page.locator('[data-card=cache]').waitFor({state:'visible'});
  assert.equal(await page.locator('#open-usage').count(),1,'Restored composer must recreate the usage entry');
- for(const [choice,label,title] of [['en','View token usage','Token usage'],['zh','查看用量统计','用量统计']]){
+ for(const [choice,label,title] of [['en','View usage','Token usage'],['zh','查看用量统计','用量统计']]){
   await page.locator('[data-card=context]').click();await page.locator(`#card-language-${choice}`).click();
   await page.waitForFunction(label=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-open-label').textContent===label,label);
   await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();
@@ -49,16 +64,20 @@ try{
  }
  await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
  assert.equal(await page.locator('.usage-summary>div').count(),2,'Desktop and IDE share the two-column usage entry');
- assert.deepEqual(await page.locator('.usage-unit').allTextContents(),['Token','Token']);
+ assert.deepEqual(await page.locator('.usage-unit').allTextContents(),['tok','tok']);
  assert.equal(await page.locator('#cache-card').evaluate(n=>n.hidden),true);assert.equal(await page.locator('#title').textContent(),'用量统计');
  assert.ok((await page.locator('#subtitle').textContent()).includes(ide?'Antigravity IDE':'Antigravity'));
  assert.ok((await page.locator('#subtitle').textContent()).includes('当前账号'),'Single account keeps 当前账号 in subtitle');
  assert.equal(await page.locator('#account-switcher').isVisible(),false,'Single account hides account switcher');
  assert.equal(await page.locator('#usage-intro').isVisible(),true,'First use explains local data before acknowledgment');
  assert.ok((await page.locator('#usage-intro-history').textContent()).includes('本地历史对话'));
+ await openSettings();
  await page.locator('#locale').click();await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-intro-title').textContent==='About your token usage');
+ await closeSettings();
  await page.screenshot({path:join(repo,'.data/usage/fixture-intro-en.png')});
+ await openSettings();
  await page.locator('#locale').click();await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-intro-title').textContent==='先了解你的用量统计');
+ await closeSettings();
  await page.screenshot({path:join(repo,'.data/usage/fixture-intro-zh.png')});
  await page.locator('#usage-dashboard #close').click();await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();assert.equal(await page.locator('#usage-intro').isVisible(),true,'Closing without acknowledgment keeps the introduction');
  await page.evaluate(()=>window.failGuideSave=true);await page.locator('#usage-intro-done').click();await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-intro-error').textContent.length>0);
@@ -89,20 +108,34 @@ try{
  await page.evaluate(()=>document.querySelector('.rounded-composer').style.display='');
  await page.evaluate(()=>{document.querySelector('.editor').style.visibility='';document.getElementById('ag-pulse-status-bar').dataset.layout='ready';const original=agPulseHost.getMetrics;window.restoreUsageMetrics=original;agPulseHost.getMetrics=async input=>({...await original(input),usage:null});});
  await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-waiting').hidden);
- assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);assert.equal(await page.locator('#overview').isVisible(),false);assert.equal(await page.locator('#totals .value').first().textContent(),'—');
- assert.equal(await page.locator('#totals .metric-cost').evaluateAll(ns=>ns.every(n=>n.hidden&&n.textContent==='')),true,'Waiting state clears and hides KPI metric-cost');
+ assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);assert.equal(await page.locator('#overview').isVisible(),false);
+ assert.equal(await page.locator('#usage-waiting').isVisible(),true,'Waiting banner displays during temporary missing snapshot');
  await page.evaluate(()=>{agPulseHost.getMetrics=restoreUsageMetrics;});await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('usage-waiting').hidden);
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
- assert.equal(await page.locator('#totals .metric-cost').count(),4,'KPI strip renders 4 cost subtitles');
- assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('$'),'KPI strip renders estimated USD cost');
+ assert.equal(await page.locator('#overview').isVisible(),true);
+ assert.equal(await page.locator('#switcher-stack .switcher-row').count(),4,'Row 1 Spotlight renders 4 sibling switcher rows');
+ assert.equal(await page.locator('#switcher-stack .switcher-row svg').count(),0,'Switcher rows omit redundant right chevrons');
+ assert.ok((await page.locator('#ov-trend-summary').textContent()).includes('$'),'Trend summary displays estimated USD cost');
  // A replaced composer must preserve the same account usage dialog and its
  // top-layer membership; closing it must restore the strip to the new input.
  await page.evaluate(()=>{const old=document.querySelector('.rounded-composer'),replacement=old.cloneNode(true);replacement.querySelector('#ag-pulse-status-bar')?.remove();window.savedUsageDialog=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard');old.replaceWith(replacement);});
  await page.waitForFunction(()=>savedUsageDialog.isConnected&&savedUsageDialog.matches(':popover-open'));
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n===savedUsageDialog&&n.open&&getComputedStyle(n).visibility==='visible'),true);
- const actionGeometry=await page.locator('#usage-dashboard .actions button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect(),c=b.querySelector('svg')||b.firstElementChild,i=c.getBoundingClientRect();return {id:b.id,isPill:b.classList.contains('action-pill'),width:r.width,height:r.height,y:r.y,hasSvg:Boolean(b.querySelector('svg')),iconWidth:i.width,iconHeight:i.height,offsetX:(i.left+i.width/2)-(r.left+r.width/2),offsetY:(i.top+i.height/2)-(r.top+r.height/2)};}));
- assert.equal(await page.locator('#usage-dashboard #pricing-settings').isVisible(),true,'Pricing settings button is visible in header actions');
- assert.equal(new Set(actionGeometry.map(b=>b.y)).size,1);for(const b of actionGeometry){assert.equal(b.height,32);if(!b.isPill){assert.equal(b.width,32);if(b.hasSvg)assert.equal(b.iconHeight,16);assert.ok(Math.abs(b.offsetX)<=0.6);assert.ok(Math.abs(b.offsetY)<=0.6);}else{assert.ok(b.width>=32,`Pill button ${b.id} must have >=32px width`);}}
+ const actionGeometry=await page.locator('#usage-dashboard .header-right > button.icon-btn').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect(),c=b.querySelector('svg')||b.firstElementChild,i=c.getBoundingClientRect();return {id:b.id,width:r.width,height:r.height,y:r.y,hasSvg:Boolean(b.querySelector('svg')),iconWidth:i.width,iconHeight:i.height,offsetX:(i.left+i.width/2)-(r.left+r.width/2),offsetY:(i.top+i.height/2)-(r.top+r.height/2)};}));
+ assert.deepEqual(actionGeometry.map(b=>b.id),['refresh','settings-trigger','close'],'Header exposes only Refresh, Settings gear, and Close buttons');
+ assert.equal(await page.locator('#settings-trigger').getAttribute('role'),null,'Settings trigger omits role=menu');
+ assert.equal(await page.locator('#settings-trigger').getAttribute('aria-haspopup'),null,'Settings trigger omits aria-haspopup');
+ assert.equal(new Set(actionGeometry.map(b=>b.y)).size,1);for(const b of actionGeometry){assert.equal(b.height,32);assert.equal(b.width,32);if(b.hasSvg)assert.equal(b.iconHeight,16);assert.ok(Math.abs(b.offsetX)<=0.6);assert.ok(Math.abs(b.offsetY)<=0.6);}
+ // Settings popover contains style (Ambient/Native), language, currency, API pricing, embedded font scale, and manual entry (no dark/light toggle)
+ await openSettings();
+ assert.equal(await page.locator('#settings-popover #pricing-settings').isVisible(),true,'Pricing settings action lives inside Settings popover');
+ assert.equal(await page.locator('#settings-popover #style-opt-spectrum').textContent(),'微光蓝紫');
+ assert.equal(await page.locator('#settings-popover #style-opt-native').textContent(),'素雅单色');
+ assert.equal(await page.locator('#settings-popover #pricing-code').textContent(),'USD','Pricing chip inside Settings popover displays USD');
+ assert.equal(await page.locator('#settings-popover #add-manual').isVisible(),true,'Remote manual entry lives inside Settings popover');
+ await page.keyboard.press('Escape');
+ assert.equal(await page.locator('#settings-popover').evaluate(n=>n.matches(':popover-open')),false,'Escape closes Settings popover');
+ assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Escape on Settings popover keeps usage dashboard open');
  // Manual refresh must queue behind an automatic poll, then force a fresh
  // request. An instant success must still leave a visible rotation.
  await page.evaluate(()=>{const original=agPulseHost.getMetrics;window.refreshCalls=[];window.holdAuto=true;agPulseHost.getMetrics=async input=>{refreshCalls.push({force:input.force});if(holdAuto&&!input.force){holdAuto=false;await new Promise(resolve=>window.releaseAuto=resolve);}return original(input);};});
@@ -115,77 +148,122 @@ try{
  const frame=()=>page.locator('#usage-dashboard').evaluate(n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};});const initialFrame=await frame();
  await page.locator('#year').click();assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'true');assert.equal(await page.locator('#year-menu [role=option]').count(),3);
  await page.waitForTimeout(180);await page.screenshot({path:join(repo,'.data/usage/fixture-year-dark.png')});
- await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');assert.equal(await page.locator('#year-label').textContent(),'2025');assert.ok((await page.locator('#heat-summary').textContent()).includes('2025'));assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');
+ await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');assert.equal(await page.locator('#year-label').textContent(),'2025');assert.ok((await page.locator('#heat-legend-hint').textContent()).includes('2025'));assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');
  await page.locator('#year').focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('Home');await page.keyboard.press('Enter');assert.equal(await page.locator('#year-label').textContent(),'2026');
  await page.locator('#year').click();await page.keyboard.press('Escape');assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
- await page.locator('#year').click();await page.locator('#activity-title').click();assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');
+ await page.locator('#year').click();await page.locator('#heat-title').click();assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');
  await page.locator('#year').click();await page.keyboard.press('Tab');assert.equal(await page.locator('#year').getAttribute('aria-expanded'),'false');assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true);
- assert.ok(await page.locator('#heat button').count()>360);assert.equal(await page.locator('#heat button[tabindex="0"]').count(),1);
+ assert.equal(await page.locator('#heat button').count(),16*7,'Default heatmap ribbon renders 16 weeks (112 cells)');
+ assert.equal(await page.locator('#heat button[tabindex="0"]').count(),1);
  await page.locator('#heat button[tabindex="0"]').focus();await page.keyboard.press('ArrowUp');
  await page.mouse.move(80,80);await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=0;});await page.locator('#title').click();
  await page.screenshot({path:join(repo,'.data/usage/fixture-overview.png')});
  await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=p.scrollHeight;});
  await page.screenshot({path:join(repo,'.data/usage/fixture-overview-bottom.png')});
  await page.evaluate(()=>{const p=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('.page');if(p)p.scrollTop=0;});
- await page.locator('#style-opt-native').click();await page.waitForTimeout(180);
+ await openSettings();
+ await page.locator('#style-opt-native').click();await closeSettings();await page.waitForTimeout(180);
  await page.screenshot({path:join(repo,'.data/usage/fixture-overview-native.png')});
- await page.locator('#style-opt-spectrum').click();await page.waitForTimeout(180);
+ await openSettings();
+ await page.locator('#style-opt-spectrum').click();await closeSettings();await page.waitForTimeout(180);
 
- // Activity Overview high-density insights (#overview-insights): Cost Trend, Top Models, Cache Efficiency + Spectrum style
+ // B-v3 Row 1 Spotlight + Row 2 Trend + Row 3 Split (Top Models | Heatmap) + Ambient style
  assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'spectrum','Usage dashboard defaults to spectrum theme style');
- assert.equal(await page.locator('#style-opt-spectrum').getAttribute('aria-pressed'),'true');
- assert.equal(await page.locator('#totals .kpi-spark-svg').count(),3,'KPI strip renders 3 mini sparkline curves');
- assert.equal(await page.locator('#totals .kpi-since').count(),1,'All-time KPI card displays first recorded date');
- assert.equal(await page.locator('#pricing-code').textContent(),'USD','Pricing pill displays current currency code');
- assert.equal(await page.locator('#ov-spark-bars .ov-spark-fill.is-peak').count(),1,'Highest-spend sparkline bar has spectrum peak highlight class');
- const peakHeight=await page.locator('#ov-spark-bars .ov-spark-fill.is-peak').evaluate(n=>n.style.height);
- assert.equal(peakHeight,'100%','Peak spectrum highlight marks the highest-spend bar (100% height) in the displayed range');
- assert.equal(await page.locator('#ov-saved-pct-badge').isVisible(),true,'Cache savings displays green saved-percent badge');
- assert.equal(await page.locator('#overview-insights').isVisible(),true,'Overview insights render above heatmap');
- assert.ok((await page.locator('#ov-cost-total').textContent()).includes('$'),'Cost trend card displays USD total');
- assert.ok((await page.locator('#ov-today-cost').textContent()).includes('$'),'Cost trend card displays today cost');
+ assert.equal(await page.locator('#spotlight-pane .spotlight-inner').getAttribute('data-focus-card'),'today','Spotlight defaults to Today');
+ assert.equal(await page.locator('#spotlight-pane .spotlight-num').isVisible(),true);
+ assert.equal(await page.locator('#switcher-stack .switcher-row').count(),4);
+ await page.locator('#switcher-stack .switcher-row[data-focus="cache"]').click();
+ assert.equal(await page.locator('#spotlight-pane .spotlight-inner').getAttribute('data-focus-card'),'cache','Clicking Cache switcher row promotes Cache to Spotlight');
+ assert.equal(await page.locator('#spotlight-pane .cache-ring-wrap').isVisible(),true,'Cache spotlight renders SVG hit-rate ring');
+ assert.ok((await page.locator('#spotlight-pane .spotlight-sub .mint-pill').textContent()).includes('%'),'Cache spotlight renders mint saved-percent pill');
+ assert.ok((await page.locator('#spotlight-pane .spotlight-sub').textContent()).includes('$'),'Cache spotlight renders dollar savings');
+ assert.equal(await page.locator('#switcher-stack .switcher-row[data-focus="today"].just-returned').count(),1,'Returned spotlight card marks .just-returned');
+ await page.locator('#switcher-stack .switcher-row[data-focus="total"]').click();
+ assert.equal(await page.locator('#spotlight-pane .spotlight-inner').getAttribute('data-focus-card'),'total');
+ assert.ok((await page.locator('#spotlight-pane').textContent()).includes('2024-11-01'),'All-time spotlight displays first recorded date');
+ assert.ok((await page.locator('#spotlight-pane .spotlight-sub').textContent()).includes('$'),'All-time spotlight displays estimated USD cost');
+ await page.locator('#switcher-stack .switcher-row[data-focus="today"]').click();
+
+ // Row 2 Trend Card (#overview-insights): defaults to Tokens, toggle Cost, spline overlay, peak bar, ranges, hover tip
+ assert.equal(await page.locator('#overview-insights').isVisible(),true,'Overview trend card renders above bottom split');
+ assert.equal(await page.locator('#ov-trend-metric-seg [data-trend-metric="tokens"]').getAttribute('aria-pressed'),'true','Overview trend defaults to Token metric');
+ assert.ok((await page.locator('#ov-trend-summary').textContent()).includes('$'),'Trend summary displays USD total');
+ assert.equal(await page.locator('#ov-peak-pill').isVisible(),true,'Trend stage shows peak pill');
+ assert.equal(await page.locator('#ov-trend-spline path').count()>=1,true,'Trend spline overlay renders SVG path');
+ assert.equal(await page.locator('#ov-spark-bars .trend-bar-btn.is-peak').count(),1,'Highest trend bar has peak highlight class');
+ const peakHeight=await page.locator('#ov-spark-bars .trend-bar-btn.is-peak .trend-bar-col').evaluate(n=>n.style.height);
+ assert.equal(peakHeight,'100%','Peak bar reaches 100% height');
+ await page.locator('#ov-trend-metric-seg [data-trend-metric="cost"]').click();
+ assert.equal(await page.locator('#ov-trend-metric-seg [data-trend-metric="cost"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#ov-peak-pill').textContent()).includes('$'),'Cost trend peak pill displays currency');
+ await page.locator('#ov-trend-metric-seg [data-trend-metric="tokens"]').click();
  assert.equal(await page.locator('#ov-range-controls [data-ov-range="30d"]').getAttribute('aria-pressed'),'true');
- assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),30,'30d range renders 30 daily sparkline bars');
+ assert.equal(await page.locator('#ov-spark-bars .trend-bar-btn').count(),30,'30d range renders 30 daily trend bars');
  await page.locator('#ov-range-controls [data-ov-range="month"]').click();
  assert.equal(await page.locator('#ov-range-controls [data-ov-range="month"]').getAttribute('aria-pressed'),'true');
- assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),11,'Month range renders 11 days for Oct 1..11');
+ assert.equal(await page.locator('#ov-spark-bars .trend-bar-btn').count(),11,'Month range renders 11 days for Oct 1..11');
  await page.locator('#ov-range-controls [data-ov-range="all"]').click();
  assert.equal(await page.locator('#ov-range-controls [data-ov-range="all"]').getAttribute('aria-pressed'),'true');
- assert.ok((await page.locator('#ov-spark-bars .ov-spark-bar').count())>=12,'All range aggregates into monthly sparkline bars');
+ assert.ok((await page.locator('#ov-spark-bars .trend-bar-btn').count())>=12,'All range aggregates into monthly trend bars');
  await page.locator('#ov-range-controls [data-ov-range="30d"]').click();
- assert.equal(await page.locator('#ov-spark-bars .ov-spark-bar').count(),30);
- const sparkTarget=page.locator('#ov-spark-bars .ov-spark-bar[data-from="2026-10-10"]');
+ assert.equal(await page.locator('#ov-spark-bars .trend-bar-btn').count(),30);
+ const sparkTarget=page.locator('#ov-spark-bars .trend-bar-btn[data-from="2026-10-10"]');
  await sparkTarget.hover();
- assert.equal(await page.locator('#tip').isVisible(),true,'Sparkline hover opens tooltip');
- assert.ok((await page.locator('#tip').textContent()).includes('2026-10-10')&&(await page.locator('#tip').textContent()).includes('$'),'Sparkline tooltip includes date and cost');
+ assert.equal(await page.locator('#tip').isVisible(),true,'Trend bar hover opens tooltip');
+ assert.ok((await page.locator('#tip').textContent()).includes('2026-10-10')&&(await page.locator('#tip').textContent()).includes('$'),'Trend bar tooltip includes date and cost');
  await page.mouse.move(80,80);
- assert.ok((await page.locator('#ov-model-bar .ov-model-seg').count())>=1,'Top models stacked bar renders segments');
- assert.ok((await page.locator('#ov-model-list .ov-model-row').count())>=1,'Top models list renders rows');
- assert.equal(await page.locator('#ov-model-sort-controls [data-ov-model-sort="cost"]').getAttribute('aria-pressed'),'true');
- await page.locator('#ov-model-sort-controls [data-ov-model-sort="tokens"]').click();
- assert.equal(await page.locator('#ov-model-sort-controls [data-ov-model-sort="tokens"]').getAttribute('aria-pressed'),'true');
- assert.ok((await page.locator('#ov-model-list .ov-model-row').count())>=1);
- await page.locator('#ov-model-sort-controls [data-ov-model-sort="cost"]').click();
- assert.ok((await page.locator('#ov-cache-rate').textContent()).includes('%'),'Cache efficiency card shows hit rate %');
- assert.ok((await page.locator('#ov-cache-saved').textContent()).includes('$'),'Cache efficiency card shows dollar savings');
- assert.ok((await page.locator('#ov-active-days').textContent()).includes('/'),'Cache card shows active days ratio');
- assert.ok((await page.locator('#ov-req-count').textContent()).includes('次'),'Cache card shows request count');
+ assert.ok((await page.locator('#ov-trend-foot-stats').textContent()).includes('/'),'Trend footer shows active days ratio');
+ assert.ok((await page.locator('#ov-trend-foot-stats').textContent()).includes('次'),'Trend footer shows request count');
 
- // Heatmap Token/Cost switch + upgraded selection bar with cost & model chips
- assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').getAttribute('aria-pressed'),'true');
- assert.ok((await page.locator('#heat-summary').textContent()).includes('$'),'Heatmap summary appends annual estimated cost');
+ // Row 3 Left (#models-col): Top models ribbon + list, defaults to Token sort
+ assert.ok((await page.locator('#ov-model-ribbon .model-seg').count())>=1,'Top models stacked ribbon renders segments');
+ assert.ok((await page.locator('#ov-top-models .model-row').count())>=1,'Top models list renders rows');
+ assert.equal(await page.locator('#ov-model-sort-seg [data-ov-model-sort="tokens"]').getAttribute('aria-pressed'),'true','Top models defaults to Token sort');
+ await page.locator('#ov-model-sort-seg [data-ov-model-sort="cost"]').click();
+ assert.equal(await page.locator('#ov-model-sort-seg [data-ov-model-sort="cost"]').getAttribute('aria-pressed'),'true');
+ assert.ok((await page.locator('#ov-top-models .model-row').count())>=1);
+ await page.locator('#ov-model-sort-seg [data-ov-model-sort="tokens"]').click();
+
+ // Row 3 Right (#heat-col): single neutral 24px Token/Cost toggle, 365d zero-jump expand, click auto-collapse & lock, reset
+ const heatToggleBox=await page.locator('#heat-metric-toggle').boundingBox();
+ assert.ok(heatToggleBox&&Math.abs(heatToggleBox.height-24)<=1&&heatToggleBox.width>=66,`Heatmap metric toggle must be 24px tall and >=66px wide: ${JSON.stringify(heatToggleBox)}`);
+ assert.equal(await page.locator('#heat-metric-toggle').getAttribute('aria-pressed'),'false');
+ assert.equal(await page.locator('#heat-metric-label').textContent(),'Token');
  assert.ok((await page.locator('#selection-value').textContent()).includes('$'),'Selection bar includes estimated cost');
- assert.equal(await page.locator('#selection-models').isVisible(),true,'Selection bar shows Top model chips');
- assert.ok((await page.locator('#selection-models .selection-model-chip').count())>=1);
- await page.locator('#heat-metric-controls [data-heat-metric="cost"]').click();
- assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="cost"]').getAttribute('aria-pressed'),'true');
- assert.ok((await page.locator('#heat-sub').textContent()).includes('成本'),'Heatmap subtitle reflects cost coloring mode');
+ await page.locator('#heat-metric-toggle').click();
+ assert.equal(await page.locator('#heat-metric-toggle').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#heat-metric-label').textContent(),'成本');
  assert.ok((await page.locator('#heat button[data-level="4"]').count())>=1,'Cost heatmap renders scaled intensity cells');
- await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').click();
- assert.equal(await page.locator('#heat-metric-controls [data-heat-metric="tokens"]').getAttribute('aria-pressed'),'true');
+ await page.locator('#heat-metric-toggle').click();
+ assert.equal(await page.locator('#heat-metric-toggle').getAttribute('aria-pressed'),'false');
+ assert.equal(await page.locator('#heat-metric-label').textContent(),'Token');
 
- // Pricing Settings modal (<dialog id="pricing-modal">): open, Escape isolation, CNY+FX+price edit save, reset defaults
- await page.locator('#usage-dashboard #pricing-settings').click();
+ // Zero-jump 365d full-year expansion & auto-collapse on day click
+ const splitBeforeH=await page.locator('#bottom-split').evaluate(n=>n.getBoundingClientRect().height);
+ await page.locator('#heat-expand').click();
+ await page.waitForTimeout(420);
+ assert.equal(await page.locator('#heat-expand').getAttribute('aria-expanded'),'true');
+ assert.equal(await page.locator('#bottom-split').evaluate(n=>n.classList.contains('is-expanded')),true);
+ assert.ok((await page.locator('#heat button').count())>=365,'Expanded full-year panorama renders >=365 cells');
+ const splitAfterH=await page.locator('#bottom-split').evaluate(n=>n.getBoundingClientRect().height);
+ assert.ok(Math.abs(splitAfterH-splitBeforeH)<=1.5,`365d expansion must avoid vertical height jump: before=${splitBeforeH} after=${splitAfterH}`);
+ await page.locator('#heat button[data-from="2026-10-08"]').click();
+ await page.waitForTimeout(480);
+ assert.equal(await page.locator('#heat-expand').getAttribute('aria-expanded'),'false','Clicking a day in 365d mode auto-collapses to 16w ribbon');
+ assert.equal(await page.locator('#heat button').count(),16*7);
+ assert.equal(await page.locator('#ov-locked-chip').isVisible(),true,'Day click locks top models column');
+ assert.equal(await page.locator('#ov-locked-label').textContent(),'2026-10-08');
+ assert.equal(await page.locator('#ov-jump-details').isVisible(),true);
+ assert.equal(await page.locator('#heat-reset').isVisible(),true,'Heatmap reset button appears when locked/panned');
+ await page.locator('#heat-reset').click();
+ await page.locator('#ov-locked-chip').waitFor({state:'hidden'});
+ assert.equal(await page.locator('#ov-locked-chip').evaluate(n=>n.hidden),true,'Heatmap reset clears locked range');
+ assert.equal(await page.locator('#heat-reset').isVisible(),false,'Heatmap reset hides at default latest 16w state');
+
+ // Pricing Settings modal (<dialog id="pricing-modal">) via Settings popover + quick currency + badge
+ await openSettings();
+ await page.locator('#settings-popover #pricing-settings').click();
+ assert.equal(await page.locator('#settings-popover').evaluate(n=>n.matches(':popover-open')),false,'Opening pricing modal closes Settings popover');
  assert.equal(await page.locator('#pricing-modal').evaluate(n=>n.tagName==='DIALOG'&&n.open),true,'Pricing modal opens as native dialog');
  assert.equal(await page.locator('#pricing-unpriced-banner').isVisible(),true,'Unpriced fixture models show quick-add banner');
  assert.equal(await page.locator('#pricing-table-head th[scope="col"]').count(),6,'Pricing table headers use scope=col');
@@ -206,34 +284,77 @@ try{
  assert.equal(await page.evaluate(()=>testPrefs.costCurrency),'CNY','Saved currency persisted to preferences');
  assert.equal(await page.evaluate(()=>testPrefs.costExchangeRate),7.5,'Saved FX rate persisted to preferences');
  assert.equal(await page.evaluate(()=>testPrefs.customModelPrices?.['Gemini 3.8 Flash']?.input),1.5,'Saved custom model rate persisted to preferences');
- assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('¥'),'KPI cost reflects CNY currency');
- assert.ok((await page.locator('#ov-cost-total').textContent()).includes('¥'),'Overview cost total reflects CNY currency');
- assert.ok((await page.locator('#heat-summary').textContent()).includes('¥'),'Heatmap summary reflects CNY currency');
- await page.locator('#usage-dashboard #pricing-settings').click();
+ assert.ok((await page.locator('#spotlight-pane .spotlight-sub').textContent()).includes('¥'),'Spotlight cost reflects CNY currency');
+ assert.ok((await page.locator('#ov-trend-summary').textContent()).includes('¥'),'Overview trend summary reflects CNY currency');
+ assert.ok((await page.locator('#selection-value').textContent()).includes('¥'),'Heatmap selection reflects CNY currency');
+ await openSettings();
+ assert.equal(await page.locator('#settings-popover #pricing-code').textContent(),'CNY','Settings popover pricing chip syncs to CNY');
+ await page.locator('#settings-popover #pricing-settings').click();
  await page.locator('#pricing-reset-all').click();
  await page.locator('#pricing-save').click();
  await page.waitForFunction(()=>!document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('pricing-modal').open);
  assert.equal(await page.evaluate(()=>testPrefs.costCurrency),'USD','Reset all defaults restores USD currency');
  assert.equal(await page.evaluate(()=>testPrefs.costExchangeRate),7.2,'Reset all defaults restores 7.2 FX rate');
  assert.equal(await page.evaluate(()=>Object.keys(testPrefs.customModelPrices||{}).length),0,'Reset all defaults clears custom model prices');
- assert.ok((await page.locator('#totals .metric-cost').last().textContent()).includes('$'),'UI switches back to USD after reset');
+ assert.ok((await page.locator('#ov-trend-summary').textContent()).includes('$'),'UI switches back to USD after reset');
+ // Quick currency switcher inside Settings popover
+ await openSettings();
+ await page.locator('#currency-switcher [data-quick-currency="CNY"]').click();
+ await page.waitForFunction(()=>testPrefs.costCurrency==='CNY');
+ assert.ok((await page.locator('#ov-trend-summary').textContent()).includes('¥'),'Quick CNY switch updates overview immediately');
+ await page.locator('#currency-switcher [data-quick-currency="USD"]').click();
+ await page.waitForFunction(()=>testPrefs.costCurrency==='USD');
+ await closeSettings();
 
- // Sparkline bar click drills down into Details for that date
- await page.locator('#ov-spark-bars .ov-spark-bar[data-from="2026-10-10"]').click();
- assert.equal(await page.locator('#details-tab').getAttribute('aria-selected'),'true','Sparkline click drills into details tab');
- assert.equal(await page.locator('#reset-drilldown').isVisible(),true,'Sparkline click selects bar drilldown');
+ // Trend bar single-click locks Row 3 Left (no tab switch); #ov-jump-details or dblclick drills into Details + auto-opens 24h strip
+ await page.locator('#ov-spark-bars .trend-bar-btn[data-from="2026-10-10"]').click();
+ assert.equal(await page.locator('#overview-tab').getAttribute('aria-selected'),'true','Single-click trend bar stays on Overview tab');
+ assert.equal(await page.locator('#ov-spark-bars .trend-bar-btn[data-from="2026-10-10"]').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#ov-locked-chip').isVisible(),true,'Single-click locks top models to clicked date');
+ assert.equal(await page.locator('#ov-locked-label').textContent(),'2026-10-10');
+ assert.equal(await page.locator('#ov-jump-details').isVisible(),true,'Single-click exposes jump-to-details button');
+ await page.locator('#ov-jump-details').click();
+ assert.equal(await page.locator('#details-tab').getAttribute('aria-selected'),'true','Jump button drills into Details tab');
+ assert.equal(await page.locator('#reset-drilldown').isVisible(),true,'Drilldown selects target date');
  assert.ok((await page.locator('#detail-summary-row').textContent()).includes('2026-10-10'),'Drilldown summary displays clicked date');
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),true,'Drilldown auto-expands 24h hourly strip');
+ await page.locator('#overview-tab').click();
+ await page.locator('#ov-locked-clear').click();
+ await page.locator('#ov-locked-chip').waitFor({state:'hidden'});
+ assert.equal(await page.locator('#ov-locked-chip').evaluate(n=>n.hidden),true,'Clear chip button unlocks models column');
+ await page.locator('#ov-spark-bars .trend-bar-btn[data-from="2026-10-10"]').dblclick();
+ assert.equal(await page.locator('#details-tab').getAttribute('aria-selected'),'true','Double-clicking trend bar drills directly into Details tab');
+ assert.equal(await page.locator('#reset-drilldown').isVisible(),true);
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),true);
  await page.locator('#reset-drilldown').click();
  await page.locator('#overview-tab').click();
 
- await page.locator('[data-heat=week]').click();assert.ok((await page.locator('#heat button').count())>=52);const rows=await page.locator('#heat').evaluate(n=>new Set([...n.children].map(c=>Math.round(c.getBoundingClientRect().top))).size);assert.equal(rows,2);
- await page.locator('#details-tab').click();assert.equal(await page.locator('.bar-column').count(),31);assert.equal(await page.locator('#legend button').count(),5);
+ // Week granularity renders 4-quarter × 13w + W53 matrix (53 tiles in 2026) and supports week locking
+ await page.locator('[data-heat=week]').click();
+ assert.equal(await page.locator('#heat-week-stage').isVisible(),true,'Week mode displays 4-quarter week matrix');
+ assert.equal(await page.locator('#heat-expand').isVisible(),false,'Full-year toggle hides in week mode');
+ assert.equal(await page.locator('#heat-week-stage .week-q-row').count(),4,'Week matrix renders 4 quarter rows Q1..Q4');
+ assert.equal(await page.locator('#heat-week-stage button.week-tile').count(),53,'2026 week matrix renders all 53 week tiles incl. W53');
+ await page.locator('#heat-week-stage button.week-tile[data-heat-idx="40"]').click();
+ assert.equal(await page.locator('#ov-locked-chip').isVisible(),true,'Clicking a week tile locks top models to that week');
+ assert.equal(await page.locator('#ov-locked-label').textContent(),'2026 W41');
+ await page.locator('#heat-reset').click();
+ await page.locator('[data-heat=day]').click();
+ await page.locator('#details-tab').click();
+ const tabTransitionCheck=await page.locator('.header-tabs').evaluate(nav=>({hasThumb:nav.classList.contains('has-thumb'),animated:nav.classList.contains('is-thumb-animated'),thumbAnims:nav.getAnimations({subtree:true}).filter(a=>a.effect?.pseudoElement==='::before'&&a.transitionProperty==='transform').length}));
+ assert.equal(tabTransitionCheck.hasThumb&&tabTransitionCheck.animated&&tabTransitionCheck.thumbAnims>=1,true,`Header tab pill must animate transform smoothly on tab switch: ${JSON.stringify(tabTransitionCheck)}`);
+ assert.equal(await page.locator('#totals').isVisible(),false,'Page 2 Details omits top KPI cards');assert.equal(await page.locator('.bar-column').count(),31);assert.equal(await page.locator('#legend button').count(),5);
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),true,'Details day mode auto-expands 24h hourly strip');
  assert.deepEqual(await frame(),initialFrame,'Overview and details share a stable modal frame');
  const chartFrame=()=>page.locator('.chart').evaluate(n=>{const r=n.getBoundingClientRect();return {x:r.x,width:r.width};}),initialChart=await chartFrame();
  for(let i=0;i<5;i++)await page.locator('#previous').click();assert.equal(await page.locator('#table-body tr').count(),0);assert.deepEqual(await frame(),initialFrame,'Empty months must not shrink/recenter the window');assert.deepEqual(await chartFrame(),initialChart,'Scrollbar changes must not move the chart');
  for(let i=0;i<5;i++)await page.locator('#next').click();assert.deepEqual(await frame(),initialFrame);
  const colors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.equal(new Set(colors).size,5);
- await page.locator('[data-period=week]').click();assert.equal(await page.locator('.bar-column').count(),12);await page.locator('[data-period=month]').click();assert.equal(await page.locator('.bar-column').count(),12);
+ await page.locator('[data-period=week]').click();assert.equal(await page.locator('.bar-column').count(),12);
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),false,'Week period auto-collapses 24h hourly strip');
+ assert.equal(await page.locator('#hourly-content').evaluate(n=>Boolean(n.inert)),true,'Collapsed 24h hourly strip sets inert=true');
+ await page.locator('[data-period=month]').click();assert.equal(await page.locator('.bar-column').count(),12);
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),false,'Month period keeps 24h hourly strip collapsed');
  assert.equal(await page.locator('#detail-title').count(),0,'Duplicate detail-title heading is removed');
  const pickerRowBox=await page.locator('.detail-picker-row').boundingBox();
  const summaryRowBox=await page.locator('#detail-summary-row').boundingBox();
@@ -264,17 +385,19 @@ try{
  assert.ok(Math.abs(dayTipAlign.dx)<=2&&Math.abs(dayTipAlign.dy)<=2&&dayTipAlign.bottomGap>=6&&dayTipAlign.bottomGap<=16,`Day bar tooltip must sit directly above hovered bar: ${JSON.stringify(dayTipAlign)}`);
  await page.mouse.move(80,80);
  const stable=await page.evaluate(async()=>{const v=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;const bar=v.querySelector('.bar-column');testData.updatedAt=new Date().toISOString();await new Promise(r=>setTimeout(r,3500));return bar===v.querySelector('.bar-column');});assert.equal(stable,true,'Identical poll must preserve chart/focus DOM');
+ await openSettings();
  await page.locator('#locale').click();await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('title').textContent==='Token usage');
+ await closeSettings();
  assert.equal(await page.locator('#chart-x-title').textContent(),'Time','EN locale localizes X-axis title to Time');
  assert.equal(await page.locator('#chart-metric-label').textContent(),'Tokens','EN locale localizes Y-axis toggle to Tokens');
  await page.evaluate(()=>{document.body.style.background='#f5f5f5';document.body.style.color='#222';document.documentElement.dataset.theme='light';});await page.waitForTimeout(700);
  const lightColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(lightColors,colors,'Theme changes regenerate model colors');assert.equal(new Set(lightColors).size,5);
  await page.screenshot({path:join(repo,'.data/usage/fixture-light.png')});
- // Switch to Native style to verify host custom accent/surface override compatibility & monochrome KPI sparklines
- await page.locator('#style-opt-native').click();await page.waitForTimeout(200);
+ // Switch to Native style via Settings popover to verify host custom accent/surface override compatibility
+ await openSettings();
+ await page.locator('#style-opt-native').click();await closeSettings();await page.waitForTimeout(200);
  assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'native','Clicking native style button switches to host-synced theme');
  assert.equal(await page.evaluate(()=>testPrefs.themeStyle),'native','Native theme style persists to preferences');
- assert.equal(await page.locator('#totals .kpi-spark').first().isVisible(),true,'Native style displays monochrome KPI sparkline curves');
  const nativeLightColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));
  await page.evaluate(()=>document.documentElement.style.setProperty('--primary','#b85c36'));await page.waitForTimeout(300);
  const warmColors=await page.locator('#legend .dot').evaluateAll(ns=>ns.map(n=>getComputedStyle(n).backgroundColor));assert.notDeepEqual(warmColors,nativeLightColors,'Changing a custom accent regenerates the native palette');assert.equal(new Set(warmColors).size,5);
@@ -284,7 +407,8 @@ try{
  const minContrast=await page.locator('#legend .dot').evaluateAll(ns=>{const lum=a=>a.reduce((s,v,i)=>{v/=255;return s+(v<=.04045?v/12.92:((v+.055)/1.055)**2.4)*[.2126,.7152,.0722][i];},0),bg=lum([48,35,27]);return Math.min(...ns.map(n=>{const fg=lum(getComputedStyle(n).backgroundColor.match(/[\d.]+/g).map(Number));return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);}));});assert.ok(minContrast>=3);
  await page.screenshot({path:join(repo,'.data/usage/fixture-warm-dark.png')});
  await page.evaluate(()=>{document.documentElement.style.removeProperty('--primary');document.documentElement.style.removeProperty('--background');});await page.waitForTimeout(300);
- await page.locator('#style-opt-spectrum').click();await page.waitForTimeout(200);
+ await openSettings();
+ await page.locator('#style-opt-spectrum').click();await closeSettings();await page.waitForTimeout(200);
  assert.equal(await page.locator('#usage-dashboard').getAttribute('data-pulse-style'),'spectrum','Switching back restores spectrum theme style');
  assert.equal(await page.evaluate(()=>testPrefs.themeStyle),'spectrum','Spectrum theme style persists to preferences');
  await page.locator('#overview-tab').click();await page.waitForTimeout(180);await page.screenshot({path:join(repo,'.data/usage/fixture-overview-light.png')});
@@ -294,10 +418,14 @@ try{
  await page.keyboard.press('Escape');assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),false);
  await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.parentElement===document.querySelector('.rounded-composer .actions'));
  await page.setViewportSize({width:1280,height:900});await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();
- await page.evaluate(()=>{testData={...testData,accountKey:'new-account',days:[],models:[],requests:0,totalTokens:0,todayTokens:0,weekTokens:0,monthTokens:0};});await page.waitForTimeout(3500);assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Account changes retain the frame with fresh, isolated data');assert.equal(await page.locator('#totals .value').first().textContent(),'0Token');assert.ok((await page.locator('#totals .metric-cost').first().textContent()).includes('$0.00'),'Empty account shows $0.00 KPI cost');
+ await page.evaluate(()=>{testData={...testData,accountKey:'new-account',days:[],models:[],requests:0,totalTokens:0,todayTokens:0,weekTokens:0,monthTokens:0};});await page.waitForTimeout(3500);assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Account changes retain the frame with fresh, isolated data');
+ assert.equal(await page.locator('#spotlight-pane .spotlight-num').textContent(),'0Token');
+ assert.equal(await page.locator('#spotlight-pane .spotlight-unit').textContent(),'Token');
+ assert.ok((await page.locator('#spotlight-pane .spotlight-sub').textContent()).includes('$0.00'),'Empty account shows $0.00 Spotlight cost');
  await page.evaluate(`window.__agPulseDispose();window.__agPulseUsageGuidePreview=true;${invokeCjsFactory(sources[2],'inline-widget')}`);await page.locator('[data-card=cache]').click();await page.locator('#open-usage').click();assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local acceptance mode replays the introduction without clearing user data');
  await page.locator('#usage-intro-done').click();await page.waitForTimeout(100);assert.equal(await page.locator('#usage-intro').isVisible(),false);
- await page.locator('#locale').click();await page.waitForTimeout(150);assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local replay: changing language resets the introduction');
+ await openSettings();
+ await page.locator('#locale').click();await closeSettings();await page.waitForTimeout(150);assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local replay: changing language resets the introduction');
  await page.locator('#usage-intro-done').click();await page.evaluate(()=>document.documentElement.style.setProperty('--primary','#46895e'));await page.waitForTimeout(400);assert.equal(await page.locator('#usage-intro').isVisible(),true,'Local replay: changing theme resets the introduction');
  await page.waitForTimeout(3500);assert.equal(await page.locator('#usage-intro').isVisible(),true,'Polling must not dismiss a replayed introduction');
  await page.locator('#usage-intro-done').click();
@@ -306,7 +434,7 @@ try{
   const makeRow=(u,c,o,r=1)=>({uncached:u,cacheRead:c,cacheWrite:0,output:o,total:u+c+o,requests:r});
   const dayModels={'Gemini 3.8 Flash (High)':makeRow(1000,2000,500,2),'gemini-3.8-flash-tiered':makeRow(400,600,200,1),'gemini-3.8-flash-n':makeRow(300,300,100,1),'gemini-3.8-flash-exp-a':makeRow(250,250,100,1),'gemini-3.8-flash':makeRow(200,200,100,1),'Claude Opus 5.5 (High)':makeRow(800,1200,400,1),'claude-opus-5-5-medium':makeRow(500,500,200,1),'Orchestrator (Argon)':makeRow(300,400,100,1)};
   const total=Object.values(dayModels).reduce((s,x)=>s+x.total,0);
-  testData={accountKey:'multi-suffix',viewScope:'all',accounts:[{id:'all',name:'all'},{id:'acc-1',email:'user1@example.com'}],today:'2026-10-11',timeZone:'Asia/Shanghai',models:ms,todayHours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],todayHourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],days:[{date:'2026-10-11',models:dayModels,hours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],hourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],users:{u1:{name:'user1',isLegacy:false,uncached:3750,cacheRead:5450,cacheWrite:0,output:1700,total,requests:9}}}],users:['u1'],userMeta:{u1:{name:'user1',email:'user1@example.com',isLegacy:false}},todayTokens:total,weekTokens:total,monthTokens:total,totalTokens:total,requests:9,firstDate:'2026-10-11',syncing:false,unknownRequests:0,partialRequests:0,unreadableFiles:0};
+  testData={accountKey:'multi-suffix',viewScope:'all',accounts:[{id:'all',name:'all'},{id:'acc-1',email:'user1@example.com',primary:true},{id:'acc-vertex',email:'vertex:C:\\Users\\Demo\\AppData\\Roaming\\Antigravity'},{id:'acc-2',email:'user2@example.com'}],today:'2026-10-11',timeZone:'Asia/Shanghai',models:ms,todayHours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],todayHourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],todayHourModels:{'12':dayModels},days:[{date:'2026-10-11',models:dayModels,hours:[0,0,0,0,0,0,0,0,0,0,0,0,total,0,0,0,0,0,0,0,0,0,0,0],hourRequests:[0,0,0,0,0,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,0,0,0],hourModels:{'12':dayModels},users:{u1:{name:'user1',isLegacy:false,uncached:3750,cacheRead:5450,cacheWrite:0,output:1700,total,requests:9}}}],users:['u1'],userMeta:{u1:{name:'user1',email:'user1@example.com',isLegacy:false}},todayTokens:total,weekTokens:total,monthTokens:total,totalTokens:total,requests:9,firstDate:'2026-10-11',syncing:false,unknownRequests:0,partialRequests:0,unreadableFiles:0};
  },multiModels);
  await page.locator('#details-tab').click();await page.locator('#usage-dashboard #refresh').click();
  await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelectorAll('tr.model-group-row').length===3);
@@ -329,12 +457,13 @@ try{
  const axisBox=await page.locator('#axis').boundingBox();
  const xTitleBox=await page.locator('#chart-x-title').boundingBox();
  const chartBox=await page.locator('.chart').boundingBox();
- assert.ok(yBtnBox&&axisBox&&yBtnBox.y+yBtnBox.height<=axisBox.y+2&&Math.abs(yBtnBox.x-axisBox.x)<=4,'Y-axis toggle aligns directly above the Y-axis column');
+ assert.ok(yBtnBox&&axisBox&&Math.abs(yBtnBox.height-24)<=1&&yBtnBox.width>=66&&yBtnBox.y+yBtnBox.height<=axisBox.y+6&&Math.abs(yBtnBox.x-axisBox.x)<=4,`Y-axis toggle (24px neutral pill >=66px) aligns directly above Y-axis: btn=${JSON.stringify(yBtnBox)} axis=${JSON.stringify(axisBox)}`);
  assert.ok(xTitleBox&&chartBox&&xTitleBox.y>=chartBox.y+chartBox.height-2,'X-axis 时间 label sits neatly below the chart plot');
  assert.equal(await page.locator('#dim-label').textContent(),'按模型统计');
  assert.equal(await page.locator('#model-view-label').textContent(),'简易');
  assert.ok((await page.locator('#detail-summary-row').textContent()).includes('$'),'Details summary displays estimated cost in model dimension');
- assert.deepEqual(await page.locator('#table-head th[scope="col"]').allTextContents(),['模型','总 Token','估算成本','未缓存输入','缓存读取','缓存写入','输出'],'Model table headers include Est. cost with scope=col');
+ assert.deepEqual(await page.locator('#table-head th[scope="col"]').allTextContents(),['模型','占比','总 Token','估算成本','未缓存输入','缓存读取','缓存写入','输出'],'Model table headers include Share bar + Est. cost with scope=col');
+ assert.equal(await page.locator('#table-body tr.model-group-row .tbl-share-bar .tbl-share-fill').count(),3,'Model group rows render inline share bar fills');
  assert.equal(await page.locator('#table-body tr.model-group-row .cost-cell').evaluateAll(ns=>ns.length===3&&ns.every(n=>n.textContent.includes('$'))),true,'Simple group rows display estimated USD cost');
  assert.deepEqual((await page.locator('#legend button').allTextContents()).sort(),['Claude Opus 5.5','Gemini 3.8 Flash','Orchestrator (Argon)']);
  assert.equal(await page.locator('#plot .bar-column[data-from="2026-10-11"] .bar-segment').count(),3,'Chart bar segments merge variants into base groups');
@@ -352,6 +481,7 @@ try{
  const variantNames=await page.locator('#table-body tr.model-variant-row .variant-name').allTextContents();
  assert.ok(variantNames.some(v=>v.includes('(gemini-3.8-flash)'))&&variantNames.some(v=>v.includes('(gemini-3.8-flash-n)')),'Bare IDs remain distinguishable in expanded variants');
  assert.ok((await page.locator('#table-body tr.model-variant-row .variant-share').first().textContent()).includes('%'));
+ assert.equal(await page.locator('#table-body tr.model-variant-row .tbl-share-bar .tbl-share-fill').count(),5,'Expanded variant rows render inline share bars');
  assert.equal(await page.locator('#table-body tr.model-variant-row .cost-cell').evaluateAll(ns=>ns.length===5&&ns.every(n=>n.textContent.includes('$'))),true,'Expanded variant rows display individual estimated cost');
  await flashRow.click();
  assert.equal(await flashRow.getAttribute('aria-expanded'),'false');
@@ -411,16 +541,50 @@ try{
  assert.equal(await page.locator('#model-view-label').textContent(),'简易');
  assert.equal(await page.locator('#table-body tr.model-group-row').count(),3);
 
- // Hourly spline tooltip displays real non-zero request counts in both combined and today modes
+ // Hourly spline is auto-expanded in day mode; verify manual collapse/expand + tooltip in combined, today, cost, and user modes
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),true,'24h hourly strip is already auto-expanded in day mode');
+ assert.equal(await page.locator('#hourly-toggle').getAttribute('aria-expanded'),'true');
  await page.locator('#hourly-toggle').click();
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),false,'Clicking hourly toggle collapses 24h strip');
+ assert.equal(await page.locator('#hourly-toggle').getAttribute('aria-expanded'),'false');
+ await page.locator('#hourly-toggle').click();
+ assert.equal(await page.locator('#hourly-section').evaluate(n=>n.classList.contains('is-open')),true,'Clicking hourly toggle again re-opens 24h strip');
  await page.locator('#hourly-chart .hourly-hover[data-h="12"]').waitFor({state:'visible'});
  assert.equal(await page.locator('#hourly-chart .hourly-hover[data-h="12"]').getAttribute('data-req'),'9');
+ assert.ok(Number(await page.locator('#hourly-chart .hourly-hover[data-h="12"]').getAttribute('data-cost'))>0,'Hourly bar exposes positive estimated USD cost');
+ assert.ok((await page.locator('#hourly-subtitle').textContent()).includes('$'),'Hourly subtitle displays estimated cost');
  await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ const hourlyCombinedCost=await page.locator('#tip .tip-cost').textContent();
+ assert.ok(hourlyCombinedCost&&hourlyCombinedCost.includes('$')&&!hourlyCombinedCost.includes('$0.00'),'Hourly combined tooltip shows non-zero estimated cost');
  assert.ok((await page.locator('#tip').textContent()).includes('9 次请求'),'Hourly combined tooltip shows actual request count instead of 0');
+ assert.equal(await page.locator('#tip .tip-model').count(),3,'Hourly combined tooltip lists grouped model breakdown');
  await page.locator('#hourly-mode-today').click();
  await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ const hourlyTodayCost=await page.locator('#tip .tip-cost').textContent();
+ assert.ok(hourlyTodayCost&&hourlyTodayCost.includes('$')&&!hourlyTodayCost.includes('$0.00'),'Hourly today tooltip shows non-zero estimated cost');
  assert.ok((await page.locator('#tip').textContent()).includes('9 次请求'),'Hourly today tooltip shows actual request count instead of 0');
+ assert.equal(await page.locator('#tip .tip-model').count(),3,'Hourly today tooltip lists grouped model breakdown');
+ await page.locator('#hourly-chart .hourly-hover[data-h="0"]').hover();
+ assert.ok((await page.locator('#tip .tip-cost').textContent()).includes('$0.00'),'Zero-token hour displays $0.00 cost');
  await page.mouse.move(80,80);
+ // Cost metric mode updates hourly spline Y-axis to currency ticks and keeps tooltip cost
+ await page.locator('#chart-metric-trigger').click();
+ assert.equal(await page.locator('#hourly-chart svg text').evaluateAll(ns=>ns.some(n=>n.textContent.includes('$'))),true,'Hourly spline renders currency Y-axis ticks in cost mode');
+ assert.ok((await page.locator('#hourly-subtitle').textContent()).includes('每小时成本'),'Hourly subtitle reflects hourly cost mode');
+ await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ const hourlyCostModeTip=await page.locator('#tip .tip-cost').textContent();
+ assert.ok(hourlyCostModeTip&&hourlyCostModeTip.includes('$')&&!hourlyCostModeTip.includes('$0.00'),'Hourly tooltip retains non-zero cost in cost mode');
+ await page.mouse.move(80,80);
+ await page.locator('#chart-metric-trigger').click();
+ // User dimension keeps hourly spline cost estimation instead of falling back to $0.00
+ await page.locator('#dim-trigger').click();
+ await page.locator('#dim-menu [data-value="user"]').click();
+ await page.locator('#hourly-chart .hourly-hover[data-h="12"]').hover();
+ const hourlyUserDimCost=await page.locator('#tip .tip-cost').textContent();
+ assert.ok(hourlyUserDimCost&&hourlyUserDimCost.includes('$')&&!hourlyUserDimCost.includes('$0.00'),'Hourly tooltip still shows real estimated cost in user dimension');
+ await page.mouse.move(80,80);
+ await page.locator('#dim-trigger').click();
+ await page.locator('#dim-menu [data-value="model"]').click();
  await page.locator('#hourly-toggle').click();
 
  // On-demand project stats: hides 24h hourly trend, does not fetch detail until selected, renders bar + donut with conversation names
@@ -480,32 +644,102 @@ try{
  await page.locator('#proj-toggle-all').click();
  assert.equal(await page.locator('.proj-donut-seg').count(),7,'Collapsing toggle-all returns donut chart to top 6 + other');
 
- // Switching #account-switcher updates project scope and re-queries project usage/detail
+ // Switching #account-switcher (custom top-layer popover listbox) updates project scope, formats Vertex entries, animates cleanly, and handles Escape
+ const chevronGap=await page.locator('#account-switcher').evaluate(btn=>{const r=btn.getBoundingClientRect();const c=btn.querySelector('.account-chevron')?.getBoundingClientRect();return c?r.right-c.right:-1;});
+ assert.ok(chevronGap>=11,`Account trigger chevron should be visibly inset from right pill edge: gap=${chevronGap}`);
+ await page.locator('#account-switcher').click();
+ assert.equal(await page.locator('#account-switcher').getAttribute('aria-expanded'),'true','Clicking account trigger opens popover');
+ assert.equal(await page.locator('#account-menu').evaluate(n=>n.matches(':popover-open')),true,'Account menu opens in top-layer popover');
+ assert.equal(await page.locator('#account-menu [role="option"]').count(),4,'Account menu renders all 4 formatted options');
+ assert.equal(await page.locator('#account-menu [role="separator"]').count(),1,'Account menu separates aggregate option from individual accounts');
+ assert.equal(await page.locator('#account-menu [data-value="acc-vertex"] .account-option-title').textContent(),'Vertex · Antigravity','Vertex path account displays clean human-readable title');
+ assert.equal(await page.locator('#account-menu [data-value="acc-vertex"]').getAttribute('title'),'vertex:C:\\Users\\Demo\\AppData\\Roaming\\Antigravity','Vertex option preserves raw path in tooltip');
+ const accMenuCss=await page.locator('#account-menu').evaluate(el=>{const cs=getComputedStyle(el);return {behavior:cs.transitionBehavior,props:cs.transitionProperty};});
+ assert.ok(accMenuCss.behavior.includes('allow-discrete')&&accMenuCss.props.includes('overlay'),'Account menu uses top-layer allow-discrete + overlay transitions');
+ await page.waitForTimeout(220);
+ await page.screenshot({path:join(repo,'.data/usage/fixture-account-menu-light.png')});
+ await page.keyboard.press('Escape');
+ assert.equal(await page.locator('#account-switcher').getAttribute('aria-expanded'),'false','Escape closes account menu');
+ assert.equal(await page.locator('#usage-dashboard').evaluate(n=>n.open),true,'Escape on account menu keeps usage dashboard open');
+ await page.evaluate(()=>{document.body.style.background='#17181a';document.body.style.color='#ddd';document.documentElement.dataset.theme='dark';});
+ await page.waitForTimeout(300);
+ await page.locator('#account-switcher').click();
+ await page.waitForTimeout(220);
+ await page.screenshot({path:join(repo,'.data/usage/fixture-account-menu-dark.png')});
+ const headerTabsMetrics=()=>page.locator('.top-header').evaluate(hdr=>{const hr=hdr.getBoundingClientRect(),tr=hdr.querySelector('.header-tabs').getBoundingClientRect(),ar=hdr.querySelector('#account-switcher').getBoundingClientRect();return {headerCenter:hr.left+hr.width/2,tabsX:tr.left,tabsCenter:tr.left+tr.width/2,tabsWidth:tr.width,accWidth:ar.width};});
+ const tabsBeforeSwitch=await headerTabsMetrics();
+ assert.ok(Math.abs(tabsBeforeSwitch.tabsCenter-tabsBeforeSwitch.headerCenter)<=1,`Header tabs must stay horizontally centered in top-header: ${JSON.stringify(tabsBeforeSwitch)}`);
  const callsBeforeAcc1=await page.evaluate(()=>window.projectUsageCalls);
- await page.locator('#account-switcher').selectOption('acc-1');
+ await page.locator('#account-menu [data-value="acc-1"]').click();
  await page.waitForFunction(n=>window.projectUsageCalls>n&&window.lastProjectUsageInput?.scope==='acc-1',callsBeforeAcc1);
+ assert.equal(await page.locator('#account-switcher-label').textContent(),'user1@example.com','Trigger label reflects selected account');
+ const tabsAfterAcc1=await headerTabsMetrics();
+ assert.ok(Math.abs(tabsAfterAcc1.accWidth-tabsBeforeSwitch.accWidth)>5,`Fixture accounts should differ in trigger width: before=${tabsBeforeSwitch.accWidth} after=${tabsAfterAcc1.accWidth}`);
+ assert.ok(Math.abs(tabsAfterAcc1.tabsX-tabsBeforeSwitch.tabsX)<=0.5&&Math.abs(tabsAfterAcc1.tabsCenter-tabsAfterAcc1.headerCenter)<=1,`Header tabs must remain fixed when switching accounts of different lengths: before=${JSON.stringify(tabsBeforeSwitch)} after=${JSON.stringify(tabsAfterAcc1)}`);
  assert.equal(await page.locator('#project-scope-note').textContent(),'统计当前账号可见项目（含本机缓存元数据）');
  await page.locator('#table-body tr.project-row[data-project-key="ws:antigrative-dashboard"]').click();
  await page.waitForFunction(()=>window.lastProjectDetailInput?.scope==='acc-1');
  const callsBeforeAll=await page.evaluate(()=>window.projectUsageCalls);
- await page.locator('#account-switcher').selectOption('all');
+ await page.locator('#account-switcher').click();
+ await page.locator('#account-menu [data-value="all"]').click();
  await page.waitForFunction(n=>window.projectUsageCalls>n&&window.lastProjectUsageInput?.scope==='all',callsBeforeAll);
+ const tabsAfterAll=await headerTabsMetrics();
+ assert.ok(Math.abs(tabsAfterAll.tabsX-tabsBeforeSwitch.tabsX)<=0.5,`Header tabs must stay fixed after switching back to aggregated scope: before=${JSON.stringify(tabsBeforeSwitch)} after=${JSON.stringify(tabsAfterAll)}`);
  assert.equal(await page.locator('#project-scope-note').textContent(),'汇总全部已记录账号 · 依赖本机保留的项目元数据');
 
- // Font settings (Aa) popover in usage modal: 3 rows + steppers + manual % input
- await page.locator('#usage-dashboard #font-settings').click();
- await page.locator('.font-popover').waitFor({state:'visible'});
- assert.deepEqual(await page.locator('.font-popover .font-row-label').allTextContents(),['统计页','侧边栏','底部状态卡片']);
- await page.locator('.font-row[data-font-key="usageFontScale"] .font-step-btn[data-font-step="5"]').click();
+ // Regression: returning to Overview after viewing Details -> Project Stats (whose projectDayMap only covers 2026-10-11)
+ // must keep full-ledger Token heatmap intensity, non-zero tooltip requests/cost, and matching selection footer on earlier days.
+ await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('account-switcher').getAttribute('aria-busy')!=='true');
+ await page.evaluate(()=>{
+  const sepDayModels={'Gemini 3.8 Flash (High)':{uncached:4000,cacheRead:5000,cacheWrite:0,output:1000,total:10000,requests:11},'Claude Opus 5.5 (High)':{uncached:1000,cacheRead:600,cacheWrite:0,output:400,total:2000,requests:4}};
+  const sepDay={date:'2026-09-29',models:sepDayModels,hours:Array(24).fill(0),hourRequests:Array(24).fill(0),hourModels:{},users:{u1:{name:'user1',isLegacy:false,uncached:5000,cacheRead:5600,cacheWrite:0,output:1400,total:12000,requests:15}}};
+  testData={...testData,firstDate:'2026-09-29',totalTokens:(testData.totalTokens||0)+12000,requests:(testData.requests||0)+15,days:[sepDay,...testData.days.filter(d=>d.date!=='2026-09-29')]};
+ });
+ await page.locator('#usage-dashboard #refresh').click();
+ await page.waitForFunction(()=>{const r=document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;return !r.getElementById('refresh').disabled&&r.getElementById('coverage').textContent.includes('2026-09-29');});
+ await page.locator('#overview-tab').click();
+ assert.equal(await page.locator('#heat-metric-label').textContent(),'Token','Heatmap starts in Token mode on Overview return');
+ const sepCell=page.locator('#heat button[data-from="2026-09-29"]');
+ assert.notEqual(await sepCell.getAttribute('data-level'),'0','Historical day outside projectDayMap must remain lit in Token heatmap');
+ await sepCell.hover();
+ await page.locator('#tip').waitFor({state:'visible'});
+ const sepTipText=await page.locator('#tip').textContent();
+ const sepTipCost=await page.locator('#tip .tip-cost').textContent();
+ assert.ok(sepTipText.includes('2026-09-29')&&sepTipText.includes('12,000 Token')&&sepTipText.includes('15 次请求'),`Heatmap tooltip must show real tokens & requests after Project Stats: ${sepTipText}`);
+ assert.ok(sepTipCost&&sepTipCost.includes('$')&&!sepTipCost.includes('$0.00'),`Heatmap tooltip must show real cost instead of $0.00: ${sepTipCost}`);
+ assert.equal(await page.locator('#tip .tip-model').count(),2,'Overview heatmap tooltip renders grouped model breakdown even when Details dimension is project');
+ await page.mouse.move(80,80);
+ await sepCell.click();
+ const selValText=await page.locator('#selection-value').textContent();
+ const modelFootText=await page.locator('#ov-model-foot-text').textContent();
+ assert.ok(selValText.includes('2026-09-29')&&selValText.includes('12,000 Token')&&selValText.includes('15 次请求')&&selValText.includes('$'),`Heatmap footer must match real request count and cost: ${selValText}`);
+ assert.ok(modelFootText.includes('15 次请求'),`Top models footer should agree with heatmap selection: ${modelFootText}`);
+ await page.locator('#heat-metric-toggle').click();
+ assert.notEqual(await sepCell.getAttribute('data-level'),'0','Historical day stays lit in Cost heatmap');
+ await sepCell.hover();
+ assert.ok((await page.locator('#tip').textContent()).includes('15 次请求')&&!(await page.locator('#tip .tip-cost').textContent()).includes('$0.00'),'Cost heatmap tooltip also keeps real requests and cost');
+ await page.mouse.move(80,80);
+ await page.locator('#heat-metric-toggle').click();
+ await page.locator('#selection-details').click();
+ assert.equal(await page.locator('#details-tab').getAttribute('aria-selected'),'true','Heatmap View day drills into Details tab');
+ assert.equal(await page.locator('#dim-label').textContent(),'按模型统计','Heatmap drilldown resets Details dimension to By Model');
+ assert.ok((await page.locator('#detail-summary-row').textContent()).includes('2026-09-29')&&(await page.locator('#detail-summary-row').textContent()).includes('15 次请求'),'Drilled day displays matching requests in Details');
+
+ // Font settings embedded inside Settings popover (no nested .font-popover): 3 rows + steppers + manual % input
+ await openSettings();
+ assert.equal(await page.locator('.font-popover').count(),0,'Font controls are embedded inside #settings-popover without nested .font-popover');
+ await page.locator('#font-settings').waitFor({state:'visible'});
+ assert.deepEqual(await page.locator('#font-settings .font-row-label').allTextContents(),['统计页','侧边栏','底部状态卡片']);
+ await page.locator('#font-settings .font-row[data-font-key="usageFontScale"] .font-step-btn[data-font-step="5"]').click();
  await page.waitForFunction(()=>testPrefs.usageFontScale===1.05);
- const usageInput=page.locator('.font-row[data-font-key="usageFontScale"] input.font-pct-input');
+ const usageInput=page.locator('#font-settings .font-row[data-font-key="usageFontScale"] input.font-pct-input');
  await usageInput.fill('115');
  await usageInput.press('Enter');
  await page.waitForFunction(()=>testPrefs.usageFontScale===1.15);
  assert.equal(await page.locator('#usage-dashboard').evaluate(n=>getComputedStyle(n.firstElementChild.shadowRoot.host||n).getPropertyValue('--pulse-usage-font-scale').trim()||n.firstElementChild.style.getPropertyValue('--pulse-usage-font-scale')),'1.15');
- await page.locator('.font-row[data-font-key="inlineFontScale"] .font-step-btn[data-font-step="5"]').click();
+ await page.locator('#font-settings .font-row[data-font-key="inlineFontScale"] .font-step-btn[data-font-step="5"]').click();
  await page.waitForFunction(()=>testPrefs.inlineFontScale===1.05);
- await page.locator('#usage-dashboard #font-settings').click();
+ await closeSettings();
 
  assert.deepEqual(errors,[]);console.log(JSON.stringify({host:ide?'ide':'desktop',trustedTypes:ide,checks:'Usage entry and onboarding persistence/retry/local replay; hover dismissal and keyboard return; themed year menu; stable frame; heatmap and dual dropdowns; project stats lazy bar/donut breakdown; Aa font settings popover; polling; language/theme; narrow layout; account isolation',passed:true}));
 }finally{await browser.close();await new Promise(r=>server.close(r));}

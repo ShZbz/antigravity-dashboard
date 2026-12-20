@@ -332,6 +332,7 @@ async function compileMcpUsageAppTarget() {
     '<head>',
     '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width,initial-scale=1">',
+    '  <meta name="color-scheme" content="light dark">',
     '  <title>Token Usage — Antigrative Dashboard</title>',
     '  <style>',
     '    html,body,#mcp-usage-root{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--color-background-primary,var(--pulse-background,#18191c));color:var(--color-text-primary,var(--pulse-foreground,#f4f4f5));font-family:var(--font-sans,system-ui,sans-serif);}',

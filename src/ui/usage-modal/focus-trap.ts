@@ -5,7 +5,7 @@ export interface FocusTrapHandlers {
   onIsYearOpen: () => boolean;
   onIsPricingOpen?: () => boolean;
   onClosePricingModal?: (restore?: boolean) => void;
-  onCloseSubPopovers?: () => boolean;
+  onCloseSubPopovers?: (restore?: boolean) => boolean;
   onCloseManualModal: (restore?: boolean) => void;
 }
 
@@ -23,9 +23,41 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
 
   let listenersAttached = false;
 
+  const isFocusableTarget = (el: HTMLElement | null | undefined): el is HTMLElement => {
+    if (!el || el.hidden || (el as HTMLButtonElement).disabled) return false;
+    const pop = typeof el.closest === 'function' ? el.closest<HTMLElement>('[popover]') : null;
+    if (pop && pop !== dialog && !pop.matches?.(':popover-open')) return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return true;
+  };
+
+  const focusInitialControl = (): void => {
+    const tab = $('overview-tab');
+    if (isFocusableTarget(tab)) {
+      tab.focus({ preventScroll: true });
+      return;
+    }
+    const candidates =
+      typeof view.querySelectorAll === 'function'
+        ? [...view.querySelectorAll<HTMLElement>('.top-header button, .top-header select, button, input, select')]
+        : [];
+    const first = candidates.find((el) => el.tabIndex >= 0 && isFocusableTarget(el));
+    if (first) {
+      first.focus({ preventScroll: true });
+      return;
+    }
+    const fallback = $('locale');
+    if (fallback && typeof fallback.focus === 'function') {
+      const pop = typeof fallback.closest === 'function' ? fallback.closest<HTMLElement>('[popover]') : null;
+      if (!pop || pop === dialog || pop.matches?.(':popover-open')) {
+        fallback.focus({ preventScroll: true });
+      }
+    }
+  };
+
   const containFocus = (event: FocusEvent): void => {
     if (!state.disposed && dialog.open && !within(event)) {
-      $('locale')?.focus({ preventScroll: true });
+      focusInitialControl();
     }
   };
 
@@ -45,7 +77,7 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
         event.preventDefault();
         event.stopImmediatePropagation();
         handlers.onCloseYear();
-      } else if (handlers.onCloseSubPopovers?.()) {
+      } else if (handlers.onCloseSubPopovers?.(true)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       } else if (!isFullpage) {
@@ -129,7 +161,7 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
     dialog.showPopover();
     dialog.setAttribute('open', '');
     attachDocumentListeners();
-    $('locale')?.focus({ preventScroll: true });
+    focusInitialControl();
   };
 
   const conceal = (): void => {
@@ -141,7 +173,7 @@ export function createFocusTrap(ctx: UsageDomContext, handlers: FocusTrapHandler
   const close = (): void => {
     handlers.onClosePricingModal?.(false);
     handlers.onCloseYear(false);
-    handlers.onCloseSubPopovers?.();
+    handlers.onCloseSubPopovers?.(false);
     const tip = $('tip');
     if (tip) {
       try {

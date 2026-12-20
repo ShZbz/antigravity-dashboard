@@ -50,6 +50,34 @@ export function supportsCssAnchorPositioning(): boolean {
   );
 }
 
+let supportsDisplayTransitionCache: boolean | undefined;
+
+function canTransitionDisplay(doc: Document, win: Window): boolean {
+  if (supportsDisplayTransitionCache !== undefined) return supportsDisplayTransitionCache;
+  const cssApi = (win as unknown as { CSS?: typeof CSS }).CSS;
+  if (!cssApi?.supports?.('transition-behavior', 'allow-discrete') || !doc.body) {
+    return false;
+  }
+  try {
+    const probe = doc.createElement('div');
+    probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+    doc.body.appendChild(probe);
+    win.getComputedStyle?.(probe)?.display;
+    probe.style.display = 'none';
+    supportsDisplayTransitionCache = win.getComputedStyle?.(probe)?.display === 'block';
+    probe.remove();
+    return Boolean(supportsDisplayTransitionCache);
+  } catch {
+    supportsDisplayTransitionCache = false;
+    return false;
+  }
+}
+
+function supportsTopLayerExit(doc: Document, win: Window): boolean {
+  const cssApi = (win as unknown as { CSS?: typeof CSS }).CSS;
+  return Boolean(cssApi?.supports?.('overlay', 'auto')) && canTransitionDisplay(doc, win);
+}
+
 export function createAnchoredPopover(options: AnchoredPopoverOptions): AnchoredPopoverHandle {
   const {
     trigger,
@@ -83,6 +111,17 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
   let pinned = false;
   let suppressFocusOpen = false;
   let disposed = false;
+  let closingEpoch = 0;
+  let openedScrollPos: { top: number; left: number } | null = null;
+
+  const readScrollPos = (): { top: number; left: number } | null => {
+    if (!closeOnScrollEl) return null;
+    const el = closeOnScrollEl as Partial<HTMLElement>;
+    if (typeof el.scrollTop === 'number' && typeof el.scrollLeft === 'number') {
+      return { top: el.scrollTop, left: el.scrollLeft };
+    }
+    return null;
+  };
 
   const cancelTimers = (): void => {
     if (closeTimer !== null) {
@@ -96,9 +135,10 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
   };
 
   const isOpen = (): boolean =>
-    Boolean(popover.matches?.(':popover-open')) ||
-    popover.dataset.open === 'true' ||
-    trigger.getAttribute('aria-expanded') === 'true';
+    !popover.hasAttribute('data-closing') &&
+    (Boolean(popover.matches?.(':popover-open')) ||
+      popover.dataset.open === 'true' ||
+      trigger.getAttribute('aria-expanded') === 'true');
 
   const position = (): void => {
     if (useCssAnchor && supportsCssAnchorPositioning()) return;
@@ -117,13 +157,21 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
     const desiredLeft = align === 'left' ? r.left : r.right - pw;
     const left = Math.max(bounds.left + margin, Math.min(bounds.right - pw - margin, desiredLeft));
     const below = r.bottom + gap;
-    const top = setMaxHeight
-      ? Math.max(bounds.top + margin, below)
-      : flipBlock
-        ? below + ph <= bounds.bottom - margin
-          ? below
-          : Math.max(bounds.top + margin, r.top - ph - gap)
-        : Math.max(bounds.top + margin, Math.min(bounds.bottom - ph - margin, below));
+    let flippedAbove = false;
+    let top: number;
+    if (setMaxHeight) {
+      top = Math.max(bounds.top + margin, below);
+    } else if (flipBlock) {
+      if (below + ph <= bounds.bottom - margin) {
+        top = below;
+      } else {
+        flippedAbove = true;
+        top = Math.max(bounds.top + margin, r.top - ph - gap);
+      }
+    } else {
+      top = Math.max(bounds.top + margin, Math.min(bounds.bottom - ph - margin, below));
+    }
+    popover.dataset.placement = flippedAbove ? 'top' : 'bottom';
     popover.style.left = `${Math.round(left)}px`;
     popover.style.top = `${Math.round(top)}px`;
     if (setMaxHeight) {
@@ -145,6 +193,8 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
 
   const open = (): void => {
     if (disposed) return;
+    closingEpoch++;
+    popover.removeAttribute('data-closing');
     if (closeTimer !== null) {
       clearTimeout(closeTimer);
       closeTimer = null;
@@ -160,15 +210,13 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
       }
     }
     position();
+    openedScrollPos = readScrollPos();
     setAttr(trigger, 'aria-expanded', 'true');
     onOpen?.();
   };
 
-  const close = (restoreFocus = false): void => {
-    pinned = false;
-    cancelTimers();
-    const wasOpen = isOpen();
-    delete popover.dataset.open;
+  const hidePopoverNow = (): void => {
+    popover.removeAttribute('data-closing');
     if (typeof popover.hidePopover === 'function') {
       if (popover.matches?.(':popover-open')) {
         try {
@@ -177,10 +225,50 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
           popover.style.display = 'none';
         }
       }
-    } else if (wasOpen) {
+    } else {
       popover.style.display = 'none';
     }
+  };
+
+  const close = (restoreFocus = false): void => {
+    pinned = false;
+    cancelTimers();
+    const wasOpen = isOpen();
+    delete popover.dataset.open;
     setAttr(trigger, 'aria-expanded', 'false');
+
+    const canNativeHide = typeof popover.hidePopover === 'function' && popover.matches?.(':popover-open');
+    if (
+      canNativeHide &&
+      wasOpen &&
+      !disposed &&
+      !supportsTopLayerExit(doc, win) &&
+      typeof popover.getAnimations === 'function'
+    ) {
+      const epoch = ++closingEpoch;
+      popover.setAttribute('data-closing', '');
+      onClose?.();
+      if (restoreFocus) focusTriggerSafely();
+      const animations = popover.getAnimations({ subtree: true });
+      if (animations.length > 0) {
+        void Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise<void>((resolve) => setTimeout(resolve, 350)),
+        ]).then(() => {
+          if (epoch === closingEpoch && popover.hasAttribute('data-closing')) {
+            hidePopoverNow();
+          }
+        });
+        return;
+      }
+      hidePopoverNow();
+      return;
+    }
+
+    closingEpoch++;
+    if (canNativeHide || wasOpen || popover.hasAttribute('data-closing')) {
+      hidePopoverNow();
+    }
     if (wasOpen) onClose?.();
     if (restoreFocus && wasOpen) focusTriggerSafely();
   };
@@ -236,7 +324,17 @@ export function createAnchoredPopover(options: AnchoredPopoverOptions): Anchored
     });
   };
   const onScrollClose = (): void => {
-    if (isOpen()) close(false);
+    if (!isOpen()) return;
+    const current = readScrollPos();
+    if (
+      current &&
+      openedScrollPos &&
+      current.top === openedScrollPos.top &&
+      current.left === openedScrollPos.left
+    ) {
+      return;
+    }
+    close(false);
   };
 
   if (hoverOpen) {

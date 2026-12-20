@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import type {
   AddAccountRequest,
   DeleteManualUsageRequest,
+  HostPrivacyConfig,
   HostThemeConfig,
   ManualUsageInput,
   MetricsRequestInput,
@@ -27,6 +28,12 @@ export interface PulseIpcUsageSnapshotResponse {
   usage: UsageSummarySnapshot | null;
   preferences: PreferencesSnapshot;
   theme: HostThemeConfig;
+  privacy?: HostPrivacyConfig;
+}
+
+export interface PulseIpcHostStateResponse {
+  theme: HostThemeConfig;
+  privacy: HostPrivacyConfig;
 }
 
 export interface PulseIpcAccountsResponse {
@@ -69,6 +76,7 @@ export interface PulseIpcHandlers {
   getProjectDetail: (input: PulseIpcProjectDetailInput) => Promise<unknown>;
   getPreferences: () => Promise<PreferencesSnapshot>;
   setPreferences: (input: PreferencesUpdateInput) => Promise<unknown>;
+  getHostState?: () => Promise<PulseIpcHostStateResponse>;
 }
 
 export interface PulseIpcServerOptions {
@@ -361,6 +369,13 @@ export class PulseIpcServer {
             timeZone: typeof body?.timeZone === 'string' ? body.timeZone : undefined,
           }),
         );
+        return;
+      }
+
+      if (pathname === '/api/host-state') {
+        if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+        if (!this.handlers.getHostState) throw new HttpError(404, 'Not found');
+        sendJson(res, 200, await this.handlers.getHostState());
         return;
       }
 

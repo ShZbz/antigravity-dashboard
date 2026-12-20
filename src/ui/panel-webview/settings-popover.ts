@@ -1,3 +1,4 @@
+import type { HostPrivacyConfig } from '../../contracts/ipc.ts';
 import type {
   InlineCardKey,
   LanguageCode,
@@ -10,6 +11,7 @@ import { setAttr } from '../../shared/dom.ts';
 import type { DashboardI18n } from '../i18n/index.ts';
 import { createAnchoredPopover } from '../shared/anchored-popover.ts';
 import { createFontScaleControls, type FontScaleValues } from '../shared/font-popover.ts';
+import { resolveHostPrivacy } from '../shared/privacy.ts';
 import { createDebugLaunchSection, type DebugLaunchUiState } from './settings/debug-launch.ts';
 import { createInlineCardsSections } from './settings/inline-cards.ts';
 import { createLanguageSection } from './settings/language.ts';
@@ -27,6 +29,7 @@ export interface SettingsPopoverOptions {
   mountRoot: HTMLElement;
   language: DashboardI18n;
   initialPreferences?: Partial<PreferencesSnapshot> | null;
+  initialPrivacy?: HostPrivacyConfig | null;
   onFontChange: (update: PreferencesUpdateInput, nextState: FontScaleValues) => void | Promise<void>;
   onSelectLanguage: (lang: LanguageCode) => void | Promise<void>;
   onSelectThemeStyle?: (style: ThemeStyle) => void | Promise<void>;
@@ -48,6 +51,7 @@ export interface SettingsPopoverHandle {
   syncPreferences: (prefs?: Partial<PreferencesSnapshot> | null) => void;
   syncDebugLaunch: (next: Partial<DebugLaunchUiState>) => void;
   syncRecordingAccount: (next: Partial<RecordingAccountUiState>) => void;
+  syncPrivacy: (privacy?: HostPrivacyConfig | null) => void;
   syncLanguage: (lang?: LanguageCode, saveError?: boolean) => void;
   syncThemeStyle: (style?: ThemeStyle, saveError?: boolean) => void;
   localize: () => void;
@@ -228,12 +232,16 @@ export function createSettingsPopover(options: SettingsPopoverOptions): Settings
 
   localize();
   syncPreferences(options.initialPreferences);
+  recordingAccount.sync({ hideAccountInfo: resolveHostPrivacy(options.initialPrivacy) });
 
   return {
     element: popover,
     syncPreferences,
     syncDebugLaunch: debugLaunch.sync,
     syncRecordingAccount: recordingAccount.sync,
+    syncPrivacy: (privacy) => {
+      recordingAccount.sync({ hideAccountInfo: resolveHostPrivacy(privacy) });
+    },
     syncLanguage: langSection.sync,
     syncThemeStyle: themeStyleSection.sync,
     localize,

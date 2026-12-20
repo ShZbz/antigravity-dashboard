@@ -1,5 +1,5 @@
 // Shared local usage views. Values and model labels are inserted as text.
-import type { PreferencesState, UsageSummarySnapshot } from '../../contracts/index.ts';
+import type { PreferencesState, UsageBucketCounts, UsageSummarySnapshot } from '../../contracts/index.ts';
 import {
   DEFAULT_THEME_STYLE,
   resolveCostCurrency,
@@ -8,9 +8,9 @@ import {
   resolveThemeStyle,
 } from '../../contracts/preferences.ts';
 import { DEFAULT_COST_CURRENCY, DEFAULT_COST_EXCHANGE_RATE } from '../../shared/pricing.ts';
-import { bindAccountSwitcher, syncAccountSwitcher } from './account-switcher.ts';
+import { resolveHostPrivacy } from '../shared/privacy.ts';
 import { customPricesSignature, UsageDayIndex, type AggregationQuery } from './aggregator.ts';
-import { mountUsageDomShell, renderKpiCards, renderOnboardingGuide, resolveUsageBridge } from './dom-shell.ts';
+import { mountUsageDomShell, renderOnboardingGuide, resolveUsageBridge } from './dom-shell.ts';
 import { bindUsageModalEvents, type UsageEventsCleanup } from './events.ts';
 import { createFocusTrap } from './focus-trap.ts';
 import { createHeatmapController } from './heatmap.ts';
@@ -100,6 +100,26 @@ function usageSnapshotSignature(data: UsageSummarySnapshot): string {
     mixNum(c.cacheWrite);
     mixNum(c.output);
   };
+  const mixHourModels = (hm: Record<string, Record<string, UsageBucketCounts>> | undefined): void => {
+    if (!hm) {
+      mixByte(0xf7);
+      return;
+    }
+    const hKeys = Object.keys(hm);
+    mixNum(hKeys.length);
+    for (let i = 0; i < hKeys.length; i++) {
+      const hk = hKeys[i];
+      mixStr(hk);
+      const mMap = hm[hk];
+      const mKeys = mMap ? Object.keys(mMap) : [];
+      mixNum(mKeys.length);
+      for (let j = 0; j < mKeys.length; j++) {
+        const mk = mKeys[j];
+        mixStr(mk);
+        mixCounts(mMap[mk]);
+      }
+    }
+  };
 
   mixStr(data.accountKey);
   mixStr(data.viewScope);
@@ -129,6 +149,7 @@ function usageSnapshotSignature(data: UsageSummarySnapshot): string {
 
   mixNumArr(data.todayHours);
   mixNumArr(data.todayHourRequests);
+  mixHourModels(data.todayHourModels);
 
   const models = data.models || [];
   mixNum(models.length);
@@ -185,6 +206,7 @@ function usageSnapshotSignature(data: UsageSummarySnapshot): string {
     mixNum(d.legacyTokens);
     mixNumArr(d.hours);
     mixNumArr(d.hourRequests);
+    mixHourModels(d.hourModels);
     const mKeys = Object.keys(d.models || {});
     mixNum(mKeys.length);
     for (let j = 0; j < mKeys.length; j++) {
@@ -266,13 +288,21 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     lastManualSig: '',
     lastAccQueryKey: '',
     overviewRange: '30d',
-    overviewModelSort: 'cost',
+    overviewFocus: 'today',
+    lastReturnedFocus: null,
+    trendMetric: 'tokens',
+    overviewModelSort: 'tokens',
+    overviewLockedRange: null,
     heatMetric: 'tokens',
+    heatEndMonday: null,
+    heatExpanded: false,
     chartMetric: 'tokens',
+    refreshError: null,
     costCurrency: resolveCostCurrency(initPrefs?.costCurrency, DEFAULT_COST_CURRENCY),
     costExchangeRate: resolveCostExchangeRate(initPrefs?.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE),
     customModelPrices: resolveCustomModelPrices(initPrefs?.customModelPrices),
     themeStyle: resolveThemeStyle(initPrefs?.themeStyle, DEFAULT_THEME_STYLE),
+    hideAccountInfo: resolveHostPrivacy(options.initialPrivacy),
   };
 
   const { dialog, backdrop, context: ctx } = mountUsageDomShell(options, state);
@@ -302,7 +332,7 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
   });
 
   const tooltip = createTooltipController(ctx, palette);
-  const heatmap = createHeatmapController(ctx, dayIndex, tooltip, getQuery, palette);
+  const heatmap = createHeatmapController(ctx, dayIndex, tooltip, undefined, palette);
   let events!: UsageEventsCleanup;
   let projectDetail!: ProjectDetailController;
   let projectReqEpoch = 0;
@@ -393,7 +423,10 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     } finally {
       if (!state.disposed && myEpoch === projectReqEpoch) {
         state.projectLoading = false;
-        if (state.tab === 'details' && state.dimension === 'project') chart.renderChart();
+        if (state.tab === 'details') {
+          if (state.dimension === 'project') chart.renderChart();
+          renderManualEntries(ctx);
+        }
       }
     }
   };
@@ -422,10 +455,9 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     onProjectDrilldown: syncProjectDetailToActiveRange,
   });
   const manual = bindManualModal(ctx);
-  bindAccountSwitcher(ctx);
 
   const contentKey = (data: UsageSummarySnapshot): string =>
-    `${usageSnapshotSignature(data)}|${options.language.language}|${palette.themeSignature(options.root.host, state.themeStyle)}|${state.costCurrency}|${state.costExchangeRate}|${customPricesSignature(state.customModelPrices)}`;
+    `${usageSnapshotSignature(data)}|${options.language.language}|${palette.themeSignature(options.root.host, state.themeStyle)}|${state.costCurrency}|${state.costExchangeRate}|${customPricesSignature(state.customModelPrices)}|${state.hideAccountInfo ? '1' : '0'}`;
 
   let render = (): void => {};
 
@@ -434,6 +466,7 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
       state.costCurrency = next.costCurrency;
       state.costExchangeRate = next.costExchangeRate;
       state.customModelPrices = next.customModelPrices;
+      events?.syncPickers();
       if (state.value && dialog.open) render();
     },
     onSaved: (prefs) => {
@@ -445,13 +478,15 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
 
   const overviewInsights = createOverviewInsightsController(ctx, dayIndex, palette, tooltip, {
     onOpenPricing: () => {
-      events?.closeSubPopovers();
+      events?.closeSubPopovers(false);
       heatmap.closeYear(false);
       tooltip.hide();
-      pricingModal.open();
+      pricingModal.open($('ov-pricing-badge'));
     },
     onDrillDate: (from, to, period) => {
       if (!state.value) return;
+      const prevTab = state.tab;
+      events?.closeSubPopovers(false);
       heatmap.closeYear(false);
       tooltip.hide();
       state.anchor = from || state.value.today;
@@ -459,22 +494,35 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
       state.tab = 'details';
       state.dimension = 'model';
       state.selectedBar = from && to ? dayIndex.totals(from, to, getQuery(), true) : null;
+      if (prevTab !== 'details') page.scrollTop = 0;
       render();
+      if (prevTab !== 'details') {
+        events?.animateTabPanel($('details'));
+      }
     },
   });
+
+  ctx.syncOverviewLink = (source) => {
+    if (state.disposed || !state.value || state.tab !== 'overview') return;
+    if (source === 'heatmap') {
+      overviewInsights.render();
+    } else {
+      heatmap.renderHeat();
+    }
+  };
 
   const focusTrap = createFocusTrap(ctx, {
     onCloseYear: (restore) => heatmap.closeYear(restore),
     onIsYearOpen: () => heatmap.isYearOpen(),
     onIsPricingOpen: () => pricingModal.isOpen(),
     onClosePricingModal: (restore) => pricingModal.close(restore),
-    onCloseSubPopovers: () => {
+    onCloseSubPopovers: (restore = false) => {
       let closed = false;
       if (projectDetail.isPickerOpen()) {
-        projectDetail.closePicker();
+        projectDetail.closePicker(restore);
         closed = true;
       }
-      if (events?.closeSubPopovers()) closed = true;
+      if (events?.closeSubPopovers(restore)) closed = true;
       return closed;
     },
     onCloseManualModal: (restore) => manual.closeManualModal(restore),
@@ -485,30 +533,44 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     renderOnboardingGuide(ctx, palette);
     const value = state.value;
     if (!value) {
+      events?.closeSubPopovers(false);
       heatmap.closeYear(false);
       tooltip.hide();
       renderWaitingState(ctx);
       return;
     }
 
+    state.refreshError = null;
     state.lastKey = contentKey(value);
     const waitEl = $('usage-waiting');
-    if (waitEl) waitEl.hidden = true;
+    if (waitEl) {
+      waitEl.hidden = true;
+      if (waitEl.classList.contains('is-skeleton')) {
+        waitEl.classList.remove('is-skeleton');
+        waitEl.replaceChildren();
+      }
+    }
     palette.sync(value, state.modelViewMode, options.root.host, state.themeStyle, state.customModelPrices);
 
     renderHeaderAndLabels(ctx, hostLabel);
-    renderKpiCards(ctx, value, dayIndex);
+    events?.syncHeaderTabsThumb(true);
+    events?.syncPickers();
     pricingModal.localize();
-    void syncAccountSwitcher(ctx);
-    renderManualEntries(ctx);
+    manual.localize();
+    void events?.syncAccountSwitcher();
+    manual.syncAccountLabels();
+    $('hourly-section')?.classList.toggle('is-open', state.hourlyExpanded);
 
     if (state.tab === 'overview') {
       overviewInsights.render();
       heatmap.renderHeat();
     } else {
+      renderManualEntries(ctx);
       chart.renderChart();
     }
   };
+
+  let updateUsageSnapshot = (_data: UsageSummarySnapshot | null | undefined): void => {};
 
   events = bindUsageModalEvents(ctx, options, {
     palette,
@@ -517,6 +579,12 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     heatmap,
     chart,
     pricingModal,
+    manualModal: manual,
+    onApplySwitchedUsage: (usage) => {
+      if (state.disposed) return;
+      options.onAccountSwitched?.(usage);
+      updateUsageSnapshot(usage);
+    },
     render,
   });
 
@@ -536,6 +604,54 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     themeObserver.observe(options.root.host, { attributes: true, attributeFilter: ['style', 'data-pulse-theme', 'data-pulse-style'] });
   }
 
+  updateUsageSnapshot = (data) => {
+    if (state.disposed) return;
+    if (!data) {
+      if (!state.value) return;
+      state.value = null;
+      state.lastKey = '';
+      dayIndex.rebuild(null);
+      if (dialog.open) render();
+      return;
+    }
+    if (
+      (state.accountKey && state.accountKey !== data.accountKey) ||
+      (state.value?.viewScope && data.viewScope && state.value.viewScope !== data.viewScope)
+    ) {
+      state.selected = null;
+      state.selectedBar = null;
+      state.disabledModels.clear();
+      state.disabledUsers.clear();
+      state.disabledProjects.clear();
+      state.expandedModelGroups.clear();
+      state.projectOverview = null;
+      state.projectOverviewKey = '';
+      dayIndex.rebuildProjects(null);
+      state.selectedProjectKey = null;
+      state.projectDetail = null;
+      state.projectDetailKey = '';
+      state.lastAccQueryKey = '';
+      state.overviewLockedRange = null;
+      state.lastReturnedFocus = null;
+      state.refreshError = null;
+      // Preserve active Details & Overview time windows across account switches.
+      if (!state.year) {
+        state.year = data.today.slice(0, 4);
+      }
+      if (!state.anchor || state.anchor > data.today) {
+        state.anchor = data.today;
+      }
+    }
+    state.accountKey = data.accountKey;
+    state.value = data;
+    if (!dialog.open) return;
+    const key = contentKey(data);
+    if (key === state.lastKey) return;
+    state.lastKey = key;
+    dayIndex.rebuild(data);
+    render();
+  };
+
   return {
     open(data, trigger) {
       if (!data || state.disposed) return;
@@ -544,51 +660,25 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
       state.opener = (trigger as HTMLElement | null) ?? null;
       state.year ||= data.today.slice(0, 4);
       state.anchor ||= data.today;
-      state.lastKey = contentKey(data);
       dayIndex.rebuild(data);
       events.loadPreferencesIfNeeded();
       render();
       focusTrap.present();
+      events.syncHeaderTabsThumb(false);
     },
-    update(data) {
+    showWaiting(message) {
       if (state.disposed) return;
-      if (!data) {
-        if (!state.value) return;
-        state.value = null;
-        state.lastKey = '';
-        dayIndex.rebuild(null);
-        if (dialog.open) render();
-        return;
-      }
-      if (
-        (state.accountKey && state.accountKey !== data.accountKey) ||
-        (state.value?.viewScope && data.viewScope && state.value.viewScope !== data.viewScope)
-      ) {
-        state.selected = null;
-        state.selectedBar = null;
-        state.disabledModels.clear();
-        state.disabledUsers.clear();
-        state.disabledProjects.clear();
-        state.expandedModelGroups.clear();
-        state.projectOverview = null;
-        state.projectOverviewKey = '';
-        dayIndex.rebuildProjects(null);
-        state.selectedProjectKey = null;
-        state.projectDetail = null;
-        state.projectDetailKey = '';
-        state.lastAccQueryKey = '';
-        state.year = data.today.slice(0, 4);
-        state.anchor = data.today;
-      }
-      state.accountKey = data.accountKey;
-      state.value = data;
-      if (!dialog.open) return;
-      const key = contentKey(data);
-      if (key === state.lastKey) return;
-      state.lastKey = key;
-      dayIndex.rebuild(data);
-      render();
+      state.value = null;
+      state.lastKey = '';
+      syncHostThemeAttrs();
+      events.closeSubPopovers(false);
+      heatmap.closeYear(false);
+      tooltip.hide();
+      renderWaitingState(ctx, { skeleton: true, message, hostLabel });
+      focusTrap.present();
+      events.syncHeaderTabsThumb(false);
     },
+    update: updateUsageSnapshot,
     restoreModal() {
       if (options.displayMode === 'fullpage') return;
       if (!state.disposed && dialog.open && dialog.isConnected && !dialog.matches(':popover-open')) {
@@ -602,6 +692,14 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     },
     syncPreferences(prefs) {
       events.syncPreferences(prefs);
+    },
+    syncPrivacy(privacy) {
+      if (state.disposed) return;
+      const next = resolveHostPrivacy(privacy);
+      if (next === state.hideAccountInfo) return;
+      state.hideAccountInfo = next;
+      state.lastManualSig = '';
+      if (state.value && dialog.open) render();
     },
     dispose() {
       state.disposed = true;

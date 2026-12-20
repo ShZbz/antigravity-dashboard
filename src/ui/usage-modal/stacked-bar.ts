@@ -6,6 +6,12 @@ import {
   type AggregationQuery,
   type UsageDayIndex,
 } from './aggregator.ts';
+import { sortUsageUserKeys } from '../../shared/account-order.ts';
+import {
+  buildProjectIndexMap,
+  formatProjectDisplayName,
+  sortProjectsForDisplay,
+} from '../shared/privacy.ts';
 import { renderChartSummaryAndTable } from './breakdown-table.ts';
 import { createDomNode } from './dom-shell.ts';
 import { renderHourlySpline } from './hourly-spline.ts';
@@ -35,18 +41,35 @@ export function createStackedBarController(
   getQuery: () => AggregationQuery,
   handlers: StackedBarHandlers = {},
 ): StackedBarController {
-  const { $, view, state, root, text, w, full, compactNum } = ctx;
+  const { $, view, state, root, options, text, w, full, compactNum } = ctx;
 
-  const chartSummary = createDomNode('div', 'chart-summary');
+  const existingSub = $('details-sub');
+  const chartSummary = existingSub || createDomNode('span', 'chart-summary');
+  chartSummary.id = 'details-sub';
+  chartSummary.classList.add('chart-summary');
   const resetDrilldown = createDomNode('button', 'reset-drilldown', w('显示全部时段', 'Show all'));
+  resetDrilldown.type = 'button';
   resetDrilldown.id = 'reset-drilldown';
   resetDrilldown.hidden = true;
-  $('detail-summary-row')?.append(chartSummary, resetDrilldown);
+  if (existingSub) {
+    existingSub.after(resetDrilldown);
+  } else {
+    $('detail-summary-row')?.append(chartSummary, resetDrilldown);
+  }
 
   let renderedBuckets: UsageTotalsResult[] = [];
   let otherModelsCount = 0;
   let hoveredLegendBtn: HTMLButtonElement | null = null;
   let hoveredBarBtn: HTMLButtonElement | null = null;
+  let lastHourlyAutoKey: string | null = null;
+
+  const syncSmartHourlyExpand = (): void => {
+    const drillKey = state.selectedBar ? `${state.selectedBar.from}:${state.selectedBar.to}` : '';
+    const nextAutoKey = `${state.period}|${drillKey}`;
+    if (nextAutoKey === lastHourlyAutoKey) return;
+    lastHourlyAutoKey = nextAutoKey;
+    state.hourlyExpanded = state.period === 'day' || Boolean(state.selectedBar);
+  };
 
   const updateDrilldownView = (): void => {
     for (const col of $('plot')?.querySelectorAll<HTMLElement>('.bar-column') || []) {
@@ -60,7 +83,10 @@ export function createStackedBarController(
     if (state.dimension === 'project') {
       handlers.onProjectDrilldown?.();
       handlers.onRenderProjectDetail?.();
-    } else renderHourlySpline(ctx, dayIndex, tooltip);
+    } else {
+      syncSmartHourlyExpand();
+      renderHourlySpline(ctx, dayIndex, tooltip);
+    }
   };
 
   resetDrilldown.addEventListener('click', () => {
@@ -70,7 +96,7 @@ export function createStackedBarController(
 
   const renderChart = (): void => {
     if (!state.value || !state.anchor) return;
-    palette.sync(state.value, state.modelViewMode, root.host, state.themeStyle);
+    palette.sync(state.value, state.modelViewMode, root.host, state.themeStyle, state.customModelPrices);
     tooltip.hide();
 
     if (state.period === 'custom') {
@@ -172,14 +198,27 @@ export function createStackedBarController(
     otherModelsCount = 0;
     hoveredLegendBtn = null;
     if (state.dimension === 'project') {
-      const projList = (state.projectOverview?.projects || []).filter(
-        (p) => (allRangeTotals.projects?.[p.projectKey]?.total ?? 0) > 0 || p.total > 0,
+      const projList = sortProjectsForDisplay(
+        (state.projectOverview?.projects || []).filter(
+          (p) => (allRangeTotals.projects?.[p.projectKey]?.total ?? 0) > 0 || p.total > 0,
+        ),
       );
+      const projectIndexMap = state.hideAccountInfo
+        ? buildProjectIndexMap(state.projectOverview?.projects, state.value?.manualEntries)
+        : new Map<string, number>();
       for (const p of projList) {
         const button = createDomNode('button');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.projectColor(p.projectKey));
-        button.append(dot, document.createTextNode(p.name));
+        const projLabel = formatProjectDisplayName({
+          projectKey: p.projectKey,
+          name: p.name,
+          kind: p.kind,
+          hideAccountInfo: state.hideAccountInfo,
+          projectIndexMap,
+          lang: options.language.language,
+        });
+        button.append(dot, document.createTextNode(projLabel));
         button.type = 'button';
         button.dataset.legendKey = p.projectKey;
         button.setAttribute('aria-pressed', String(!state.disabledProjects.has(p.projectKey)));
@@ -187,12 +226,16 @@ export function createStackedBarController(
       }
     } else if (state.dimension === 'user') {
       const activeUserSet = new Set(Object.keys(allRangeTotals.users).filter((u) => allRangeTotals.users[u].total > 0));
-      for (const u of (state.value.users || []).filter((user) => activeUserSet.has(user))) {
+      const orderedActiveUsers = sortUsageUserKeys(
+        (state.value.users || []).filter((user) => activeUserSet.has(user)),
+        state.value,
+      );
+      for (const u of orderedActiveUsers) {
         const button = createDomNode('button');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.userColor(u));
         if (u === 'legacy') dot.classList.add('legacy');
-        button.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
+        button.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w, state.hideAccountInfo)));
         button.type = 'button';
         button.dataset.legendKey = u;
         button.setAttribute('aria-pressed', String(!state.disabledUsers.has(u)));
@@ -284,10 +327,14 @@ export function createStackedBarController(
       ceiling = max > 1 ? Math.ceil(max / mag) * mag : 1;
     }
 
+    const chartHeight = chartEl?.clientHeight || 234;
+    const topInset = 10;
+    const plotHeight = Math.max(120, Math.min(227, chartHeight - 19 - topInset));
+
     const axisFrag = document.createDocumentFragment();
     const plotFrag = document.createDocumentFragment();
     for (let i = 0; i <= 4; i++) {
-      const bottom = `${19 + ((246 - 19) * i) / 4}px`;
+      const bottom = `${19 + (plotHeight * i) / 4}px`;
       const tickVal = (ceiling * i) / 4;
       const tickLabel = isCostMode ? ctx.formatMoney(tickVal, { compact: true }) : compactNum(tickVal);
       const label = createDomNode('span', '', tickLabel);
@@ -314,6 +361,7 @@ export function createStackedBarController(
       if (isDrilled) button.classList.add('selected');
       button.setAttribute('aria-pressed', String(isDrilled));
       const stack = createDomNode('div', 'stack');
+      stack.style.borderRadius = '4px 4px 0 0';
       const costMap = isCostMode ? bucketItemCosts[i] : null;
 
       if (state.dimension === 'project') {
@@ -325,7 +373,7 @@ export function createStackedBarController(
           .filter((entry) => entry.val > 0 && !state.disabledProjects.has(entry.pKey))
           .sort((a, b) => b.val - a.val);
         for (const [j, { pKey, val }] of projEntries.entries()) {
-          const height = (val / ceiling) * 227;
+          const height = (val / ceiling) * plotHeight;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.project = pKey;
           bar.setAttribute('aria-hidden', 'true');
@@ -335,7 +383,7 @@ export function createStackedBarController(
           stack.append(bar);
         }
       } else if (state.dimension === 'user') {
-        const userEntries = (state.value.users || [])
+        const userEntries = sortUsageUserKeys(state.value.users || [], state.value)
           .filter((u) => !state.disabledUsers.has(u))
           .map((u) => ({
             u,
@@ -343,7 +391,7 @@ export function createStackedBarController(
           }))
           .filter((entry) => entry.val > 0);
         for (const [j, { u, val }] of userEntries.entries()) {
-          const height = (val / ceiling) * 227;
+          const height = (val / ceiling) * plotHeight;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.user = u;
           bar.setAttribute('aria-hidden', 'true');
@@ -356,7 +404,7 @@ export function createStackedBarController(
       } else if (isCostMode) {
         const segments = modelKeys.filter((model) => !state.disabledModels.has(model) && (costMap?.get(model) ?? 0) > 0);
         for (const [j, model] of segments.entries()) {
-          const height = ((costMap?.get(model) ?? 0) / ceiling) * 227;
+          const height = ((costMap?.get(model) ?? 0) / ceiling) * plotHeight;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.model = model;
           bar.setAttribute('aria-hidden', 'true');
@@ -368,7 +416,7 @@ export function createStackedBarController(
       } else {
         const segments = modelKeys.filter((model) => bucket.models[model]?.total > 0 && !state.disabledModels.has(model));
         for (const [j, model] of segments.entries()) {
-          const height = (bucket.models[model].total / ceiling) * 227;
+          const height = (bucket.models[model].total / ceiling) * plotHeight;
           const bar = createDomNode('i', 'bar-segment');
           bar.dataset.model = model;
           bar.setAttribute('aria-hidden', 'true');
@@ -425,8 +473,12 @@ export function createStackedBarController(
     for (const b of view.querySelectorAll<HTMLElement>('[data-period]')) {
       b.setAttribute('aria-pressed', String(b.dataset.period === state.period));
     }
-    if (state.dimension === 'project') handlers.onRenderProjectDetail?.();
-    else renderHourlySpline(ctx, dayIndex, tooltip);
+    if (state.dimension === 'project') {
+      handlers.onRenderProjectDetail?.();
+    } else {
+      syncSmartHourlyExpand();
+      renderHourlySpline(ctx, dayIndex, tooltip);
+    }
   };
 
   // Container-level delegation on #legend
@@ -534,7 +586,6 @@ export function createStackedBarController(
     const bucket = renderedBuckets[Number(btn.dataset.barIdx)];
     if (!bucket) return;
     event.stopPropagation();
-    state.selected = bucket;
     state.anchor = bucket.from;
     state.selectedBar =
       state.selectedBar && state.selectedBar.from === bucket.from && state.selectedBar.to === bucket.to ? null : bucket;

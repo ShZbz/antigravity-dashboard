@@ -202,6 +202,14 @@ fn test_binary_cache_cold_warm_corrupt_dirty_and_delete() {
     assert_eq!(out1["todayHourRequests"][10], 1);
     assert_eq!(out1["days"][0]["hourRequests"][10], 1);
     assert_eq!(out1["todayHourRequests"][0], 0);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["uncached"], 100);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["cacheRead"], 900);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["cacheWrite"], 20);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["output"], 80);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["total"], 1100);
+    assert_eq!(out1["todayHourModels"]["10"]["Gemini 3.8"]["requests"], 1);
+    assert_eq!(out1["days"][0]["hourModels"]["10"]["Gemini 3.8"]["total"], 1100);
+    assert!(out1["todayHourModels"].get("0").is_none());
     assert!(dir.join(LEDGER_CACHE_FILE).exists());
 
     fs::write(dir.join(LEDGER_CACHE_FILE), b"BADMAGIC").unwrap();

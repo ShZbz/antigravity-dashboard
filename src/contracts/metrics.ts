@@ -1,7 +1,7 @@
-import type { HostThemeConfig } from './ipc.ts';
+import type { HostPrivacyConfig, HostThemeConfig } from './ipc.ts';
 import type { PreferencesSnapshot } from './preferences.ts';
 import type { ModelTimelineSnapshot } from './timeline.ts';
-import type { UsageSummarySnapshot } from './usage.ts';
+import type { UsageBucketCounts, UsageSummarySnapshot } from './usage.ts';
 
 /**
  * Live connection state between the dashboard UI and local Antigravity server.
@@ -379,11 +379,21 @@ export interface ConversationSummary {
 }
 
 /**
+ * Per-model token totals (compatible with `PricingTokenCounts`) for lightweight cost calculation.
+ */
+export type UsageTotalsModelCounts = Pick<
+  UsageBucketCounts,
+  'uncached' | 'cacheRead' | 'cacheWrite' | 'output' | 'total'
+>;
+
+/**
  * Lightweight today/month token totals attached to compact polling snapshots.
  */
 export interface UsageTotalsSnapshot {
   todayTokens: number;
   monthTokens: number;
+  todayModels?: Record<string, UsageTotalsModelCounts>;
+  monthModels?: Record<string, UsageTotalsModelCounts>;
 }
 
 /**
@@ -405,5 +415,6 @@ export interface MetricsSnapshot {
   usageTotals?: UsageTotalsSnapshot | null;
   preferences?: PreferencesSnapshot;
   theme?: HostThemeConfig;
+  privacy?: HostPrivacyConfig;
   integration?: IntegrationHealth;
 }

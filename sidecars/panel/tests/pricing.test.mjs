@@ -58,19 +58,21 @@ const approxEqual = (actual, expected, eps = 1e-9, msg = '') => {
   );
 };
 
-test('DEFAULT_MODEL_PRICES contains all verified 2026-12 official API rates and is frozen', async (t) => {
+test('DEFAULT_MODEL_PRICES contains all verified 2026-12-21 official API rates and is frozen', async (t) => {
   const pricing = await loadPricingModule(t);
   if (!pricing) return;
 
   assert.equal(pricing.DEFAULT_COST_CURRENCY, 'USD');
   assert.equal(pricing.DEFAULT_COST_EXCHANGE_RATE, 7.2);
+  assert.equal(pricing.DEFAULT_MODEL_PRICES_UPDATED_AT, '2026-12-21');
   assert.equal(Object.isFrozen(pricing.DEFAULT_MODEL_PRICES), true);
 
   const expected = {
-    'Gemini 4 Carbon': { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 },
-    'Gemini 4 Argon': { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 },
-    'Gemini 4 Neon': { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 },
-    'Gemini 4 Hydrogen': { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 },
+    'Gemini Neon': { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 },
+    'Gemini Carbon': { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 },
+    'Gemini Helium': { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 },
+    'Gemini Hydrogen': { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 },
+    'Gemini Argon': { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 },
     'Gemini 3.8 Flash': { input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 },
     'Gemini 3.7 Flash': { input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 },
     'Gemini 3.6 Flash': { input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 },
@@ -80,6 +82,7 @@ test('DEFAULT_MODEL_PRICES contains all verified 2026-12 official API rates and 
     'Gemini 2.5 Flash': { input: 0.3, cacheRead: 0.03, cacheWrite: 0.3, output: 2.5 },
     'Claude Opus 5.5': { input: 4.0, cacheRead: 0.2, cacheWrite: 5.0, output: 20.0 },
     'Claude Sonnet 5.5': { input: 2.0, cacheRead: 0.1, cacheWrite: 2.5, output: 10.0 },
+    'Claude Haiku 5.5': { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
     'Claude Opus 4.6': { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0 },
     'Claude Opus 4.5': { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0 },
     'Claude Sonnet 4.6': { input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0 },
@@ -89,7 +92,9 @@ test('DEFAULT_MODEL_PRICES contains all verified 2026-12 official API rates and 
   };
 
   assert.deepEqual(pricing.DEFAULT_MODEL_PRICES, expected);
-  assert.equal(Object.isFrozen(pricing.DEFAULT_MODEL_PRICES['Gemini 4 Carbon']), true);
+  assert.equal(Object.isFrozen(pricing.DEFAULT_MODEL_PRICES['Gemini Carbon']), true);
+  assert.equal(Object.isFrozen(pricing.DEFAULT_MODEL_PRICES['Gemini Helium']), true);
+  assert.equal(Object.isFrozen(pricing.DEFAULT_MODEL_PRICES['Claude Haiku 5.5']), true);
 });
 
 test('canonicalPricingModelKey normalizes orchestrators, host variants, dates, and version dashes', async (t) => {
@@ -100,22 +105,33 @@ test('canonicalPricingModelKey normalizes orchestrators, host variants, dates, a
     [null, ''],
     [undefined, ''],
     ['   ', ''],
-    ['Orchestrator (Neon)', 'Gemini 4 Neon'],
-    ['orchestrator-neon', 'Gemini 4 Neon'],
-    ['gemini-pro-orchestrator-neon', 'Gemini 4 Neon'],
-    ['Orchestrator (Argon)', 'Gemini 4 Argon'],
-    ['orchestrator-argon', 'Gemini 4 Argon'],
-    ['gemini-pro-orchestrator-g1-pro', 'Gemini 4 Argon'],
-    ['Orchestrator (Hydrogen)', 'Gemini 4 Hydrogen'],
-    ['Orchestrator (Carbon)', 'Gemini 4 Carbon'],
-    ['Gemini 4 Hydrogen (Orchestrator)', 'Gemini 4 Hydrogen'],
-    ['Gemini 4 Argon (High)', 'Gemini 4 Argon'],
-    ['Gemini 4 Neon (XHigh)', 'Gemini 4 Neon'],
-    ['Gemini 4 Carbon (Medium)', 'Gemini 4 Carbon'],
-    ['gemini-4-neon-s', 'Gemini 4 Neon'],
-    ['gemini-4-carbon-c', 'Gemini 4 Carbon'],
-    ['gemini-4-hydrogen-tiered-high', 'Gemini 4 Hydrogen'],
-    ['gemini-4-argon-trial-low', 'Gemini 4 Argon'],
+    ['Orchestrator (Neon)', 'Gemini Neon'],
+    ['orchestrator-neon', 'Gemini Neon'],
+    ['gemini-pro-orchestrator-neon', 'Gemini Neon'],
+    ['Orchestrator (Argon)', 'Gemini Argon'],
+    ['orchestrator-argon', 'Gemini Argon'],
+    ['gemini-pro-orchestrator-g1-pro', 'Gemini Argon'],
+    ['Orchestrator (Hydrogen)', 'Gemini Hydrogen'],
+    ['Orchestrator (Carbon)', 'Gemini Carbon'],
+    ['Orchestrator (Helium)', 'Gemini Helium'],
+    ['gemini-pro-orchestrator-helium', 'Gemini Helium'],
+    ['gemini-pro-orchestrator-carbon-high', 'Gemini Carbon'],
+    ['Gemini 4 Hydrogen (Orchestrator)', 'Gemini Hydrogen'],
+    ['Gemini 4 Argon (High)', 'Gemini Argon'],
+    ['Gemini 4 Neon (XHigh)', 'Gemini Neon'],
+    ['Gemini 4 Carbon (Medium)', 'Gemini Carbon'],
+    ['Gemini Neon (Extra)', 'Gemini Neon'],
+    ['Gemini Neon (Extra High)', 'Gemini Neon'],
+    ['Gemini Helium (Minimal)', 'Gemini Helium'],
+    ['gemini-helium-minimal', 'Gemini Helium'],
+    ['gemini-helium-extra', 'Gemini Helium'],
+    ['gemini-helium-c', 'Gemini Helium'],
+    ['gemini-neon-s', 'Gemini Neon'],
+    ['gemini-carbon-c', 'Gemini Carbon'],
+    ['gemini-4-neon-s', 'Gemini Neon'],
+    ['gemini-4-carbon-c', 'Gemini Carbon'],
+    ['gemini-4-hydrogen-tiered-high', 'Gemini Hydrogen'],
+    ['gemini-4-argon-trial-low', 'Gemini Argon'],
     ['Gemini Flash', 'Gemini 3.8 Flash'],
     ['gemini-flash', 'Gemini 3.8 Flash'],
     ['gemini-flash-worker-agy', 'Gemini 3.8 Flash'],
@@ -137,6 +153,8 @@ test('canonicalPricingModelKey normalizes orchestrators, host variants, dates, a
     ['claude-opus-5-5-medium', 'Claude Opus 5.5'],
     ['claude-opus-5-5-20261101', 'Claude Opus 5.5'],
     ['claude-sonnet-5-5-thinking', 'Claude Sonnet 5.5'],
+    ['Claude Haiku 5.5 (Minimal)', 'Claude Haiku 5.5'],
+    ['claude-haiku-5-5-20261201', 'Claude Haiku 5.5'],
     ['Claude Sonnet 4.6 (Thinking)', 'Claude Sonnet 4.6'],
     ['claude-opus-4-6-20260205', 'Claude Opus 4.6'],
     ['claude-opus-4-5-20251101', 'Claude Opus 4.5'],
@@ -154,14 +172,24 @@ test('canonicalPricingModelKey normalizes orchestrators, host variants, dates, a
   }
 });
 
-test('resolveModelPrice prioritizes custom raw -> custom canonical -> builtin -> unpriced safely', async (t) => {
+test('resolveModelPrice prioritizes custom raw -> custom canonical -> legacy custom -> builtin -> unpriced safely', async (t) => {
   const pricing = await loadPricingModule(t);
   if (!pricing) return;
 
   const builtin = pricing.resolveModelPrice('Orchestrator (Argon)');
-  assert.equal(builtin.key, 'Gemini 4 Argon');
+  assert.equal(builtin.key, 'Gemini Argon');
   assert.equal(builtin.source, 'builtin');
-  assert.deepEqual(builtin.rate, pricing.DEFAULT_MODEL_PRICES['Gemini 4 Argon']);
+  assert.deepEqual(builtin.rate, pricing.DEFAULT_MODEL_PRICES['Gemini Argon']);
+
+  const helium = pricing.resolveModelPrice('Gemini Helium (Minimal)');
+  assert.equal(helium.key, 'Gemini Helium');
+  assert.equal(helium.source, 'builtin');
+  assert.deepEqual(helium.rate, pricing.DEFAULT_MODEL_PRICES['Gemini Helium']);
+
+  const haiku55 = pricing.resolveModelPrice('claude-haiku-5-5-20261201');
+  assert.equal(haiku55.key, 'Claude Haiku 5.5');
+  assert.equal(haiku55.source, 'builtin');
+  assert.deepEqual(haiku55.rate, pricing.DEFAULT_MODEL_PRICES['Claude Haiku 5.5']);
 
   const customCanonicalRate = { input: 3.5, cacheRead: 0.1, cacheWrite: 3.5, output: 16 };
   const customRawRate = { input: 9.0, cacheRead: 0.9, cacheWrite: 9.0, output: 30 };
@@ -181,6 +209,35 @@ test('resolveModelPrice prioritizes custom raw -> custom canonical -> builtin ->
   assert.equal(viaRaw.source, 'custom');
   assert.deepEqual(viaRaw.rate, customRawRate);
 
+  // Legacy saved override ('Gemini 4 Carbon') still resolves for both new and legacy model names
+  const legacyCustom = { 'Gemini 4 Carbon': customCanonicalRate };
+  for (const name of ['Gemini Carbon', 'Gemini Carbon (High)', 'Gemini 4 Carbon', 'Gemini 4 Carbon (High)']) {
+    const res = pricing.resolveModelPrice(name, legacyCustom);
+    assert.equal(res.key, 'Gemini Carbon', `legacy key for ${name}`);
+    assert.equal(res.source, 'custom', `legacy source for ${name}`);
+    assert.deepEqual(res.rate, customCanonicalRate, `legacy rate for ${name}`);
+  }
+
+  // Canonical custom key takes precedence over legacy key when both exist
+  const bothCustom = {
+    'Gemini 4 Carbon': customCanonicalRate,
+    'Gemini Carbon': customRawRate,
+  };
+  assert.deepEqual(pricing.resolveModelPrice('Gemini 4 Carbon', bothCustom), {
+    key: 'Gemini Carbon',
+    rate: customRawRate,
+    source: 'custom',
+  });
+
+  // Exact-default custom overrides (both canonical and legacy) resolve cleanly as builtin
+  const exactNeon = { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 };
+  for (const custom of [{ 'Gemini Neon': exactNeon }, { 'Gemini 4 Neon': exactNeon }]) {
+    const res = pricing.resolveModelPrice('Gemini Neon (High)', custom);
+    assert.equal(res.key, 'Gemini Neon');
+    assert.equal(res.source, 'builtin');
+    assert.deepEqual(res.rate, pricing.DEFAULT_MODEL_PRICES['Gemini Neon']);
+  }
+
   const unpriced = pricing.resolveModelPrice('Future Model 9.0 (High)');
   assert.deepEqual(unpriced, { key: 'Future Model 9.0', rate: null, source: 'unpriced' });
 
@@ -189,6 +246,42 @@ test('resolveModelPrice prioritizes custom raw -> custom canonical -> builtin ->
     assert.equal(res.source, 'unpriced');
     assert.equal(res.rate, null);
   }
+});
+
+test('hasEffectiveCustomPrices and normalizeCustomModelPrices migrate legacy keys and ignore exact defaults', async (t) => {
+  const pricing = await loadPricingModule(t);
+  if (!pricing) return;
+
+  assert.equal(pricing.hasEffectiveCustomPrices(null), false);
+  assert.equal(pricing.hasEffectiveCustomPrices(undefined), false);
+  assert.equal(pricing.hasEffectiveCustomPrices({}), false);
+
+  const exactNeon = { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 };
+  const exactCarbon = { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0 };
+  const distinctCarbon = { input: 3.5, cacheRead: 0.15, cacheWrite: 3.5, output: 18.0 };
+  const privateRate = { input: 0.5, cacheRead: 0.05, cacheWrite: 0.5, output: 2.0 };
+
+  assert.equal(pricing.hasEffectiveCustomPrices({ 'Gemini Neon': exactNeon }), false);
+  assert.equal(pricing.hasEffectiveCustomPrices({ 'Gemini 4 Neon': exactNeon }), false);
+  assert.deepEqual(pricing.normalizeCustomModelPrices({ 'Gemini Neon': exactNeon, 'Gemini 4 Carbon': exactCarbon }), {});
+
+  assert.equal(pricing.hasEffectiveCustomPrices({ 'Gemini 4 Carbon': distinctCarbon }), true);
+  assert.deepEqual(
+    pricing.normalizeCustomModelPrices({ 'Gemini 4 Carbon': distinctCarbon, 'Gemini Neon': exactNeon }),
+    { 'Gemini Carbon': distinctCarbon },
+  );
+
+  // Canonical exact-default overrides legacy distinct override
+  assert.equal(
+    pricing.hasEffectiveCustomPrices({ 'Gemini 4 Carbon': distinctCarbon, 'Gemini Carbon': exactCarbon }),
+    false,
+  );
+  assert.deepEqual(
+    pricing.normalizeCustomModelPrices({ 'Gemini 4 Carbon': distinctCarbon, 'Gemini Carbon': exactCarbon }),
+    {},
+  );
+
+  assert.equal(pricing.hasEffectiveCustomPrices({ 'My Private Model': privateRate }), true);
 });
 
 test('calculateBucketCost computes exact 4-part formula, cache savings, and unpriced behavior', async (t) => {
@@ -372,16 +465,19 @@ test('listKnownPricingModels orders unpriced ledger -> priced ledger -> custom -
   if (!pricing) return;
 
   const customCarbon = { input: 3.5, cacheRead: 0.15, cacheWrite: 3.5, output: 18 };
+  const exactNeon = { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0 };
   const customExtra = { input: 0.5, cacheRead: 0.05, cacheWrite: 0.5, output: 2.0 };
   const list = pricing.listKnownPricingModels(
     [
       'Gemini 3.8 Flash (High)',
       'gemini-3.8-flash-tiered',
       'Gemini 4 Carbon',
+      'Gemini Carbon (High)',
       'Unknown Nova (High)',
     ],
     {
       'Gemini 4 Carbon': customCarbon,
+      'Gemini Neon': exactNeon,
       'My Private Model': customExtra,
     },
   );
@@ -393,16 +489,22 @@ test('listKnownPricingModels orders unpriced ledger -> priced ledger -> custom -
   assert.equal(list[0].rate, null);
   assert.equal(list[0].defaultRate, null);
 
-  // 2. Priced ledger models come next (deduplicated)
+  // 2. Priced ledger models come next (deduplicated, legacy 'Gemini 4 Carbon' migrated cleanly)
   const ledgerPriced = list.filter((e) => e.inLedger && e.source !== 'unpriced');
   assert.deepEqual(
     ledgerPriced.map((e) => e.key),
-    ['Gemini 4 Carbon', 'Gemini 3.8 Flash'],
+    ['Gemini Carbon', 'Gemini 3.8 Flash'],
   );
   assert.equal(ledgerPriced[0].source, 'custom');
   assert.deepEqual(ledgerPriced[0].rate, customCarbon);
-  assert.deepEqual(ledgerPriced[0].defaultRate, pricing.DEFAULT_MODEL_PRICES['Gemini 4 Carbon']);
+  assert.deepEqual(ledgerPriced[0].defaultRate, pricing.DEFAULT_MODEL_PRICES['Gemini Carbon']);
   assert.equal(ledgerPriced[1].source, 'builtin');
+  assert.equal(list.some((e) => e.key === 'Gemini 4 Carbon'), false);
+
+  // Exact-default custom entry is treated cleanly as builtin
+  const neonEntry = list.find((e) => e.key === 'Gemini Neon');
+  assert.ok(neonEntry);
+  assert.equal(neonEntry.source, 'builtin');
 
   // 3. Custom-only model appears before remaining builtins
   const customOnlyIdx = list.findIndex((e) => e.key === 'My Private Model');
@@ -412,6 +514,6 @@ test('listKnownPricingModels orders unpriced ledger -> priced ledger -> custom -
   assert.equal(list[customOnlyIdx].source, 'custom');
   assert.equal(list[customOnlyIdx].defaultRate, null);
 
-  // All 19 builtins + 1 unpriced ledger + 1 custom-only = 21 unique rows
-  assert.equal(list.length, 21);
+  // All 21 builtins + 1 unpriced ledger + 1 custom-only = 23 unique rows
+  assert.equal(list.length, 23);
 });

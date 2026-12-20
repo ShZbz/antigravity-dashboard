@@ -10,9 +10,17 @@ const DEFAULT_SIDECAR_ID = 'antigravity-pulse/panel';
 const DEFAULT_SIDECAR_URI = 'sidecar://antigravity-pulse/panel/';
 const DEFAULT_DISPLAY_NAME = 'Antigrative Dashboard';
 
+interface SidePanelSliceLike {
+  draftCascadeIds?: Record<string, string> | null;
+  conversationPanes?: Record<string, unknown> | null;
+  customViewPanes?: Record<string, unknown> | null;
+  homePane?: unknown;
+  newConversationPanes?: unknown;
+}
+
 interface ReduxStateLike {
-  sidePanelV2?: unknown;
-  sidePanel?: unknown;
+  sidePanelV2?: SidePanelSliceLike | null;
+  sidePanel?: SidePanelSliceLike | null;
 }
 
 interface ReduxStoreLike {
@@ -37,11 +45,20 @@ interface SidecarRecordLike {
   };
 }
 
+interface SidecarsProviderLike {
+  getState?: () => SidecarRecordLike[] | null | undefined;
+}
+
 interface ExtensibilityLike {
   resolveSidecarUrl(baseUrl: string, path: string): string | null | undefined;
-  provider?: {
-    getState?: () => SidecarRecordLike[] | null | undefined;
-  };
+  provider?: SidecarsProviderLike;
+  hasSidecarsProvider?: (conversationId: string) => boolean;
+  getSidecarsProvider?: (conversationId: string) => SidecarsProviderLike | null | undefined;
+  ensureSidecarStarted?: (sidecarId: string, conversationId?: string) => unknown;
+}
+
+interface ServiceContainerLike {
+  get(name: string): unknown;
 }
 
 interface RouterLike {
@@ -99,11 +116,16 @@ function probeReduxDependencies(startFiber: ReactFiberNode): {
     }
 
     if (valueProp && typeof valueProp.get === 'function') {
-      const getService = valueProp.get as (name: string) => unknown;
+      const container = valueProp as unknown as ServiceContainerLike;
       if (!ext) {
         try {
-          const svc = getService('extensibility') as Partial<ExtensibilityLike> | null | undefined;
-          if (svc && typeof svc.resolveSidecarUrl === 'function' && svc.provider?.getState) {
+          // Must invoke as a method on `container` so ES6 class prototype getters keep `this`.
+          const svc = container.get('extensibility') as Partial<ExtensibilityLike> | null | undefined;
+          if (
+            svc &&
+            typeof svc.resolveSidecarUrl === 'function' &&
+            (svc.provider?.getState || typeof svc.getSidecarsProvider === 'function')
+          ) {
             ext = svc as ExtensibilityLike;
           }
         } catch {
@@ -112,7 +134,7 @@ function probeReduxDependencies(startFiber: ReactFiberNode): {
       }
       if (useSidePanelV2 === null) {
         try {
-          const auxPane = getService('auxPaneComponent') as
+          const auxPane = container.get('auxPaneComponent') as
             | { redesignEnabled?: unknown }
             | null
             | undefined;
@@ -140,6 +162,111 @@ function probeReduxDependencies(startFiber: ReactFiberNode): {
   return { store, ext, router, useSidePanelV2 };
 }
 
+function stripConversationIdParam(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('conversationId')) return rawUrl;
+    parsed.searchParams.delete('conversationId');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function readSidecarRecords(
+  ext: ExtensibilityLike | null,
+  conversationId: string | null,
+): SidecarRecordLike[] {
+  if (!ext) return [];
+  const combined: SidecarRecordLike[] = [];
+  try {
+    if (
+      conversationId &&
+      ext.hasSidecarsProvider?.(conversationId) === true &&
+      typeof ext.getSidecarsProvider === 'function'
+    ) {
+      const scoped = ext.getSidecarsProvider(conversationId)?.getState?.();
+      if (Array.isArray(scoped)) combined.push(...scoped);
+    }
+  } catch {
+    // Fall through to the global sidecar provider.
+  }
+  try {
+    const records = ext.provider?.getState?.();
+    if (Array.isArray(records)) combined.push(...records);
+  } catch {
+    // Ignore global provider failures when scoped records were already collected.
+  }
+  return combined;
+}
+
+function createDraftCascadeId(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+  } catch {
+    // Fall back to RFC4122 v4 formatting below.
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function readDraftId(slice: SidePanelSliceLike | null | undefined, draftKey: string): string | null {
+  const value = slice?.draftCascadeIds?.[draftKey];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function usesDraftScopeSchema(state: ReduxStateLike | null | undefined): boolean {
+  if (!state) return false;
+  if (state.sidePanelV2?.draftCascadeIds || state.sidePanel?.draftCascadeIds) return true;
+  const v2 = state.sidePanelV2;
+  return Boolean(
+    v2 &&
+      typeof v2 === 'object' &&
+      'conversationPanes' in v2 &&
+      'customViewPanes' in v2 &&
+      !('homePane' in v2) &&
+      !('newConversationPanes' in v2),
+  );
+}
+
+function resolvePanelScope(
+  store: ReduxStoreLike,
+  state: ReduxStateLike | null | undefined,
+  conversationId: string | null,
+  projectId: string | null,
+): Record<string, unknown> {
+  if (conversationId) {
+    return { kind: 'cascadeId', cascadeId: conversationId };
+  }
+  if (usesDraftScopeSchema(state)) {
+    const draftKey = projectId || '__home__';
+    const existingDraftId =
+      readDraftId(state?.sidePanelV2, draftKey) ?? readDraftId(state?.sidePanel, draftKey);
+    const draftId = existingDraftId ?? createDraftCascadeId();
+    const v2Missing = Boolean(state?.sidePanelV2 && readDraftId(state.sidePanelV2, draftKey) !== draftId);
+    const legacyMissing = Boolean(
+      state?.sidePanel &&
+        'draftCascadeIds' in state.sidePanel &&
+        readDraftId(state.sidePanel, draftKey) !== draftId,
+    );
+    if (!existingDraftId || v2Missing || legacyMissing) {
+      store.dispatch({
+        type: 'sidePanelV2/ensureDraftCascadeId',
+        payload: { projectId: projectId || undefined, cascadeId: draftId },
+      });
+    }
+    return projectId
+      ? { kind: 'draft', cascadeId: draftId, projectId }
+      : { kind: 'draft', cascadeId: draftId };
+  }
+  return projectId ? { kind: 'newConversation', projectId } : { kind: 'home' };
+}
+
 function dispatchSidecarOpen(
   store: ReduxStoreLike,
   ext: ExtensibilityLike | null,
@@ -152,7 +279,7 @@ function dispatchSidecarOpen(
   },
 ): boolean {
   const { sidecarId, displayName, conversationId } = options;
-  const sidecars = ext?.provider?.getState?.() || [];
+  const sidecars = readSidecarRecords(ext, conversationId);
   const sidecar = sidecars.find(
     (entry) =>
       entry?.sidecarId === sidecarId ||
@@ -167,30 +294,45 @@ function dispatchSidecarOpen(
     ) ||
     views[0] || { path: '/', title: displayName };
   const path = view.path || '/';
-  const url =
-    (sidecar?.baseUrl && ext?.resolveSidecarUrl
-      ? ext.resolveSidecarUrl(sidecar.baseUrl, path)
-      : null) ||
-    document
-      .querySelector(`[data-sidecar-id="${sidecarId}"][data-sidecar-url]`)
-      ?.getAttribute('data-sidecar-url');
+  const resolvedId = sidecar?.sidecarId || sidecarId;
+
+  if (sidecar && !sidecar.baseUrl && typeof ext?.ensureSidecarStarted === 'function') {
+    try {
+      Promise.resolve(ext.ensureSidecarStarted(resolvedId, conversationId ?? undefined)).catch(() => {});
+    } catch {
+      // Ignore lazy auto-start errors and fall through to DOM lookup if available.
+    }
+  }
+
+  let url: string | null = null;
+  if (sidecar?.baseUrl && ext?.resolveSidecarUrl) {
+    try {
+      url = ext.resolveSidecarUrl(sidecar.baseUrl, path) || null;
+    } catch {
+      url = null;
+    }
+  }
+  if (!url) {
+    const domSlot =
+      document.querySelector(`[data-sidecar-id="${resolvedId}"][data-sidecar-url]`) ??
+      (resolvedId !== sidecarId
+        ? document.querySelector(`[data-sidecar-id="${sidecarId}"][data-sidecar-url]`)
+        : null);
+    const domUrl = domSlot?.getAttribute('data-sidecar-url');
+    url = domUrl ? stripConversationIdParam(domUrl) : null;
+  }
 
   if (!url) return false;
 
   const projectId = new URLSearchParams(location.search).get('project');
-  const scope = conversationId
-    ? { kind: 'cascadeId', cascadeId: conversationId }
-    : projectId
-      ? { kind: 'newConversation', projectId }
-      : { kind: 'home' };
-  const resolvedId = sidecar?.sidecarId || sidecarId;
+  const state = store.getState();
+  const scope = resolvePanelScope(store, state, conversationId, projectId);
   const title = view.title || sidecar?.config?.uiConfig?.displayName || displayName;
   const content = {
     type: 'sidecarView',
     sidecarView: { sidecarId: resolvedId, path, url, title },
   };
   const tabId = `sidecar__${resolvedId}__${path}`;
-  const state = store.getState();
   const useSidePanelV2 = options.useSidePanelV2 ?? Boolean(state?.sidePanelV2);
 
   // Antigravity 2.33.0 renamed the scope payload key from `treeId` to `panelScope`; send both for host compatibility.

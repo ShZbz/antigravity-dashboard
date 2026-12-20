@@ -1,4 +1,5 @@
 import { calculateBucketCost, type CostBreakdownResult } from '../../shared/pricing.ts';
+import { buildProjectIndexMap, formatProjectDisplayName } from '../shared/privacy.ts';
 import {
   modelCostInBucket,
   modelsMapCostInBucket,
@@ -59,7 +60,7 @@ export function renderChartSummaryAndTable(
   getQuery: () => AggregationQuery,
   onSelectProject?: (projectKey: string) => void,
 ): void {
-  const { $, view, state, w, full, compactNum, formatMoney } = ctx;
+  const { $, view, state, options, w, full, compactNum, formatMoney } = ctx;
   if (!state.value || !state.currentBuckets.length) return;
 
   const makeColHeader = (label: string): HTMLTableCellElement => {
@@ -88,8 +89,8 @@ export function renderChartSummaryAndTable(
     if (!res.complete && res.costUsd === 0 && totalTokens > 0) {
       const td = createDomNode('td', 'cost-cell muted', formatMoney(0, { unpriced: true }));
       td.title = w(
-        '未配置该模型单价，可在右上角「$」价格设置中添加',
-        'Unpriced model — add a rate in $ Pricing Settings',
+        '未配置该模型单价，可在右上角「⚙」设置 → API 单价中添加',
+        'Unpriced model — add a rate in ⚙ Settings → API pricing',
       );
       return td;
     }
@@ -100,6 +101,21 @@ export function renderChartSummaryAndTable(
         `Excludes unpriced models: ${res.unpricedModels.join(', ')}`,
       );
     }
+    return td;
+  };
+
+  const makeShareCell = (ratio: number, color: string): HTMLTableCellElement => {
+    const pct = Math.max(0, Math.min(100, Number.isFinite(ratio) ? ratio * 100 : 0));
+    const td = createDomNode('td', 'share-cell');
+    const wrap = createDomNode('span', 'tbl-share-wrap');
+    const bar = createDomNode('span', 'tbl-share-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    const fill = createDomNode('span', 'tbl-share-fill');
+    fill.style.width = `${pct > 0 ? Math.max(2, Math.round(pct * 10) / 10) : 0}%`;
+    fill.style.setProperty('--model-color', color);
+    bar.append(fill);
+    wrap.append(bar, createDomNode('span', 'tbl-share-pct', `${pct.toFixed(1)}%`));
+    td.append(wrap);
     return td;
   };
 
@@ -202,6 +218,9 @@ export function renderChartSummaryAndTable(
       bodyFrag.append(tr);
     } else {
       const metaByKey = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p]));
+      const projectIndexMap = state.hideAccountInfo
+        ? buildProjectIndexMap(state.projectOverview?.projects, state.value?.manualEntries)
+        : new Map<string, number>();
       const activeFrom = state.selectedBar?.from || state.currentBuckets[0]?.from || '';
       const activeTo = state.selectedBar?.to || state.currentBuckets.at(-1)?.to || '';
       const overviewMatchesActiveRange = Boolean(
@@ -233,14 +252,23 @@ export function renderChartSummaryAndTable(
         row.setAttribute('aria-pressed', String(state.selectedProjectKey === pKey));
         row.dataset.projectKey = pKey;
         const label = createDomNode('td');
+        const projColor = palette.projectColor(pKey);
         const dot = createDomNode('span', 'dot');
-        dot.style.setProperty('--model-color', palette.projectColor(pKey));
-        label.append(dot, document.createTextNode(meta?.name || pKey));
-        const share = useCostShare
-          ? `${((cost.costUsd / summaryTotalCostUsd) * 100).toFixed(1)}%`
+        dot.style.setProperty('--model-color', projColor);
+        const projDisplayName = formatProjectDisplayName({
+          projectKey: pKey,
+          name: meta?.name,
+          kind: meta?.kind,
+          hideAccountInfo: state.hideAccountInfo,
+          projectIndexMap,
+          lang: options.language.language,
+        });
+        label.append(dot, document.createTextNode(projDisplayName));
+        const shareRatio = useCostShare
+          ? cost.costUsd / summaryTotalCostUsd
           : activeTotals.total
-            ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%`
-            : '0%';
+            ? r.total / activeTotals.total
+            : 0;
         const actionTd = createDomNode('td');
         actionTd.append(
           createDomNode('span', 'project-kind-badge', kindLabel(meta?.kind)),
@@ -276,7 +304,7 @@ export function renderChartSummaryAndTable(
           label,
           createDomNode('td', '', full(r.total)),
           makeCostCell(cost, r.total),
-          createDomNode('td', '', share),
+          makeShareCell(shareRatio, projColor),
           convTd,
           createDomNode('td', '', full(r.requests)),
           actionTd,
@@ -306,20 +334,21 @@ export function renderChartSummaryAndTable(
     for (const { u, r, cost } of userRows) {
       const row = createDomNode('tr');
       const label = createDomNode('td');
+      const userColor = palette.userColor(u);
       const dot = createDomNode('span', 'dot');
-      dot.style.setProperty('--model-color', palette.userColor(u));
+      dot.style.setProperty('--model-color', userColor);
       if (u === 'legacy') dot.classList.add('legacy');
-      label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
-      const share = useCostShare
-        ? `${((cost.costUsd / summaryTotalCostUsd) * 100).toFixed(1)}%`
+      label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w, state.hideAccountInfo)));
+      const shareRatio = useCostShare
+        ? cost.costUsd / summaryTotalCostUsd
         : activeTotals.total
-          ? `${((r.total / activeTotals.total) * 100).toFixed(1)}%`
-          : '0%';
+          ? r.total / activeTotals.total
+          : 0;
       row.append(
         label,
         createDomNode('td', '', full(r.total)),
         makeCostCell(cost, r.total),
-        createDomNode('td', '', share),
+        makeShareCell(shareRatio, userColor),
         createDomNode('td', '', full(r.uncached)),
         createDomNode('td', '', full(r.cacheRead)),
         createDomNode('td', '', full(r.output)),
@@ -331,6 +360,7 @@ export function renderChartSummaryAndTable(
     tableHead.replaceChildren(
       ...[
         w('模型', 'Model'),
+        w('占比', 'Share'),
         w('总 Token', 'Total tokens'),
         w('估算成本', 'Est. cost'),
         w('未缓存输入', 'Uncached input'),
@@ -344,14 +374,22 @@ export function renderChartSummaryAndTable(
         ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
         : b.r.total - a.r.total,
     );
+    const useCostShare = state.chartMetric === 'cost' && summaryTotalCostUsd > 0;
     for (const { modelKey: model, r, cost } of detailedRows) {
       const row = createDomNode('tr');
       const label = createDomNode('td');
+      const color = palette.modelColor(model, state.modelViewMode);
       const dot = createDomNode('span', 'dot');
-      dot.style.setProperty('--model-color', palette.modelColor(model, state.modelViewMode));
+      dot.style.setProperty('--model-color', color);
       label.append(dot, document.createTextNode(formatModelName(model)));
+      const shareRatio = useCostShare
+        ? cost.costUsd / summaryTotalCostUsd
+        : activeTotals.total
+          ? r.total / activeTotals.total
+          : 0;
       row.append(
         label,
+        makeShareCell(shareRatio, color),
         createDomNode('td', '', full(r.total)),
         makeCostCell(cost, r.total),
         ...[r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
@@ -362,6 +400,7 @@ export function renderChartSummaryAndTable(
     tableHead.replaceChildren(
       ...[
         w('模型', 'Model'),
+        w('占比', 'Share'),
         w('总 Token', 'Total tokens'),
         w('估算成本', 'Est. cost'),
         w('未缓存输入', 'Uncached input'),
@@ -375,6 +414,7 @@ export function renderChartSummaryAndTable(
         ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total
         : b.r.total - a.r.total,
     );
+    const useCostShare = state.chartMetric === 'cost' && summaryTotalCostUsd > 0;
     for (const { modelKey: groupKey, r, cost } of groupRows) {
       const variants = Object.entries(activeTotals.modelVariants?.[groupKey] || {})
         .map(([rawModel, vr]) => ({
@@ -394,8 +434,9 @@ export function renderChartSummaryAndTable(
       row.setAttribute('aria-expanded', String(isExpanded));
       row.dataset.modelGroup = groupKey;
       const label = createDomNode('td');
+      const groupColor = palette.modelColor(groupKey, state.modelViewMode);
       const dot = createDomNode('span', 'dot');
-      dot.style.setProperty('--model-color', palette.modelColor(groupKey, state.modelViewMode));
+      dot.style.setProperty('--model-color', groupColor);
       const countText = w(
         `${variants.length} 个后缀`,
         `${variants.length} ${variants.length === 1 ? 'variant' : 'variants'}`,
@@ -408,8 +449,14 @@ export function renderChartSummaryAndTable(
         createDomNode('span', 'model-variant-count', countText),
         chevron,
       );
+      const groupShareRatio = useCostShare
+        ? cost.costUsd / summaryTotalCostUsd
+        : activeTotals.total
+          ? r.total / activeTotals.total
+          : 0;
       row.append(
         label,
+        makeShareCell(groupShareRatio, groupColor),
         createDomNode('td', '', full(r.total)),
         makeCostCell(cost, r.total),
         ...[r.uncached, r.cacheRead, r.cacheWrite, r.output].map((n) => createDomNode('td', '', full(n))),
@@ -422,14 +469,20 @@ export function renderChartSummaryAndTable(
           const vLabel = createDomNode('td');
           const branch = createDomNode('span', 'variant-branch', '└');
           branch.setAttribute('aria-hidden', 'true');
-          const share = r.total ? `${((vr.total / r.total) * 100).toFixed(1)}%` : '0%';
+          const withinGroupShare = r.total ? `${((vr.total / r.total) * 100).toFixed(1)}%` : '0%';
           vLabel.append(
             branch,
             createDomNode('span', 'variant-name', variantLabel(rawModel, groupKey)),
-            createDomNode('span', 'variant-share', share),
+            createDomNode('span', 'variant-share', withinGroupShare),
           );
+          const vShareRatio = useCostShare
+            ? vCost.costUsd / summaryTotalCostUsd
+            : activeTotals.total
+              ? vr.total / activeTotals.total
+              : 0;
           vRow.append(
             vLabel,
+            makeShareCell(vShareRatio, groupColor),
             createDomNode('td', '', full(vr.total)),
             makeCostCell(vCost, vr.total),
             ...[vr.uncached, vr.cacheRead, vr.cacheWrite, vr.output].map((n) => createDomNode('td', '', full(n))),

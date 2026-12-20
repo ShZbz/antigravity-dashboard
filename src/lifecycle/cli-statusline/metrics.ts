@@ -100,10 +100,10 @@ function matchesVerified15Model(identity: string): boolean {
     /^gemini(?:-| )3(?:-|\.)5(?:-| )flash(?:-| )lite(?:-(?:high|medium|low)| \((?:high|medium|low)\))?$/i.test(
       s,
     ) ||
-    /^gemini(?:-| )4(?:-| )(?:argon|hydrogen|carbon|neon)(?:-(?:s|c|trial|tiered))?(?:-(?:xhigh|high|medium|low)| \((?:xhigh|high|medium|low)\))?$/i.test(
+    /^gemini(?:(?:-| )4)?(?:-| )(?:argon|hydrogen|carbon|neon|helium)(?:-(?:s|c|trial|tiered))?(?:-(?:xhigh|extra-high|extra|high|medium|low|minimal)| \((?:xhigh|extra high|extra|high|medium|low|minimal)\))?$/i.test(
       s,
     ) ||
-    /^(?:orchestrator \((?:argon|neon)\)|orchestrator-(?:argon|neon)|gemini-pro-orchestrator-(?:g1-pro|neon))$/i.test(
+    /^(?:orchestrator \((?:argon|neon|carbon|hydrogen|helium)\)|orchestrator-(?:argon|neon|carbon|hydrogen|helium)|gemini-pro-orchestrator(?:-(?:g1-pro|argon|neon|carbon|hydrogen|helium))?)$/i.test(
       s,
     )
   );

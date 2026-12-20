@@ -1,6 +1,7 @@
 import type { UsageBucketCounts } from '../../contracts/index.ts';
 import type { CostBreakdownResult } from '../../shared/pricing.ts';
 import { modelCostInBucket, modelsMapCostInBucket } from './aggregator.ts';
+import { buildProjectIndexMap, formatProjectDisplayName } from '../shared/privacy.ts';
 import { createDomNode } from './dom-shell.ts';
 import { modelLabel, type UsagePalette } from './palette.ts';
 import type { UsageDomContext, UsageTotalsResult } from './types.ts';
@@ -15,7 +16,7 @@ export interface TooltipController {
 }
 
 export function createTooltipController(ctx: UsageDomContext, palette: UsagePalette): TooltipController {
-  const { $, dialog, state, w, full, compactNum, formatMoney } = ctx;
+  const { $, dialog, state, options, w, full, compactNum, formatMoney } = ctx;
   let tipTarget: Element | null = null;
   let tipItem: string | null = null;
   let highlightCachePlot: HTMLElement | null = null;
@@ -130,20 +131,14 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
     tipItem = activeItem;
     highlightItem(activeItem);
 
-    const showProject =
-      state.tab === 'details'
-        ? state.dimension === 'project'
-        : Object.keys(bucket.models || {}).length === 0 &&
-          state.dimension === 'project' &&
-          Object.keys(bucket.projects || {}).length > 0;
-    const showUser =
-      !showProject &&
-      (state.tab === 'details'
-        ? state.dimension === 'user'
-        : Object.keys(bucket.models || {}).length === 0 &&
-          state.dimension === 'user' &&
-          Object.keys(bucket.users || {}).length > 0);
+    const hasModels = Object.keys(bucket.models || {}).length > 0;
+    const hasUsers = Object.keys(bucket.users || {}).length > 0;
+    const hasProjects = Object.keys(bucket.projects || {}).length > 0;
+    const isDetails = state.tab === 'details';
+    const showProject = isDetails && state.dimension === 'project' && (hasProjects || !hasModels);
+    const showUser = !showProject && isDetails && state.dimension === 'user' && (hasUsers || !hasModels);
     const showModel = !showProject && !showUser;
+    const activeModelViewMode = isDetails ? state.modelViewMode : 'simple';
 
     const projectEntries = showProject
       ? Object.entries(bucket.projects || {}).map(([pKey, r]) => ({
@@ -181,7 +176,11 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
       if (entry.cost.costUsd > 0 || (entry.r.total > 0 && entry.cost.complete)) hasPriced = true;
     }
 
-    const allUnpriced = bucket.total > 0 && totalCostUsd === 0 && hasUnpriced && !hasPriced;
+    const allUnpriced =
+      bucket.total > 0 &&
+      totalCostUsd === 0 &&
+      (hasUnpriced || activeEntries.length === 0) &&
+      !hasPriced;
     const totalCostText = allUnpriced ? formatMoney(0, { unpriced: true }) : formatMoney(totalCostUsd, { approx: true });
     const tipNodes: Node[] = [
       createDomNode('div', 'tip-title', bucket.from === bucket.to ? bucket.from : `${bucket.from} – ${bucket.to}`),
@@ -213,16 +212,28 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
     };
 
     if (showProject) {
-      const projName = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p.name]));
+      const projMeta = new Map((state.projectOverview?.projects || []).map((p) => [p.projectKey, p]));
+      const projectIndexMap = state.hideAccountInfo
+        ? buildProjectIndexMap(state.projectOverview?.projects, state.value?.manualEntries)
+        : new Map<string, number>();
       projectEntries.sort((a, b) =>
         useCostShare ? b.cost.costUsd - a.cost.costUsd || b.r.total - a.r.total : b.r.total - a.r.total,
       );
       for (const { pKey, r, cost } of projectEntries) {
+        const meta = projMeta.get(pKey);
         const row = createDomNode('div', `tip-model${activeItem ? (activeItem === pKey ? ' active' : ' dimmed') : ''}`);
         const label = createDomNode('span');
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.projectColor(pKey));
-        label.append(dot, document.createTextNode(projName.get(pKey) || pKey));
+        const projLabel = formatProjectDisplayName({
+          projectKey: pKey,
+          name: meta?.name,
+          kind: meta?.kind,
+          hideAccountInfo: state.hideAccountInfo,
+          projectIndexMap,
+          lang: options.language.language,
+        });
+        label.append(dot, document.createTextNode(projLabel));
         row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }
@@ -236,7 +247,7 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
         const dot = createDomNode('i', 'dot');
         dot.style.setProperty('--model-color', palette.userColor(u));
         if (u === 'legacy') dot.classList.add('legacy');
-        label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w)));
+        label.append(dot, document.createTextNode(palette.userDisplayName(u, state.value, w, state.hideAccountInfo)));
         row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }
@@ -250,8 +261,8 @@ export function createTooltipController(ctx: UsageDomContext, palette: UsagePale
         const row = createDomNode('div', `tip-model${activeItem ? (activeItem === model ? ' active' : ' dimmed') : ''}`);
         const label = createDomNode('span');
         const dot = createDomNode('i', 'dot');
-        dot.style.setProperty('--model-color', palette.modelColor(model, state.modelViewMode));
-        label.append(dot, document.createTextNode(modelLabel(model, state.modelViewMode)));
+        dot.style.setProperty('--model-color', palette.modelColor(model, activeModelViewMode));
+        label.append(dot, document.createTextNode(modelLabel(model, activeModelViewMode)));
         row.append(label, formatEntryAmount(r, cost));
         tip.append(row);
       }

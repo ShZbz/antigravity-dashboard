@@ -20,6 +20,7 @@ export interface PanelUsageBridgeHandle {
   isOpen: () => boolean;
   open: (trigger: HTMLButtonElement | null) => Promise<void>;
   syncTheme: (hostTheme: MetricsSnapshot['theme'] | null | undefined) => void;
+  syncPrivacy: (privacy: MetricsSnapshot['privacy'] | null | undefined) => void;
   syncStyle: (style: ThemeStyle) => void;
   updateIfOpen: (usage: PanelMetricsSnapshot['usage']) => void;
   syncPreferences: (prefs: PreferencesSnapshot) => void;
@@ -112,8 +113,11 @@ export function createPanelUsageBridge(params: {
       state.snapshot?.preferences && !('error' in state.snapshot.preferences)
         ? state.snapshot.preferences
         : undefined;
+    const bootThemeStyle = document.documentElement.dataset.pulseStyle;
     const initialStyle = resolveThemeStyle(
-      currentPrefs?.themeStyle ?? ctx.localGet('ag-pulse-theme-style'),
+      currentPrefs?.themeStyle ??
+        (bootThemeStyle === 'spectrum' || bootThemeStyle === 'native' ? bootThemeStyle : null) ??
+        ctx.localGet('ag-pulse-theme-style'),
       DEFAULT_THEME_STYLE,
     );
     usageThemeController = theme.attach(usageHost, { style: initialStyle });
@@ -139,6 +143,7 @@ export function createPanelUsageBridge(params: {
       hostLabel: 'Antigravity',
       bridge: usageBridge,
       initialPreferences: currentPrefs,
+      initialPrivacy: state.snapshot?.privacy ?? null,
       guideDismissed: Boolean(currentPrefs?.usageGuideDismissed),
       onDismissGuide: async () => {
         const saved = await controller.savePreferences({ usageGuideDismissed: true });
@@ -154,6 +159,9 @@ export function createPanelUsageBridge(params: {
       onRefresh: async () => {
         await controller.refresh(true, { includeUsage: true });
         if (state.snapshot?.usage) localUsage?.update(state.snapshot.usage);
+      },
+      onAccountSwitched: (usage) => {
+        controller.applySwitchedUsage(usage);
       },
       onPreferencesSaved: (saved) => {
         ctx.preferences.sync(saved);
@@ -203,6 +211,9 @@ export function createPanelUsageBridge(params: {
     open,
     syncTheme: (hostTheme) => {
       usageThemeController?.setHostTheme(hostTheme ?? null);
+    },
+    syncPrivacy: (privacy) => {
+      localUsage?.syncPrivacy?.(privacy ?? null);
     },
     syncStyle: (style) => {
       usageThemeController?.setStyle(resolveThemeStyle(style, DEFAULT_THEME_STYLE));

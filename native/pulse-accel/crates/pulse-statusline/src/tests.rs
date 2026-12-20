@@ -128,7 +128,15 @@ fn cache_policy_matches_ts_semantics() {
 
     for id in [
         "gemini-4-neon-xhigh",
+        "Gemini Neon (High)",
+        "gemini-neon-s",
+        "Gemini Neon (Extra)",
+        "Gemini Helium (Minimal)",
+        "gemini-helium-minimal",
+        "gemini-helium-c",
         "Gemini 4 Hydrogen (Low)",
+        "Gemini Hydrogen (Minimal)",
+        "Gemini Carbon (Extra)",
         "gemini-3.8-flash-tiered",
         "Gemini 3.7 Flash (Medium)",
         "gemini-3.5-flash-lite",
@@ -136,6 +144,11 @@ fn cache_policy_matches_ts_semantics() {
         "Claude Opus 5.5 (Medium)",
         "claude-sonnet-5-5-20261001",
         "Orchestrator (Neon)",
+        "Orchestrator (Carbon)",
+        "Orchestrator (Hydrogen)",
+        "Orchestrator (Helium)",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-helium",
         "gpt-oss-120b-high",
     ] {
         let m = normalize(&cache_payload(

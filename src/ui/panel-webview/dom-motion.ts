@@ -8,12 +8,14 @@ interface MotionEntry {
 }
 
 export const panelMotion = new WeakMap<Element, MotionEntry>();
+const dockFlipMotion = new WeakMap<Element, Animation>();
 
 const reducedMotionQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
-const MOTION_EASE = 'cubic-bezier(.2, .9, .3, 1)';
-const EXPAND_DURATION_MS = 150;
-const COLLAPSE_DURATION_MS = 120;
-const CARD_SWAP_DURATION_MS = 140;
+const MOTION_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const EXPAND_DURATION_MS = 220;
+const COLLAPSE_DURATION_MS = 180;
+const CARD_SWAP_DURATION_MS = 160;
+const DOCK_FLIP_DURATION_MS = 260;
 
 export function isMotionReduced(): boolean {
   return Boolean(
@@ -27,8 +29,68 @@ export function isMotionReduced(): boolean {
 function clearMotionProps(el: HTMLElement): void {
   el.style.maxHeight = '';
   el.style.height = '';
+  el.style.paddingTop = '';
+  el.style.paddingBottom = '';
+  el.style.marginTop = '';
+  el.style.marginBottom = '';
+  el.style.borderTopWidth = '';
+  el.style.borderBottomWidth = '';
+  el.style.boxSizing = '';
   el.style.opacity = '';
   el.style.overflow = '';
+}
+
+interface BoxMotionSnapshot {
+  height: number;
+  paddingTop: string;
+  paddingBottom: string;
+  marginTop: string;
+  marginBottom: string;
+  borderTopWidth: string;
+  borderBottomWidth: string;
+  opacity: number;
+}
+
+function readBoxSnapshot(el: HTMLElement, exactRect = false): BoxMotionSnapshot {
+  const cs = getComputedStyle(el);
+  const rawOpacity = parseFloat(cs.opacity);
+  const rectH = el.getBoundingClientRect().height;
+  return {
+    height: exactRect ? rectH : rectH || el.scrollHeight,
+    paddingTop: cs.paddingTop || '0px',
+    paddingBottom: cs.paddingBottom || '0px',
+    marginTop: cs.marginTop || '0px',
+    marginBottom: cs.marginBottom || '0px',
+    borderTopWidth: cs.borderTopWidth || '0px',
+    borderBottomWidth: cs.borderBottomWidth || '0px',
+    opacity: Number.isFinite(rawOpacity) ? rawOpacity : 1,
+  };
+}
+
+function buildBoxKeyframe(snap: BoxMotionSnapshot, target: BoxMotionSnapshot, collapsed: boolean): Keyframe {
+  const frame: Keyframe = {
+    height: collapsed ? '0px' : `${snap.height.toFixed(1)}px`,
+    opacity: collapsed ? 0 : snap.opacity,
+  };
+  if (parseFloat(target.paddingTop) > 0 || parseFloat(snap.paddingTop) > 0) {
+    frame.paddingTop = collapsed ? '0px' : snap.paddingTop;
+  }
+  if (parseFloat(target.paddingBottom) > 0 || parseFloat(snap.paddingBottom) > 0) {
+    frame.paddingBottom = collapsed ? '0px' : snap.paddingBottom;
+  }
+  if (parseFloat(target.marginTop) > 0 || parseFloat(snap.marginTop) > 0) {
+    frame.marginTop = collapsed ? '0px' : snap.marginTop;
+  }
+  if (parseFloat(target.marginBottom) > 0 || parseFloat(snap.marginBottom) > 0) {
+    frame.marginBottom = collapsed ? '0px' : snap.marginBottom;
+  }
+  if (parseFloat(target.borderTopWidth) > 0 || parseFloat(snap.borderTopWidth) > 0) {
+    frame.borderTopWidth = collapsed ? '0px' : snap.borderTopWidth;
+  }
+  if (parseFloat(target.borderBottomWidth) > 0 || parseFloat(snap.borderBottomWidth) > 0) {
+    frame.borderBottomWidth = collapsed ? '0px' : snap.borderBottomWidth;
+  }
+  return frame;
 }
 
 export function setExpandedState(
@@ -47,19 +109,14 @@ export function setExpandedState(
     onSettled?.(false);
     return;
   }
-
-  // Batch all DOM geometry/style reads before any writes to avoid forced reflows.
-  let fromHeight: number | null = null;
-  let fromOpacity: number | null = null;
-  let measuredHeight: number | null = null;
-  if (prev) {
-    fromHeight = el.getBoundingClientRect().height;
-    fromOpacity = parseFloat(getComputedStyle(el).opacity);
-  } else if (!expanded && !el.hidden) {
-    measuredHeight = el.getBoundingClientRect().height;
+  if (prev && prev.expanding === expanded && !onSettled) {
+    return;
   }
 
+  // Read mid-flight visual geometry BEFORE cancelling prior animation so rapid toggles never jump.
+  let midSnap: BoxMotionSnapshot | null = null;
   if (prev) {
+    midSnap = readBoxSnapshot(el, true);
     prev.anim.cancel();
     clearMotionProps(el);
     panelMotion.delete(el);
@@ -79,31 +136,27 @@ export function setExpandedState(
   if (el.hidden) {
     el.hidden = false;
   }
-  const fullHeight =
-    measuredHeight !== null && measuredHeight > 0
-      ? measuredHeight
-      : expanded
-        ? el.scrollHeight
-        : (fromHeight ?? el.scrollHeight);
-  if (fullHeight <= 0) {
+
+  const targetSnap = readBoxSnapshot(el);
+  if (targetSnap.height <= 0) {
     el.hidden = !expanded;
     onSettled?.(false);
     return;
   }
 
-  const startHeight = fromHeight !== null ? fromHeight : expanded ? 0 : fullHeight;
-  const endHeight = expanded ? fullHeight : 0;
-  const startOpacity = fromOpacity !== null && Number.isFinite(fromOpacity) ? fromOpacity : expanded ? 0 : 1;
-  const endOpacity = expanded ? 1 : 0;
+  const fromFrame = midSnap
+    ? buildBoxKeyframe(midSnap, targetSnap, false)
+    : buildBoxKeyframe(targetSnap, targetSnap, expanded);
+  const toFrame = buildBoxKeyframe(targetSnap, targetSnap, !expanded);
+
+  el.style.boxSizing = 'border-box';
   el.style.overflow = 'hidden';
-  const anim = el.animate(
-    [
-      { maxHeight: `${startHeight}px`, opacity: startOpacity },
-      { maxHeight: `${endHeight}px`, opacity: endOpacity },
-    ],
-    { duration: expanded ? EXPAND_DURATION_MS : COLLAPSE_DURATION_MS, easing: MOTION_EASE, fill: 'forwards' },
-  );
-  panelMotion.set(el, { anim, expanding: expanded, fullHeight });
+  const anim = el.animate([fromFrame, toFrame], {
+    duration: expanded ? EXPAND_DURATION_MS : COLLAPSE_DURATION_MS,
+    easing: MOTION_EASE,
+    fill: 'forwards',
+  });
+  panelMotion.set(el, { anim, expanding: expanded, fullHeight: targetSnap.height });
   const settle = (cancelled: boolean) => {
     if (panelMotion.get(el)?.anim !== anim) return;
     panelMotion.delete(el);
@@ -116,21 +169,88 @@ export function setExpandedState(
   anim.oncancel = () => settle(true);
 }
 
-export function syncPinBottom(ctx: PanelDomContext): void {
+function collectBottomDockElements(widget: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  let collecting = false;
+  for (const child of widget.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (!collecting && (child.id === 'subagents-section' || child.id === 'timeline-section')) {
+      collecting = true;
+    }
+    if (!collecting) continue;
+    if (child.hidden || child.getClientRects().length === 0) continue;
+    out.push(child);
+  }
+  return out;
+}
+
+export function animateDockLayout(ctx: PanelDomContext, mutate: () => void, animate = true): void {
+  const widget = document.querySelector<HTMLElement>('.widget');
+  if (!widget || !animate || isMotionReduced() || typeof widget.animate !== 'function') {
+    mutate();
+    return;
+  }
+
+  // Measure visual top BEFORE cancelling active dock FLIPs so mid-flight reversals start smoothly in place.
+  const beforeItems = collectBottomDockElements(widget);
+  const beforeTops = new Map<HTMLElement, number>();
+  for (const el of beforeItems) {
+    beforeTops.set(el, el.getBoundingClientRect().top);
+  }
+
+  for (const el of beforeItems) {
+    const prevAnim = dockFlipMotion.get(el);
+    if (prevAnim) {
+      dockFlipMotion.delete(el);
+      prevAnim.cancel();
+    }
+  }
+
+  mutate();
+
+  const afterItems = collectBottomDockElements(widget);
+  const deltas: Array<{ el: HTMLElement; dy: number }> = [];
+  for (const el of afterItems) {
+    const beforeTop = beforeTops.get(el);
+    if (beforeTop === undefined) continue;
+    const dy = beforeTop - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 1) {
+      deltas.push({ el, dy });
+    }
+  }
+
+  for (const { el, dy } of deltas) {
+    const anim = el.animate(
+      [{ transform: `translateY(${dy.toFixed(1)}px)` }, { transform: 'translateY(0)' }],
+      { duration: DOCK_FLIP_DURATION_MS, easing: MOTION_EASE },
+    );
+    dockFlipMotion.set(el, anim);
+    const cleanup = () => {
+      if (dockFlipMotion.get(el) === anim) dockFlipMotion.delete(el);
+    };
+    anim.onfinish = cleanup;
+    anim.oncancel = cleanup;
+  }
+}
+
+export function syncPinBottom(ctx: PanelDomContext, animate = false): void {
   const widget = document.querySelector<HTMLElement>('.widget');
   if (!widget) return;
-  const cardStage = ctx.$('card-stage');
-  const stageClosing = cardStage ? panelMotion.get(cardStage)?.expanding === false : false;
   const subSection = ctx.$('subagents-section');
   const subToggle = ctx.$('subagents-toggle');
-  const subContainer = ctx.$('subagents-container');
-  const subClosing = subContainer ? panelMotion.get(subContainer)?.expanding === false : false;
   const subagentsOpen = Boolean(
-    subSection && !subSection.hidden && (subToggle?.getAttribute('aria-expanded') === 'true' || subClosing),
+    subSection && !subSection.hidden && subToggle?.getAttribute('aria-expanded') === 'true',
   );
-  const shouldPin = (Boolean(ctx.state.selectedCard) || stageClosing) && !subagentsOpen && !ctx.state.timelineEnabled;
+  const shouldPin = Boolean(ctx.state.selectedCard) && !subagentsOpen && !ctx.state.timelineEnabled;
   const nextVal = String(shouldPin);
-  if (widget.dataset.pinBottom !== nextVal) widget.dataset.pinBottom = nextVal;
+  if (widget.dataset.pinBottom === nextVal) return;
+  animateDockLayout(
+    ctx,
+    () => {
+      widget.dataset.pinBottom = nextVal;
+    },
+    animate,
+  );
 }
 
 export function createDomLookup(): <T extends HTMLElement = HTMLElement>(id: string) => T | null {
@@ -195,15 +315,13 @@ export function createCardSwitcher(
 
     if (!nextName) {
       if (cardStage) {
-        // Defer flipping data-pin-bottom until collapse settles so lower sections don't snap upward on frame 0.
-        setExpandedState(cardStage, false, animate, () => syncPinBottom(ctx));
-      } else {
-        syncPinBottom(ctx);
+        setExpandedState(cardStage, false, animate, () => syncPinBottom(ctx, false));
       }
+      syncPinBottom(ctx, animate);
       return;
     }
 
-    syncPinBottom(ctx);
+    syncPinBottom(ctx, animate);
 
     for (const key of ['speed', 'cache', 'context'] as const) {
       setHidden(ctx.$(`${key}-card`), nextName !== key);
@@ -213,7 +331,7 @@ export function createCardSwitcher(
 
     if (cardStage) {
       if (wasHidden) {
-        setExpandedState(cardStage, true, animate, () => syncPinBottom(ctx));
+        setExpandedState(cardStage, true, animate, () => syncPinBottom(ctx, false));
       } else {
         cardStage.hidden = false;
         if (shouldAnimate && changed && startH > 0) {

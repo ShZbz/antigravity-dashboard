@@ -1,4 +1,5 @@
-import type { ModelPriceRate, ThemeStyle, UsageSummarySnapshot } from '../../contracts/index.ts';
+import type { LanguageCode, ModelPriceRate, ThemeStyle, UsageSummarySnapshot } from '../../contracts/index.ts';
+import { sortUsageUserKeys } from '../../shared/account-order.ts';
 import {
   buildAccentColor,
   contrastRatio,
@@ -7,29 +8,52 @@ import {
   type RgbTuple,
 } from '../../shared/color.ts';
 import { calculateBucketCost } from '../../shared/pricing.ts';
+import { buildUsageAccountIndexMap, formatAccountPlaceholder } from '../shared/privacy.ts';
 import { createCssColorResolver } from '../theme/color-parser.ts';
 import type { ModelViewMode } from './types.ts';
 
 const SPECTRUM_MODEL_COLORS_DARK = [
-  '#4285f4', // Google Blue
-  '#34a853', // Google Green
-  '#fbbc04', // Google Yellow
-  '#ea4335', // Google Red
-  '#24c1e0', // Cyan
-  '#a162f7', // Purple
-  '#fa903e', // Orange
-  '#2dd4bf', // Teal
+  '#84acfa', // Cool Blue
+  '#a394fa', // Indigo Lavender
+  '#67c2d9', // Cool Cyan
+  '#6b9ab8', // Steel Blue
+  '#8394ad', // Slate
+  '#7b8ff5', // Periwinkle
+  '#6bc4b4', // Soft Teal
+  '#a795d8', // Muted Violet
 ] as const;
 
 const SPECTRUM_MODEL_COLORS_LIGHT = [
-  '#1a73e8', // Google Blue
-  '#1e8e3e', // Google Green
-  '#e39b00', // Google Amber
-  '#d93025', // Google Red
-  '#0097a7', // Cyan
-  '#8430ce', // Purple
-  '#e8710a', // Orange
-  '#0f9d8a', // Teal
+  '#2b66e8', // Deep Cool Blue
+  '#6854e8', // Indigo
+  '#15849e', // Deep Cyan
+  '#3e688f', // Steel Blue
+  '#52647a', // Slate
+  '#4f5fd6', // Periwinkle
+  '#168378', // Deep Teal
+  '#7557bf', // Muted Violet
+] as const;
+
+const NATIVE_PROJECT_COLORS_DARK = [
+  '#85a8ff',
+  '#7496d8',
+  '#648db5',
+  '#8798bd',
+  '#5e96a8',
+  '#7b87b3',
+  '#6e8fa6',
+  '#92a5c8',
+] as const;
+
+const NATIVE_PROJECT_COLORS_LIGHT = [
+  '#315fc4',
+  '#466fa8',
+  '#2f6d8c',
+  '#52678a',
+  '#2d787d',
+  '#4f5f99',
+  '#496e87',
+  '#5f7291',
 ] as const;
 
 const MODEL_TOKEN_CASE: Record<string, string> = {
@@ -42,16 +66,20 @@ const MODEL_TOKEN_CASE: Record<string, string> = {
   pro: 'Pro',
   argon: 'Argon',
   hydrogen: 'Hydrogen',
+  helium: 'Helium',
   carbon: 'Carbon',
   neon: 'Neon',
   gpt: 'GPT',
   oss: 'OSS',
+  orchestrator: 'Orchestrator',
 };
 
 const PAREN_SUFFIX_RE =
-  /\s*\((?:xhigh|high|medium|low|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|lite|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
+  /\s*\((?:orchestrator|xhigh|extra(?:\s+high)?|high|medium|low|minimal|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|lite|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
 const BARE_SUFFIX_RE =
-  /(?:[\s-]+(?:xhigh|high|medium|low|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
+  /(?:[\s-]+(?:xhigh|extra|high|medium|low|minimal|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
+const GEMINI_ELEMENT_HOST_SUFFIX_RE =
+  /^(gemini(?:[\s-]+4)?[\s-]+(?:carbon|argon|neon|helium|hydrogen))-(?:s|c)$/i;
 
 const baseModelCache = new Map<string, string>();
 
@@ -71,7 +99,11 @@ export function baseModelName(rawModel: string | null | undefined): string {
   if (cached !== undefined) return cached;
   let current = raw;
   for (let i = 0; i < 8; i++) {
-    const next = current.replace(PAREN_SUFFIX_RE, '').replace(BARE_SUFFIX_RE, '').trim();
+    const next = current
+      .replace(PAREN_SUFFIX_RE, '')
+      .replace(BARE_SUFFIX_RE, '')
+      .replace(GEMINI_ELEMENT_HOST_SUFFIX_RE, '$1')
+      .trim();
     if (next === current || !next) break;
     current = next;
   }
@@ -79,8 +111,16 @@ export function baseModelName(rawModel: string | null | undefined): string {
   current = current.replace(/-(?![^(]*\))/g, ' ').replace(/\s+/g, ' ').trim();
   current = current
     .split(' ')
-    .map((tok) => MODEL_TOKEN_CASE[tok.toLowerCase()] || (/^\d+b$/i.test(tok) ? tok.toUpperCase() : tok))
+    .map((tok) => {
+      const lower = tok.toLowerCase();
+      return Object.hasOwn(MODEL_TOKEN_CASE, lower)
+        ? MODEL_TOKEN_CASE[lower]
+        : /^\d+b$/i.test(tok)
+          ? tok.toUpperCase()
+          : tok;
+    })
     .join(' ');
+  current = current.replace(/^Gemini 4 (Carbon|Argon|Neon|Helium|Hydrogen)$/, 'Gemini $1');
   const out = current || raw;
   if (baseModelCache.size > 2000) baseModelCache.clear();
   baseModelCache.set(raw, out);
@@ -208,7 +248,7 @@ export class UsagePalette {
               a.localeCompare(b),
           )
         : [...groupTotals.keys()].sort();
-    const users = [...(value?.users || [])].sort();
+    const users = sortUsageUserKeys(value?.users || [], value);
     const key = [
       this.themeSignature(host, resolvedStyle),
       modelViewMode,
@@ -293,15 +333,33 @@ export class UsagePalette {
   }
 
   projectColor(projectKey: string): string {
-    if (projectKey === 'conversations') return '#6d7b93';
-    if (projectKey === 'cli') return this.activeStyle === 'spectrum' ? (this.activeDark ? '#24c1e0' : '#0097a7') : '#4ea8de';
-    if (projectKey.startsWith('remote:')) return this.activeStyle === 'spectrum' ? (this.activeDark ? '#a162f7' : '#8430ce') : '#945fb9';
+    if (projectKey === 'conversations') return this.activeDark ? '#7a8ba3' : '#58697f';
+    if (projectKey === 'cli') {
+      return this.activeStyle === 'spectrum'
+        ? this.activeDark
+          ? '#67c2d9'
+          : '#15849e'
+        : this.activeDark
+          ? '#648db5'
+          : '#2f6d8c';
+    }
+    if (projectKey.startsWith('remote:')) {
+      return this.activeStyle === 'spectrum'
+        ? this.activeDark
+          ? '#a394fa'
+          : '#6854e8'
+        : this.activeDark
+          ? '#7b87b3'
+          : '#4f5f99';
+    }
     const colors =
       this.activeStyle === 'spectrum'
         ? this.activeDark
           ? SPECTRUM_MODEL_COLORS_DARK
           : SPECTRUM_MODEL_COLORS_LIGHT
-        : (['#5b8ff9', '#5ad8a6', '#f6bd16', '#e86452', '#6dc8ec', '#ff9845', '#1e9493', '#7f8ff4'] as const);
+        : this.activeDark
+          ? NATIVE_PROJECT_COLORS_DARK
+          : NATIVE_PROJECT_COLORS_LIGHT;
     let h = 2166136261;
     for (let i = 0; i < projectKey.length; i++) {
       h ^= projectKey.charCodeAt(i);
@@ -310,8 +368,18 @@ export class UsagePalette {
     return colors[(h >>> 0) % colors.length];
   }
 
-  userDisplayName(userKey: string, value: UsageSummarySnapshot | null, w: (cn: string, en: string) => string): string {
+  userDisplayName(
+    userKey: string,
+    value: UsageSummarySnapshot | null,
+    w: (cn: string, en: string) => string,
+    hideAccountInfo = false,
+  ): string {
     if (userKey === 'legacy') return w('早期历史未区分用量', 'Legacy unassigned');
+    if (hideAccountInfo) {
+      const lang: LanguageCode = w('zh-CN', 'en') === 'zh-CN' ? 'zh-CN' : 'en';
+      const indexMap = buildUsageAccountIndexMap(value);
+      return formatAccountPlaceholder(indexMap.get(userKey), lang);
+    }
     return value?.userMeta?.[userKey]?.email || value?.userMeta?.[userKey]?.name || userKey;
   }
 }

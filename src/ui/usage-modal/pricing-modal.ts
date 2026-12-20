@@ -2,7 +2,12 @@ import type { PreferencesSnapshot } from '../../contracts/index.ts';
 import {
   DEFAULT_COST_CURRENCY,
   DEFAULT_COST_EXCHANGE_RATE,
+  DEFAULT_MODEL_PRICES,
+  DEFAULT_MODEL_PRICES_UPDATED_AT,
   listKnownPricingModels,
+  modelRatesEqual,
+  normalizeCustomModelPrices,
+  resolveCustomPricingKey,
   type CostCurrency,
   type KnownPricingModelEntry,
   type ModelPriceRate,
@@ -13,9 +18,9 @@ import {
   ZERO_RATE,
   buildPricingDialogDom,
   clampRate,
-  clonePrices,
   isOutsideDialog,
   ratesEqual,
+  type PricingDialogDomRefs,
 } from './pricing-draft.ts';
 import type { UsageDomContext } from './types.ts';
 
@@ -29,7 +34,7 @@ export interface PricingModalHandlers {
 }
 
 export interface PricingModalController {
-  open(): void;
+  open(openerEl?: HTMLElement | null): void;
   close(restore?: boolean): void;
   isOpen(): boolean;
   localize(): void;
@@ -60,21 +65,7 @@ export function bindPricingModal(
   let pressedOutside = false;
   let cachedLedgerModels: string[] | null = null;
 
-  const {
-    closeX,
-    curSeg,
-    fxInput,
-    unpricedBanner,
-    theadRow,
-    tbody,
-    addName,
-    addRateInputs,
-    addBtn,
-    resetAllBtn,
-    statusEl,
-    cancelBtn,
-    saveBtn,
-  } = buildPricingDialogDom(dlg);
+  let dom: PricingDialogDomRefs | null = null;
 
   const getLedgerModels = (): string[] => {
     if (cachedLedgerModels) return cachedLedgerModels;
@@ -94,18 +85,22 @@ export function bindPricingModal(
   };
 
   const setStatus = (msg: string, isError = false): void => {
-    statusEl.textContent = msg;
-    statusEl.classList.toggle('is-error', isError);
+    if (!dom) return;
+    dom.statusEl.textContent = msg;
+    dom.statusEl.classList.toggle('is-error', isError);
   };
 
   const syncCurrencyControls = (): void => {
-    for (const btn of curSeg.querySelectorAll<HTMLButtonElement>('[data-pricing-currency]')) {
+    if (!dom) return;
+    for (const btn of dom.curSeg.querySelectorAll<HTMLButtonElement>('[data-pricing-currency]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.pricingCurrency === draftCurrency));
     }
-    fxInput.value = String(draftFx);
+    dom.fxInput.value = String(draftFx);
   };
 
   const renderUnpricedBanner = (entries: readonly KnownPricingModelEntry[]): void => {
+    if (!dom) return;
+    const { unpricedBanner, tbody } = dom;
     const unpriced = entries.filter((e) => e.source === 'unpriced');
     if (!unpriced.length) {
       unpricedBanner.hidden = true;
@@ -168,6 +163,8 @@ export function bindPricingModal(
   };
 
   const renderRows = (): void => {
+    if (!dom) return;
+    const { tbody } = dom;
     syncCurrencyControls();
     const entries = listKnownPricingModels(getLedgerModels(), draftCustom);
     renderUnpricedBanner(entries);
@@ -240,12 +237,14 @@ export function bindPricingModal(
   };
 
   const localize = (): void => {
+    if (!dom) return;
+    const { closeX, curSeg, theadRow, addName, addRateInputs, addBtn, resetAllBtn, cancelBtn, saveBtn } = dom;
     text('pricing-modal-title', w('API 价格与币种设置', 'API Pricing & Currency'));
     text(
       'pricing-modal-sub',
       w(
-        '单价统一以美元 / 1M Tokens（标准层）录入，切换币种仅换算展示金额',
-        'Rates are entered in USD / 1M tokens (standard tier). Currency only converts display amounts.',
+        `单价统一以美元 / 1M Tokens（标准层，内置核对 ${DEFAULT_MODEL_PRICES_UPDATED_AT}）录入，切换币种仅换算展示金额`,
+        `Rates are entered in USD / 1M tokens (standard tier, built-in verified ${DEFAULT_MODEL_PRICES_UPDATED_AT}). Currency only converts display amounts.`,
       ),
     );
     closeX.setAttribute('aria-label', w('关闭', 'Close'));
@@ -285,6 +284,13 @@ export function bindPricingModal(
     if (dlg.open) renderRows();
   };
 
+  const isFocusVisibleTarget = (el: HTMLElement | null | undefined): el is HTMLElement => {
+    if (!el || !el.isConnected || el.hidden || (el as HTMLButtonElement).disabled) return false;
+    const pop = el.closest<HTMLElement>('[popover]');
+    if (pop && pop !== ctx.dialog && !pop.matches(':popover-open')) return false;
+    return el.getClientRects().length > 0;
+  };
+
   const close = (restore = true): void => {
     cachedLedgerModels = null;
     if (!dlg.open) return;
@@ -295,51 +301,50 @@ export function bindPricingModal(
     }
     setStatus('');
     if (restore) {
-      const target = opener?.isConnected ? opener : $('pricing-settings');
+      const target = isFocusVisibleTarget(opener)
+        ? opener
+        : isFocusVisibleTarget($('pricing-settings'))
+          ? $('pricing-settings')
+          : isFocusVisibleTarget($('settings-trigger'))
+            ? $('settings-trigger')
+            : $('overview-tab');
       target?.focus({ preventScroll: true });
     }
   };
 
-  const open = (): void => {
-    cachedLedgerModels = null;
-    getLedgerModels();
-    opener = (view.activeElement as HTMLElement | null) || $('pricing-settings');
-    draftCurrency = state.costCurrency || DEFAULT_COST_CURRENCY;
-    draftFx = state.costExchangeRate || DEFAULT_COST_EXCHANGE_RATE;
-    draftCustom = clonePrices(state.customModelPrices);
-    saving = false;
-    saveBtn.disabled = false;
-    setStatus('');
-    addName.value = '';
-    for (const inp of addRateInputs.values()) inp.value = '';
-    localize();
-    renderRows();
-    if (!dlg.open) {
-      try {
-        dlg.showModal();
-      } catch {
-        dlg.setAttribute('open', '');
-      }
-    }
-  };
-
   const handleAddCustom = (): void => {
+    if (!dom) return;
+    const { addName, addRateInputs } = dom;
     const name = addName.value.trim();
     if (!name || name.length > 120) {
       setStatus(w('请输入 1–120 字符的模型名称', 'Enter a model name (1–120 chars)'), true);
       addName.focus();
       return;
     }
-    if (!Object.hasOwn(draftCustom, name) && Object.keys(draftCustom).length >= 128) {
+    const targetKey = resolveCustomPricingKey(name);
+    if (!targetKey) {
+      setStatus(w('模型名称不可用，请更换其他名称', 'Invalid model name, please enter another'), true);
+      addName.focus();
+      return;
+    }
+    if (!Object.hasOwn(draftCustom, targetKey) && Object.keys(draftCustom).length >= 128) {
       setStatus(w('自定义模型数量已达上限（128）', 'Custom model limit reached (128)'), true);
       return;
     }
-    draftCustom[name] = {
+    const nextRate: ModelPriceRate = {
       input: clampRate(Number(addRateInputs.get('input')?.value || 0)),
       cacheRead: clampRate(Number(addRateInputs.get('cacheRead')?.value || 0)),
       cacheWrite: clampRate(Number(addRateInputs.get('cacheWrite')?.value || 0)),
       output: clampRate(Number(addRateInputs.get('output')?.value || 0)),
     };
+    if (
+      Object.hasOwn(DEFAULT_MODEL_PRICES, targetKey) &&
+      modelRatesEqual(nextRate, DEFAULT_MODEL_PRICES[targetKey])
+    ) {
+      delete draftCustom[targetKey];
+    } else {
+      draftCustom[targetKey] = nextRate;
+    }
     addName.value = '';
     for (const inp of addRateInputs.values()) inp.value = '';
     setStatus('');
@@ -347,7 +352,8 @@ export function bindPricingModal(
   };
 
   const handleSave = async (): Promise<void> => {
-    if (saving) return;
+    if (saving || !dom) return;
+    const { fxInput, saveBtn } = dom;
     const rawFx = Number(fxInput.value);
     if (!Number.isFinite(rawFx) || rawFx < 0.01 || rawFx > 1000) {
       setStatus(w('汇率需在 0.01 至 1000 之间', 'Exchange rate must be between 0.01 and 1000'), true);
@@ -355,7 +361,7 @@ export function bindPricingModal(
       return;
     }
     draftFx = Math.round(rawFx * 10000) / 10000;
-    const sanitized = clonePrices(draftCustom);
+    const sanitized = normalizeCustomModelPrices(draftCustom);
     saving = true;
     saveBtn.disabled = true;
     saveBtn.textContent = w('保存中…', 'Saving…');
@@ -399,39 +405,6 @@ export function bindPricingModal(
     }
   };
 
-  for (const btn of curSeg.querySelectorAll<HTMLButtonElement>('[data-pricing-currency]')) {
-    btn.addEventListener('click', () => {
-      draftCurrency = (btn.dataset.pricingCurrency as CostCurrency) || DEFAULT_COST_CURRENCY;
-      syncCurrencyControls();
-    });
-  }
-  const syncFxFromInput = (): void => {
-    const val = Number(fxInput.value);
-    if (Number.isFinite(val) && val >= 0.01 && val <= 1000) {
-      draftFx = Math.round(val * 10000) / 10000;
-      setStatus('');
-    }
-  };
-  fxInput.addEventListener('input', syncFxFromInput);
-  fxInput.addEventListener('change', syncFxFromInput);
-  addBtn.addEventListener('click', handleAddCustom);
-  addName.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleAddCustom();
-    }
-  });
-  resetAllBtn.addEventListener('click', () => {
-    draftCurrency = DEFAULT_COST_CURRENCY;
-    draftFx = DEFAULT_COST_EXCHANGE_RATE;
-    draftCustom = {};
-    setStatus('');
-    renderRows();
-  });
-  closeX.addEventListener('click', () => close(true));
-  cancelBtn.addEventListener('click', () => close(true));
-  saveBtn.addEventListener('click', () => void handleSave());
-
   const onPointerDown = (e: PointerEvent): void => {
     pressedOutside = e.target === dlg && isOutsideDialog(e, dlg);
   };
@@ -452,12 +425,74 @@ export function bindPricingModal(
     }
   };
 
-  dlg.addEventListener('pointerdown', onPointerDown);
-  dlg.addEventListener('pointerup', onPointerUp);
-  dlg.addEventListener('cancel', onCancel);
-  dlg.addEventListener('keydown', onKeydown);
+  const ensureDom = (): PricingDialogDomRefs => {
+    if (dom) return dom;
+    const built = buildPricingDialogDom(dlg);
+    dom = built;
 
-  localize();
+    for (const btn of built.curSeg.querySelectorAll<HTMLButtonElement>('[data-pricing-currency]')) {
+      btn.addEventListener('click', () => {
+        draftCurrency = (btn.dataset.pricingCurrency as CostCurrency) || DEFAULT_COST_CURRENCY;
+        syncCurrencyControls();
+      });
+    }
+    const syncFxFromInput = (): void => {
+      const val = Number(built.fxInput.value);
+      if (Number.isFinite(val) && val >= 0.01 && val <= 1000) {
+        draftFx = Math.round(val * 10000) / 10000;
+        setStatus('');
+      }
+    };
+    built.fxInput.addEventListener('input', syncFxFromInput);
+    built.fxInput.addEventListener('change', syncFxFromInput);
+    built.addBtn.addEventListener('click', handleAddCustom);
+    built.addName.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleAddCustom();
+      }
+    });
+    built.resetAllBtn.addEventListener('click', () => {
+      draftCurrency = DEFAULT_COST_CURRENCY;
+      draftFx = DEFAULT_COST_EXCHANGE_RATE;
+      draftCustom = {};
+      setStatus('');
+      renderRows();
+    });
+    built.closeX.addEventListener('click', () => close(true));
+    built.cancelBtn.addEventListener('click', () => close(true));
+    built.saveBtn.addEventListener('click', () => void handleSave());
+
+    dlg.addEventListener('pointerdown', onPointerDown);
+    dlg.addEventListener('pointerup', onPointerUp);
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('keydown', onKeydown);
+    return built;
+  };
+
+  const open = (openerEl?: HTMLElement | null): void => {
+    const built = ensureDom();
+    cachedLedgerModels = null;
+    getLedgerModels();
+    opener = openerEl ?? (view.activeElement as HTMLElement | null) ?? $('settings-trigger');
+    draftCurrency = state.costCurrency || DEFAULT_COST_CURRENCY;
+    draftFx = state.costExchangeRate || DEFAULT_COST_EXCHANGE_RATE;
+    draftCustom = normalizeCustomModelPrices(state.customModelPrices);
+    saving = false;
+    built.saveBtn.disabled = false;
+    setStatus('');
+    built.addName.value = '';
+    for (const inp of built.addRateInputs.values()) inp.value = '';
+    localize();
+    renderRows();
+    if (!dlg.open) {
+      try {
+        dlg.showModal();
+      } catch {
+        dlg.setAttribute('open', '');
+      }
+    }
+  };
 
   return {
     open,
@@ -466,10 +501,13 @@ export function bindPricingModal(
     localize,
     dispose() {
       close(false);
-      dlg.removeEventListener('pointerdown', onPointerDown);
-      dlg.removeEventListener('pointerup', onPointerUp);
-      dlg.removeEventListener('cancel', onCancel);
-      dlg.removeEventListener('keydown', onKeydown);
+      if (dom) {
+        dlg.removeEventListener('pointerdown', onPointerDown);
+        dlg.removeEventListener('pointerup', onPointerUp);
+        dlg.removeEventListener('cancel', onCancel);
+        dlg.removeEventListener('keydown', onKeydown);
+        dom = null;
+      }
     },
   };
 }

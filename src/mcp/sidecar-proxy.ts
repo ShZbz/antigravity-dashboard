@@ -1,8 +1,9 @@
 // Loopback HTTP IPC client allowing pulse-mcp to proxy requests to the same-instance Pulse sidecar.
-import { request as httpRequest } from 'node:http';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import type {
   AddAccountRequest,
   AddAccountResponse,
+  HostPrivacyConfig,
   HostThemeConfig,
   ManualUsageRecord,
   MetricsSnapshot,
@@ -47,6 +48,12 @@ export interface SidecarUsageSnapshotPayload {
   usage: UsageSummarySnapshot | null;
   preferences: PreferencesSnapshot;
   theme: HostThemeConfig;
+  privacy?: HostPrivacyConfig;
+}
+
+export interface SidecarHostStatePayload {
+  theme: HostThemeConfig;
+  privacy: HostPrivacyConfig;
 }
 
 export interface SidecarAccountsPayload {
@@ -60,7 +67,7 @@ export interface SidecarDeleteManualPayload {
 }
 
 export type SidecarProxyResult<T> =
-  | { ok: true; data: T }
+  | { ok: true; data: T; rawBytes?: number }
   | { ok: false; fallback: true; reason: string }
   | { ok: false; fallback: false; status: number; error: string };
 
@@ -110,12 +117,14 @@ export interface SidecarProxyClient {
   }): Promise<SidecarProxyResult<ProjectConversationDetail>>;
   getPreferences(): Promise<SidecarProxyResult<PreferencesSnapshot>>;
   setPreferences(input: PreferencesUpdateInput): Promise<SidecarProxyResult<PreferencesSnapshot>>;
+  getHostState(): Promise<SidecarProxyResult<SidecarHostStatePayload>>;
 }
 
 type HttpAttemptResult =
-  | { kind: 'ok'; data: unknown }
+  | { kind: 'ok'; data: unknown; rawBytes: number }
   | { kind: 'unauthorized' }
   | { kind: 'retryable-connect'; reason: string }
+  | { kind: 'retryable-socket'; reason: string }
   | { kind: 'domain-error'; status: number; error: string }
   | { kind: 'fallback'; reason: string };
 
@@ -155,6 +164,7 @@ function sendLoopbackJson(
   path: string,
   body: unknown,
   timeoutMs: number,
+  agent: HttpAgent,
 ): Promise<HttpAttemptResult> {
   return new Promise<HttpAttemptResult>((resolve) => {
     let settled = false;
@@ -169,7 +179,7 @@ function sendLoopbackJson(
     const headers: Record<string, string> = {
       [PULSE_IPC_TOKEN_HEADER]: token,
       accept: 'application/json',
-      connection: 'close',
+      connection: 'keep-alive',
     };
     if (bodyBuf) {
       headers['content-type'] = 'application/json; charset=utf-8';
@@ -182,7 +192,7 @@ function sendLoopbackJson(
         port,
         path,
         method,
-        agent: false,
+        agent,
         headers,
       },
       (res) => {
@@ -218,7 +228,7 @@ function sendLoopbackJson(
               finish({ kind: 'fallback', reason: 'invalid-json-response' });
               return;
             }
-            finish({ kind: 'ok', data: parsed });
+            finish({ kind: 'ok', data: parsed, rawBytes: totalBytes });
             return;
           }
           if (status === 401) {
@@ -247,6 +257,13 @@ function sendLoopbackJson(
     req.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'ECONNREFUSED') {
         finish({ kind: 'retryable-connect', reason: 'ECONNREFUSED' });
+        return;
+      }
+      if (
+        (req as unknown as { reusedSocket?: boolean }).reusedSocket &&
+        (error.code === 'ECONNRESET' || error.code === 'EPIPE')
+      ) {
+        finish({ kind: 'retryable-socket', reason: error.code });
         return;
       }
       finish({ kind: 'fallback', reason: error.code || error.message || 'request-error' });
@@ -278,10 +295,33 @@ export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyCl
     });
 
   let cached: { dataDir: string; record: SidecarOwnerRecord & { ipcPort: number }; at: number } | null = null;
+  let agent: HttpAgent | null = null;
+
+  const getAgent = (): HttpAgent => {
+    if (!agent) {
+      agent = new HttpAgent({
+        keepAlive: true,
+        maxSockets: 2,
+        maxFreeSockets: 2,
+      });
+    }
+    return agent;
+  };
+
+  const destroyAgent = (): void => {
+    if (!agent) return;
+    try {
+      agent.destroy();
+    } catch {}
+    agent = null;
+  };
 
   const resolveEndpoint = async (
     fresh: boolean,
   ): Promise<(SidecarOwnerRecord & { ipcPort: number }) | null> => {
+    if (!options.readRecord && !sidecarOwnerModPromise) {
+      void loadSidecarOwnerModule().catch(() => {});
+    }
     const dataDir = await options.getDataDir();
     if (!dataDir) {
       cached = null;
@@ -316,14 +356,34 @@ export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyCl
       return { ok: false, fallback: true, reason: 'sidecar-offline' };
     }
 
-    const first = await sendLoopbackJson(firstRecord.ipcPort, firstRecord.token, method, path, body, timeoutMs);
-    if (first.kind === 'ok') return { ok: true, data: first.data as T };
+    let first = await sendLoopbackJson(
+      firstRecord.ipcPort,
+      firstRecord.token,
+      method,
+      path,
+      body,
+      timeoutMs,
+      getAgent(),
+    );
+    if (first.kind === 'retryable-socket') {
+      first = await sendLoopbackJson(
+        firstRecord.ipcPort,
+        firstRecord.token,
+        method,
+        path,
+        body,
+        timeoutMs,
+        getAgent(),
+      );
+    }
+    if (first.kind === 'ok') return { ok: true, data: first.data as T, rawBytes: first.rawBytes };
     if (first.kind === 'domain-error') {
       return { ok: false, fallback: false, status: first.status, error: first.error };
     }
 
     if (first.kind === 'unauthorized' || first.kind === 'retryable-connect') {
       cached = null;
+      destroyAgent();
       const refreshed = await resolveEndpoint(true);
       if (
         !refreshed ||
@@ -335,12 +395,21 @@ export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyCl
           reason: first.kind === 'unauthorized' ? 'unauthorized' : first.reason,
         };
       }
-      const second = await sendLoopbackJson(refreshed.ipcPort, refreshed.token, method, path, body, timeoutMs);
-      if (second.kind === 'ok') return { ok: true, data: second.data as T };
+      const second = await sendLoopbackJson(
+        refreshed.ipcPort,
+        refreshed.token,
+        method,
+        path,
+        body,
+        timeoutMs,
+        getAgent(),
+      );
+      if (second.kind === 'ok') return { ok: true, data: second.data as T, rawBytes: second.rawBytes };
       if (second.kind === 'domain-error') {
         return { ok: false, fallback: false, status: second.status, error: second.error };
       }
       cached = null;
+      destroyAgent();
       return {
         ok: false,
         fallback: true,
@@ -355,6 +424,7 @@ export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyCl
   return {
     reset(): void {
       cached = null;
+      destroyAgent();
     },
     getMetrics(input) {
       const path = buildQueryPath('/api/metrics', {
@@ -406,6 +476,9 @@ export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyCl
     },
     setPreferences(input) {
       return call<PreferencesSnapshot>('POST', '/api/preferences', input ?? {});
+    },
+    getHostState() {
+      return call<SidecarHostStatePayload>('GET', '/api/host-state');
     },
   };
 }

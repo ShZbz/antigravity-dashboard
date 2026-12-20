@@ -1,4 +1,5 @@
 import type {
+  HostPrivacyConfig,
   HostThemeConfig,
   LanguageCode,
   MetricsSnapshot,
@@ -99,6 +100,7 @@ export interface UsageDashboardHandle {
   restoreModal(): void;
   syncGuideDismissed(): void;
   syncPreferences?(prefs: PreferencesSnapshot): void;
+  syncPrivacy?(privacy?: HostPrivacyConfig | null): void;
   dispose(): void;
 }
 
@@ -109,10 +111,12 @@ export interface UsageDashboardOptions {
   hostLabel: string;
   guideDismissed: boolean;
   initialPreferences?: Partial<PreferencesSnapshot> | null;
+  initialPrivacy?: HostPrivacyConfig | null;
   onPreferencesSaved?: (prefs: PreferencesSnapshot) => void;
   onDismissGuide: () => Promise<void>;
   onLanguage: (next: LanguageCode) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onAccountSwitched?: (usage: UsageSummarySnapshot) => void;
 }
 
 export interface UpdateMenuHandle {

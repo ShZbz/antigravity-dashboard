@@ -1,9 +1,12 @@
 import type {
+  CostPreferences,
   InlineCardVisibility,
   QuotaGroup,
+  UsageSummarySnapshot,
+  UsageTotalsModelCounts,
 } from '../../contracts/index.ts';
 import { setAttr, setText } from '../../shared/dom.ts';
-import { compact } from '../../shared/format.ts';
+import { formatCompactTokens, formatExactTokens } from '../shared/session-view-model.ts';
 import type { CardInteractionController } from './card-interactions.ts';
 import { buildWidgetShellMarkup, toggleHidden } from './cards.ts';
 import { WIDGET_CONTAINER_ID } from './composer-probe.ts';
@@ -11,7 +14,11 @@ import inlineCss from './inline.css';
 import type { LanguageGuideController } from './language-guide.ts';
 import { renderGroupSelector, renderModelDonut, renderQuotaSection, selectQuotaGroup } from './model-donut.ts';
 import type { WidgetPollingState } from './polling-state.ts';
-import { renderSpeedContextCacheCards } from './speed-card.ts';
+import {
+  formatEstimatedCostFromMap,
+  renderSpeedContextCacheCards,
+  resolveEffectiveCostPreferences,
+} from './speed-card.ts';
 import type {
   ComposerMatch,
   UpdateMenuHandle,
@@ -64,7 +71,7 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
   node.id = WIDGET_CONTAINER_ID;
   node.dataset.scope = found.kind;
   node.style.cssText =
-    'display:flex;align-items:center;flex:0 1 auto;min-width:0;max-width:min(100%,var(--pulse-native-room,100%));height:28px;margin:0 5px;position:relative;';
+    'display:flex;align-items:center;flex:0 1 auto;min-width:0;max-width:min(100%,var(--pulse-native-room,100%));height:28px;margin:0 5px 0 auto;position:relative;';
   const root = node.attachShadow({ mode: 'open' });
   setMarkup(root, buildWidgetShellMarkup(theme.shadowCss(), inlineCss, language));
   found.row.insertBefore(node, found.branch.nextSibling);
@@ -133,7 +140,7 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
     section.hidden = true;
     setMarkup(
       section,
-      '<dl class="usage-summary"><div><dt id="usage-today-label"></dt><dd><strong id="usage-today"></strong><span class="usage-unit">Token</span></dd></div><div><dt id="usage-month-label"></dt><dd><strong id="usage-month"></strong><span class="usage-unit">Token</span></dd></div></dl><button type="button" id="open-usage"><span id="usage-open-label"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>',
+      '<dl class="usage-summary"><div><dt id="usage-today-label"></dt><dd><span class="usage-tokens-line"><strong id="usage-today">—</strong><span class="usage-unit">tok</span></span><span class="usage-cost" id="usage-today-cost">—</span></dd></div><div><dt id="usage-month-label"></dt><dd><span class="usage-tokens-line"><strong id="usage-month">—</strong><span class="usage-unit">tok</span></span><span class="usage-cost" id="usage-month-cost">—</span></dd></div></dl><button type="button" id="open-usage" class="card-footer-btn"><span id="usage-open-label"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>',
     );
     root.getElementById('cache-card')?.append(section);
     root.getElementById('open-usage')?.addEventListener('click', () => {
@@ -143,6 +150,61 @@ export function mountWidgetShadowDom(options: MountShadowDomOptions): MountedSha
   }
 
   return { node, root, themeController, updateMenu, usageDashboard: null };
+}
+
+const FORBIDDEN_USAGE_MODEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function addUsageDayModels(
+  target: Record<string, UsageTotalsModelCounts>,
+  dayModels: UsageSummarySnapshot['days'][number]['models'] | undefined,
+): void {
+  if (!dayModels || typeof dayModels !== 'object') return;
+  for (const [rawModel, counts] of Object.entries(dayModels)) {
+    if (!counts || typeof counts !== 'object' || FORBIDDEN_USAGE_MODEL_KEYS.has(rawModel)) continue;
+    const uncached = typeof counts.uncached === 'number' && Number.isFinite(counts.uncached) && counts.uncached > 0 ? counts.uncached : 0;
+    const cacheRead = typeof counts.cacheRead === 'number' && Number.isFinite(counts.cacheRead) && counts.cacheRead > 0 ? counts.cacheRead : 0;
+    const cacheWrite = typeof counts.cacheWrite === 'number' && Number.isFinite(counts.cacheWrite) && counts.cacheWrite > 0 ? counts.cacheWrite : 0;
+    const output = typeof counts.output === 'number' && Number.isFinite(counts.output) && counts.output > 0 ? counts.output : 0;
+    const total = typeof counts.total === 'number' && Number.isFinite(counts.total) && counts.total > 0 ? counts.total : 0;
+    if (uncached + cacheRead + cacheWrite + output + total === 0) continue;
+    const prev = target[rawModel];
+    if (prev) {
+      prev.uncached += uncached;
+      prev.cacheRead += cacheRead;
+      prev.cacheWrite += cacheWrite;
+      prev.output += output;
+      prev.total += total;
+    } else {
+      target[rawModel] = { uncached, cacheRead, cacheWrite, output, total };
+    }
+  }
+}
+
+function resolvePeriodModels(
+  usage: UsageSummarySnapshot | null | undefined,
+  usageTotals: NonNullable<WidgetPollingState['data']>['usageTotals'],
+): {
+  todayModels: Record<string, UsageTotalsModelCounts> | undefined;
+  monthModels: Record<string, UsageTotalsModelCounts> | undefined;
+} {
+  if (usage && Array.isArray(usage.days) && typeof usage.today === 'string' && usage.today.length >= 7) {
+    const today = usage.today;
+    const monthPrefix = today.slice(0, 7);
+    const todayModels: Record<string, UsageTotalsModelCounts> = {};
+    const monthModels: Record<string, UsageTotalsModelCounts> = {};
+    for (const day of usage.days) {
+      if (!day || typeof day.date !== 'string') continue;
+      if (day.date === today) addUsageDayModels(todayModels, day.models);
+      if (day.date.slice(0, 7) === monthPrefix && day.date <= today) {
+        addUsageDayModels(monthModels, day.models);
+      }
+    }
+    return { todayModels, monthModels };
+  }
+  return {
+    todayModels: usageTotals?.todayModels,
+    monthModels: usageTotals?.monthModels,
+  };
 }
 
 export function renderWidgetTree(params: {
@@ -156,6 +218,7 @@ export function renderWidgetTree(params: {
   surface: WidgetSurface | undefined;
   language: WidgetLanguage;
   cardVisibility?: InlineCardVisibility;
+  costPreferences?: CostPreferences;
   onSelectGroup: (groupId: string, trigger: HTMLElement | null) => void;
   onAfterRender: (group: QuotaGroup | undefined) => void;
 }): QuotaGroup | undefined {
@@ -163,13 +226,43 @@ export function renderWidgetTree(params: {
   const data = polling.data;
   if (!data) return undefined;
   polling.syncConversation();
+  const costPrefs = resolveEffectiveCostPreferences(params.costPreferences, data.preferences);
 
   const usageEntry = root.getElementById('usage-entry');
   if (usageEntry || usageDashboard) {
     const usageSummary = data.usage ?? data.usageTotals;
     toggleHidden(usageEntry, !usageSummary);
-    setText(root.getElementById('usage-today'), compact(usageSummary?.todayTokens));
-    setText(root.getElementById('usage-month'), compact(usageSummary?.monthTokens));
+    const todayEl = root.getElementById('usage-today');
+    const monthEl = root.getElementById('usage-month');
+    const todayVal = usageSummary?.todayTokens;
+    const monthVal = usageSummary?.monthTokens;
+    setText(todayEl, formatCompactTokens(todayVal));
+    setAttr(
+      todayEl,
+      'title',
+      typeof todayVal === 'number' && Number.isFinite(todayVal) && todayVal >= 0
+        ? formatExactTokens(todayVal)
+        : null,
+    );
+    setText(monthEl, formatCompactTokens(monthVal));
+    setAttr(
+      monthEl,
+      'title',
+      typeof monthVal === 'number' && Number.isFinite(monthVal) && monthVal >= 0
+        ? formatExactTokens(monthVal)
+        : null,
+    );
+
+    const { todayModels, monthModels } = resolvePeriodModels(data.usage, data.usageTotals);
+    const todayCost = formatEstimatedCostFromMap(todayModels, todayVal, costPrefs, { allowZero: true });
+    const monthCost = formatEstimatedCostFromMap(monthModels, monthVal, costPrefs, { allowZero: true });
+    const todayCostEl = root.getElementById('usage-today-cost');
+    const monthCostEl = root.getElementById('usage-month-cost');
+    setText(todayCostEl, todayCost.text);
+    setAttr(todayCostEl, 'title', todayCost.title || null);
+    setText(monthCostEl, monthCost.text);
+    setAttr(monthCostEl, 'title', monthCost.title || null);
+
     usageDashboard?.update(data.usage);
   }
   if (cards.hasOpenGroupMenu) return undefined;
@@ -186,6 +279,7 @@ export function renderWidgetTree(params: {
     surface,
     language,
     cardVisibility,
+    costPreferences: costPrefs,
   });
   node?.classList.toggle('cards-all-hidden', visibleCount === 0);
 

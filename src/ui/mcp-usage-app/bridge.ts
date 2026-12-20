@@ -5,6 +5,7 @@ import type {
   AddAccountResponse,
   AddManualUsageRequest,
   DeleteManualUsageRequest,
+  HostPrivacyConfig,
   HostThemeConfig,
   ManualUsageRecord,
   ManualUsageScopeInput,
@@ -39,12 +40,19 @@ export type McpUsageActionName =
   | 'get_project_overview'
   | 'get_project_detail'
   | 'get_preferences'
-  | 'set_preferences';
+  | 'set_preferences'
+  | 'get_host_state';
+
+export interface McpHostState {
+  theme?: HostThemeConfig | null;
+  privacy?: HostPrivacyConfig | null;
+}
 
 export interface McpInitialSnapshot {
   usage?: UsageSummarySnapshot | null;
   preferences?: PreferencesSnapshot | null;
   theme?: HostThemeConfig | null;
+  privacy?: HostPrivacyConfig | null;
 }
 
 export interface McpOpenDashboardResult {
@@ -56,6 +64,7 @@ export interface McpOpenDashboardResult {
 
 export interface McpUsageActionBridge extends RuntimeBridgeApi {
   getSnapshot(input?: { force?: boolean }): Promise<McpInitialSnapshot>;
+  getHostState(): Promise<McpHostState>;
 }
 
 interface ActionEnvelope<T = unknown> {
@@ -194,6 +203,7 @@ export function createMcpUsageBridge(app: App): McpUsageActionBridge {
 
   return {
     getSnapshot: (input) => callAction<McpInitialSnapshot>('get_snapshot', input),
+    getHostState: () => callAction<McpHostState>('get_host_state'),
     getMetrics: async (input) => {
       const snap = await callAction<McpInitialSnapshot>('get_snapshot', { force: Boolean(input?.force) });
       return {
@@ -201,6 +211,7 @@ export function createMcpUsageBridge(app: App): McpUsageActionBridge {
         usage: snap.usage ?? null,
         preferences: snap.preferences ?? undefined,
         theme: snap.theme ?? undefined,
+        privacy: snap.privacy ?? undefined,
         groups: [],
         speed: null,
       } as unknown as MetricsSnapshot;

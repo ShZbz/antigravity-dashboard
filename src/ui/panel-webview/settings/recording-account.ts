@@ -1,12 +1,15 @@
 import type { UsageAccountInfo } from '../../../contracts/index.ts';
+import { sortAccounts } from '../../../shared/account-order.ts';
 import { setAttr, setText } from '../../../shared/dom.ts';
 import type { DashboardI18n } from '../../i18n/index.ts';
+import { buildAccountIndexMap, formatAccountPlaceholder } from '../../shared/privacy.ts';
 
 export interface RecordingAccountUiState {
   active: string | null;
   selected: string | null;
   localMode?: boolean;
   accounts: UsageAccountInfo[];
+  hideAccountInfo?: boolean;
   busy?: boolean;
   error?: string | null;
   notice?: string | null;
@@ -32,6 +35,7 @@ export function createRecordingAccountSection(params: {
     selected: null,
     localMode: false,
     accounts: [],
+    hideAccountInfo: false,
     busy: false,
     error: null,
     notice: null,
@@ -137,10 +141,14 @@ export function createRecordingAccountSection(params: {
     cancelBtn.disabled = busy;
     inputEl.disabled = busy;
 
-    const realAccounts = (accountState.accounts || []).filter((a) => a && a.id && a.id !== 'all');
+    const realAccounts = sortAccounts((accountState.accounts || []).filter((a) => a && a.id && a.id !== 'all'));
+    const hideAccountInfo = accountState.hideAccountInfo === true;
+    const accountIndexMap = hideAccountInfo
+      ? buildAccountIndexMap(realAccounts, [accountState.active, accountState.selected])
+      : new Map<string, number>();
     const selectedKey = accountState.selected || 'auto';
-    const sig = `${language.language}|${selectedKey}|${realAccounts
-      .map((a) => `${a.id}:${a.email || a.name}:${Boolean(a.primary)}`)
+    const sig = `${language.language}|${hideAccountInfo ? '1' : '0'}|${selectedKey}|${realAccounts
+      .map((a) => `${a.id}:${hideAccountInfo ? accountIndexMap.get(a.id) ?? '' : a.email || a.name}:${Boolean(a.primary)}`)
       .join(',')}`;
     if (selectEl.dataset.sig !== sig) {
       selectEl.dataset.sig = sig;
@@ -152,7 +160,9 @@ export function createRecordingAccountSection(params: {
       for (const acc of realAccounts) {
         const opt = doc.createElement('option');
         opt.value = acc.id;
-        const label = acc.email || acc.name || `Account (${acc.id.slice(0, 8)})`;
+        const label = hideAccountInfo
+          ? formatAccountPlaceholder(accountIndexMap.get(acc.id), language.language)
+          : acc.email || acc.name || `Account (${acc.id.slice(0, 8)})`;
         const primarySuffix = acc.primary
           ? language.language === 'zh-CN'
             ? ' (主)'
@@ -175,10 +185,13 @@ export function createRecordingAccountSection(params: {
 
     const activeId = accountState.active || accountState.selected || null;
     const matched = activeId ? realAccounts.find((a) => a.id === activeId) : null;
-    const activeLabel =
-      matched?.email ||
-      matched?.name ||
-      (activeId ? `Account (${activeId.slice(0, 8)})` : '—');
+    const activeLabel = hideAccountInfo
+      ? activeId
+        ? formatAccountPlaceholder(accountIndexMap.get(activeId), language.language)
+        : '—'
+      : matched?.email ||
+        matched?.name ||
+        (activeId ? `Account (${activeId.slice(0, 8)})` : '—');
 
     let tone = 'ready';
     let msg = accountState.selected

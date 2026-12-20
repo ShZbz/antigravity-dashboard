@@ -12,6 +12,11 @@ export interface McpThemeBridge {
   applyHostContext(ctx?: McpUiHostContext | null): void;
   setHostTheme(theme?: HostThemeConfig | null): void;
   setThemeStyle(style?: ThemeStyle | null): void;
+  applyBatch(batch: {
+    hostContext?: McpUiHostContext | null;
+    hostTheme?: HostThemeConfig | null;
+    themeStyle?: ThemeStyle | null;
+  }): void;
   dispose(): void;
 }
 
@@ -61,12 +66,12 @@ export function createMcpThemeBridge(targetHost: HTMLElement, shadowRoot: Shadow
       document.body.style.background =
         bg ||
         (currentStyle === 'spectrum'
-          ? 'var(--pulse-background, #0e1218)'
+          ? 'var(--pulse-background, #0b0d13)'
           : 'var(--color-background-primary, var(--pulse-background, #1c1d1f))');
       document.body.style.color =
         fg ||
         (currentStyle === 'spectrum'
-          ? 'var(--pulse-foreground, #eef2f9)'
+          ? 'var(--pulse-foreground, #f8fafc)'
           : 'var(--color-text-primary, var(--pulse-foreground, #e1e3e7))');
       document.body.style.fontFamily = 'var(--font-sans, system-ui, -apple-system, sans-serif)';
     }
@@ -144,12 +149,53 @@ export function createMcpThemeBridge(targetHost: HTMLElement, shadowRoot: Shadow
     syncOuterDocument();
   };
 
+  const applyBatch = (batch: {
+    hostContext?: McpUiHostContext | null;
+    hostTheme?: HostThemeConfig | null;
+    themeStyle?: ThemeStyle | null;
+  }): void => {
+    const ctx = batch.hostContext;
+    if (ctx) {
+      if (ctx.styles?.variables) {
+        for (const [k, v] of Object.entries(ctx.styles.variables)) {
+          if (v !== undefined) mergedVars[k] = v;
+        }
+      }
+      if (ctx.theme) applyDocumentTheme(ctx.theme);
+      if (ctx.styles?.css?.fonts) applyHostFonts(ctx.styles.css.fonts);
+      if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    }
+    const hasHostTheme = 'hostTheme' in batch;
+    const hasThemeStyle = 'themeStyle' in batch && batch.themeStyle !== undefined;
+    if (hasHostTheme) {
+      lastHostTheme = batch.hostTheme ?? null;
+    }
+    if (hasThemeStyle) {
+      currentStyle = resolveThemeStyle(batch.themeStyle, DEFAULT_THEME_STYLE);
+    }
+    if (ctx || hasHostTheme) {
+      syncHostVariableBridges();
+    }
+    if (attachment.setBatch && (hasHostTheme || hasThemeStyle)) {
+      attachment.setBatch({
+        ...(hasHostTheme ? { hostTheme: lastHostTheme } : {}),
+        ...(hasThemeStyle ? { style: currentStyle } : {}),
+      });
+    } else {
+      if (hasHostTheme) attachment.setHostTheme(lastHostTheme);
+      if (hasThemeStyle) attachment.setStyle(currentStyle);
+      if (!hasHostTheme && !hasThemeStyle && ctx) attachment.update();
+    }
+    syncOuterDocument();
+  };
+
   syncOuterDocument();
 
   return {
     applyHostContext,
     setHostTheme,
     setThemeStyle,
+    applyBatch,
     dispose() {
       attachment.dispose();
     },

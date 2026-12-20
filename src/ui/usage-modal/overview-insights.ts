@@ -1,16 +1,26 @@
-import { addDays, type UsageDayIndex } from './aggregator.ts';
+import { hasEffectiveCustomPrices } from '../../shared/pricing.ts';
+import { OVERVIEW_MODEL_QUERY, type UsageDayIndex } from './aggregator.ts';
 import { createDomNode } from './dom-shell.ts';
+import { renderTrendSplineOverlay } from './kpi-sparkline.ts';
 import {
   aggregateDayEntries,
   buildSparkBars,
   buildTopModelDisplayRows,
-  daysBetweenInclusive,
+  resolveOverviewRangeBounds,
+  snapHeatEndMondayForDate,
   type RangeAggregate,
   type SparkBarBucket,
 } from './overview-metrics.ts';
+import { createOverviewSpotlightController } from './overview-spotlight.ts';
 import type { UsagePalette } from './palette.ts';
 import type { TooltipController } from './tooltip.ts';
-import type { OverviewModelSort, OverviewRange, UsageDomContext, UsagePeriod } from './types.ts';
+import type {
+  OverviewModelSort,
+  OverviewRange,
+  UsageDomContext,
+  UsageMetricMode,
+  UsagePeriod,
+} from './types.ts';
 
 export interface OverviewInsightsHandlers {
   onOpenPricing: () => void;
@@ -22,17 +32,6 @@ export interface OverviewInsightsController {
   dispose(): void;
 }
 
-function idNode<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  id: string,
-  cls = '',
-  txt?: string,
-): HTMLElementTagNameMap[K] {
-  const node = createDomNode(tag, cls, txt);
-  node.id = id;
-  return node;
-}
-
 export function createOverviewInsightsController(
   ctx: UsageDomContext,
   dayIndex: UsageDayIndex,
@@ -41,19 +40,26 @@ export function createOverviewInsightsController(
   handlers: OverviewInsightsHandlers,
 ): OverviewInsightsController {
   const { $, text, w, full, compactNum, state } = ctx;
-  let mounted = false;
+  const spotlight = createOverviewSpotlightController(ctx, dayIndex);
+
   let renderedSparkBars: SparkBarBucket[] = [];
   let hoveredSparkBtn: HTMLButtonElement | null = null;
-  let lastAgg: RangeAggregate | null = null;
+  let lastRangeAgg: RangeAggregate | null = null;
   let lastPeriodLabel = '';
+  let lastEarliestDay = '';
 
   const showSparkBarTip = (btn: HTMLButtonElement, b: SparkBarBucket): void => {
     const dateText = b.from === b.to ? b.from : `${b.from} – ${b.to}`;
     const moneyText = b.hasPriced || b.total === 0 ? ctx.formatMoney(b.costUsd, { approx: true }) : '—';
+    const primary = state.trendMetric === 'cost' ? moneyText : `${compactNum(b.total)} Token`;
+    const secondary =
+      state.trendMetric === 'cost'
+        ? `${compactNum(b.total)} Token · ${w(`${full(b.requests)} 次请求`, `${full(b.requests)} req`)}`
+        : `${moneyText} · ${w(`${full(b.requests)} 次请求`, `${full(b.requests)} req`)}`;
     const nodes: Node[] = [
       createDomNode('div', 'tip-title', dateText),
-      createDomNode('strong', '', moneyText),
-      createDomNode('div', 'muted', `${compactNum(b.total)} Token · ${w(`${full(b.requests)} 次请求`, `${full(b.requests)} req`)}`),
+      createDomNode('strong', '', primary),
+      createDomNode('div', 'muted', secondary),
     ];
     if (b.topModel) {
       const row = createDomNode('div', 'tip-model');
@@ -72,411 +78,472 @@ export function createOverviewInsightsController(
     tooltip.showNodes(btn, nodes);
   };
 
-  const renderTopModelsCard = (agg: RangeAggregate, periodLabel: string): void => {
-    const sort: OverviewModelSort = state.overviewModelSort || 'cost';
-    text('ov-model-heading', w('主力模型占比', 'Top Models'));
-    text('ov-model-period-tag', periodLabel);
-    const sortEl = $('ov-model-sort-controls');
-    sortEl?.setAttribute('aria-label', w('排序方式', 'Sort by'));
-    for (const btn of sortEl?.querySelectorAll<HTMLButtonElement>('[data-ov-model-sort]') || []) {
+  const syncLockedBarClasses = (): void => {
+    const barsEl = $('ov-spark-bars');
+    if (!barsEl) return;
+    const locked = state.overviewLockedRange;
+    for (const node of barsEl.children) {
+      const btn = node as HTMLButtonElement;
+      const bFrom = btn.dataset.from || '';
+      const bTo = btn.dataset.to || '';
+      const isLocked = Boolean(
+        locked &&
+          ((bFrom === locked.from && bTo === locked.to) ||
+            (locked.kind === 'day' && bFrom <= locked.from && bTo >= locked.from)),
+      );
+      btn.classList.toggle('is-locked', isLocked);
+      btn.setAttribute('aria-pressed', String(isLocked));
+    }
+  };
+
+  const renderTopModelsCol = (): void => {
+    if (!state.value || !lastRangeAgg) return;
+    const sort: OverviewModelSort = state.overviewModelSort || 'tokens';
+    const locked = state.overviewLockedRange;
+    const isLinked = Boolean(locked);
+
+    const periodTag = $('ov-model-period-tag');
+    if (periodTag) {
+      periodTag.hidden = isLinked;
+      periodTag.textContent = `(${lastPeriodLabel})`;
+    }
+    const lockedChip = $('ov-locked-chip');
+    if (lockedChip) lockedChip.hidden = !isLinked;
+    if (locked) text('ov-locked-label', locked.label);
+
+    const jumpBtn = $<HTMLButtonElement>('ov-jump-details');
+    if (jumpBtn) {
+      jumpBtn.hidden = !isLinked;
+      if (locked) {
+        jumpBtn.textContent =
+          locked.kind === 'week'
+            ? w('查看该周详情 ↗', 'View week details ↗')
+            : locked.kind === 'day'
+              ? w('查看当日详情 ↗', 'View day details ↗')
+              : w('查看该时段详情 ↗', 'View range details ↗');
+      }
+    }
+
+    const sortSeg = $('ov-model-sort-seg');
+    sortSeg?.setAttribute('aria-label', w('排序方式', 'Sort by'));
+    for (const btn of sortSeg?.querySelectorAll<HTMLButtonElement>('[data-ov-model-sort]') || []) {
       const s = btn.dataset.ovModelSort as OverviewModelSort;
       btn.textContent = s === 'cost' ? w('按成本', 'Cost') : w('按 Token', 'Tokens');
       btn.setAttribute('aria-pressed', String(s === sort));
     }
 
-    const { useCostMetric, displayRows } = buildTopModelDisplayRows(agg, sort, w('其他模型', 'Other models'));
-    const barFrag = document.createDocumentFragment();
+    const activeAgg = locked
+      ? aggregateDayEntries(dayIndex.getRangeDayCosts(locked.from, locked.to, state.customModelPrices))
+      : lastRangeAgg;
+    const { useCostMetric, displayRows } = buildTopModelDisplayRows(
+      activeAgg,
+      sort,
+      w('其他模型', 'Other models'),
+    );
+
+    const ribbonFrag = document.createDocumentFragment();
     const listFrag = document.createDocumentFragment();
-    const shareDenom = useCostMetric ? agg.costUsd : agg.total;
+    const shareDenom = useCostMetric ? activeAgg.costUsd : activeAgg.total;
+    const moneySuffix =
+      activeAgg.hasPriced || activeAgg.total === 0
+        ? ` · ${ctx.formatMoney(activeAgg.costUsd, { approx: true })}`
+        : ' · —';
 
     if (!displayRows.length) {
-      listFrag.append(createDomNode('div', 'ov-empty-note', w('该周期暂无模型调用记录', 'No model usage in this range')));
+      const labelPrefix = locked ? `${locked.label} ` : '';
+      listFrag.append(
+        createDomNode(
+          'div',
+          'ov-empty-note',
+          w(`${labelPrefix}暂无模型调用记录`, `${labelPrefix}No model usage recorded`),
+        ),
+      );
+      text(
+        'ov-model-foot-text',
+        locked
+          ? `${locked.label} · 0 Token · ${w('0 次请求', '0 req')}`
+          : `${lastPeriodLabel} · 0 Token`,
+      );
     } else {
       for (const row of displayRows) {
         const shareVal = useCostMetric ? row.costUsd : row.total;
         const pct = shareDenom > 0 ? (shareVal / shareDenom) * 100 : 0;
-        const color = row.isOther ? 'var(--pulse-muted)' : palette.modelColor(row.name, 'simple');
+        const color = row.isOther
+          ? 'var(--pulse-accent-5, var(--pulse-muted))'
+          : palette.modelColor(row.name, 'simple');
 
         if (pct > 0) {
-          const seg = createDomNode('div', 'ov-model-seg');
+          const seg = createDomNode('div', 'model-seg');
           seg.style.width = `${pct.toFixed(2)}%`;
           seg.style.background = color;
           seg.title = `${row.name}: ${pct.toFixed(1)}%`;
-          barFrag.append(seg);
+          ribbonFrag.append(seg);
         }
 
-        const rowEl = createDomNode('div', 'ov-model-row');
-        const left = createDomNode('div', 'ov-model-name-wrap');
-        const dot = createDomNode('i', 'dot');
+        const rowEl = createDomNode('div', 'model-row');
+        const left = createDomNode('div', 'model-name-cell');
+        const dot = createDomNode('i', 'model-dot');
         dot.style.setProperty('--model-color', color);
-        const nameEl = createDomNode('span', 'ov-model-name', row.name);
+        const nameEl = createDomNode('span', 'model-name', row.name);
         nameEl.title = row.name;
         left.append(dot, nameEl);
 
-        const right = createDomNode('div', 'ov-model-stats');
-        right.append(
-          createDomNode('span', 'ov-model-tok', `${compactNum(row.total)} Token`),
-          createDomNode('span', 'ov-model-cost', row.hasPriced ? ctx.formatMoney(row.costUsd) : '—'),
-          createDomNode('span', 'ov-model-pct', `${pct.toFixed(1)}%`),
+        rowEl.append(
+          left,
+          createDomNode('span', 'model-tok num', `${compactNum(row.total)} Token`),
+          createDomNode('span', 'model-cost num', row.hasPriced ? ctx.formatMoney(row.costUsd) : '—'),
+          createDomNode('span', 'model-pct num', `${pct.toFixed(1)}%`),
         );
-        rowEl.append(left, right);
         listFrag.append(rowEl);
       }
+
+      text(
+        'ov-model-foot-text',
+        locked
+          ? `${locked.label} · ${compactNum(activeAgg.total)} Token · ${w(`${full(activeAgg.requests)} 次请求`, `${full(activeAgg.requests)} req`)}${moneySuffix}`
+          : `${lastPeriodLabel} ${w(`共 ${activeAgg.byBase.size} 类模型`, `${activeAgg.byBase.size} models`)} · ${compactNum(activeAgg.total)} Token${moneySuffix}`,
+      );
     }
-    $('ov-model-bar')?.replaceChildren(barFrag);
-    $('ov-model-list')?.replaceChildren(listFrag);
+
+    $('ov-model-ribbon')?.replaceChildren(ribbonFrag);
+    $('ov-top-models')?.replaceChildren(listFrag);
   };
 
-  const ensureMounted = (): boolean => {
-    const host = $('overview-insights');
-    if (!host) return false;
-    if (mounted && host.children.length > 0) return true;
-
-    // Band A: Cost Estimation Trend Card
-    const costCard = idNode('article', 'ov-cost-card', 'ov-card ov-cost-card');
-    const costHead = createDomNode('div', 'ov-card-head');
-    const costTitleGroup = createDomNode('div', 'ov-card-title-group');
-    const pricingBadge = idNode('button', 'ov-pricing-badge', 'ov-pricing-badge');
-    pricingBadge.type = 'button';
-    pricingBadge.addEventListener('click', () => handlers.onOpenPricing());
-    costTitleGroup.append(idNode('h2', 'ov-cost-heading'), pricingBadge);
-
-    const rangeControls = idNode('div', 'ov-range-controls', 'seg ov-seg');
-    rangeControls.setAttribute('role', 'group');
-    for (const rangeVal of ['30d', 'month', 'all'] as const) {
-      const btn = createDomNode('button');
-      btn.type = 'button';
-      btn.dataset.ovRange = rangeVal;
-      btn.addEventListener('click', () => {
-        if (state.overviewRange === rangeVal) return;
-        state.overviewRange = rangeVal;
-        render();
-      });
-      rangeControls.append(btn);
-    }
-    costHead.append(costTitleGroup, rangeControls);
-
-    const costBody = createDomNode('div', 'ov-cost-body');
-    const costLeft = createDomNode('div', 'ov-cost-left');
-    costLeft.append(
-      idNode('div', 'ov-cost-total', 'ov-cost-total'),
-      idNode('div', 'ov-cost-period-lbl', 'ov-cost-sub'),
-      idNode('div', 'ov-cost-meta', 'ov-cost-meta'),
-    );
-
-    const costCenter = createDomNode('div', 'ov-cost-center');
-    const sparkBars = idNode('div', 'ov-spark-bars', 'ov-cost-bars');
-    const resolveSparkBtn = (target: EventTarget | null): HTMLButtonElement | null =>
-      (target as Element | null)?.closest?.<HTMLButtonElement>('button.ov-spark-bar[data-spark-idx]') ?? null;
-    sparkBars.addEventListener('pointerover', (event) => {
-      const btn = resolveSparkBtn(event.target);
-      if (!btn || btn === hoveredSparkBtn) return;
-      hoveredSparkBtn = btn;
-      const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
-      if (bucket) showSparkBarTip(btn, bucket);
-    });
-    sparkBars.addEventListener('pointerout', (event) => {
-      if (!hoveredSparkBtn) return;
-      const related = event.relatedTarget as Node | null;
-      if (related && hoveredSparkBtn.contains(related)) return;
-      hoveredSparkBtn = null;
-      tooltip.hide();
-    });
-    sparkBars.addEventListener('pointerleave', () => {
-      hoveredSparkBtn = null;
-      tooltip.hide();
-    });
-    sparkBars.addEventListener('focusin', (event) => {
-      const btn = resolveSparkBtn(event.target);
-      if (!btn) return;
-      const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
-      if (bucket) showSparkBarTip(btn, bucket);
-    });
-    sparkBars.addEventListener('focusout', () => tooltip.hide());
-    sparkBars.addEventListener('click', (event) => {
-      const btn = resolveSparkBtn(event.target);
-      if (!btn) return;
-      const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
-      if (!bucket) return;
-      tooltip.hide();
-      handlers.onDrillDate(bucket.from, bucket.to, bucket.period);
-    });
-
-    const sparkFoot = createDomNode('div', 'ov-spark-foot');
-    const hintWrap = createDomNode('span', 'ov-spark-hint-wrap');
-    hintWrap.append(createDomNode('span', 'ov-spark-hint-dot'), idNode('span', 'ov-spark-hint', 'ov-spark-hint'));
-    sparkFoot.append(
-      idNode('span', 'ov-spark-start'),
-      hintWrap,
-      idNode('span', 'ov-spark-end'),
-    );
-    costCenter.append(sparkBars, sparkFoot);
-
-    const costRight = createDomNode('div', 'ov-cost-right ov-today-tile');
-    costRight.append(
-      idNode('div', 'ov-today-lbl', 'ov-cost-sub'),
-      idNode('div', 'ov-today-cost', 'ov-today-cost'),
-      idNode('div', 'ov-today-sub', 'ov-cost-meta'),
-    );
-
-    costBody.append(costLeft, costCenter, costRight);
-    costCard.append(costHead, costBody);
-
-    // Band B: Dual Bento Grid
-    const bentoGrid = createDomNode('div', 'ov-bento-grid');
-
-    // Left Card: Top Models Share
-    const modelCard = idNode('article', 'ov-model-card', 'ov-card ov-model-card');
-    const modelHead = createDomNode('div', 'ov-card-head');
-    const modelTitleGroup = createDomNode('div', 'ov-card-title-group');
-    modelTitleGroup.append(idNode('h2', 'ov-model-heading'), idNode('span', 'ov-model-period-tag', 'ov-period-tag'));
-
-    const modelSortControls = idNode('div', 'ov-model-sort-controls', 'seg ov-seg ov-seg-sm');
-    modelSortControls.setAttribute('role', 'group');
-    for (const sortVal of ['cost', 'tokens'] as const) {
-      const btn = createDomNode('button');
-      btn.type = 'button';
-      btn.dataset.ovModelSort = sortVal;
-      btn.addEventListener('click', () => {
-        if (state.overviewModelSort === sortVal) return;
-        state.overviewModelSort = sortVal;
-        if (lastAgg) renderTopModelsCard(lastAgg, lastPeriodLabel);
-        else render();
-      });
-      modelSortControls.append(btn);
-    }
-    modelHead.append(modelTitleGroup, modelSortControls);
-    modelCard.append(modelHead, idNode('div', 'ov-model-bar', 'ov-model-bar'), idNode('div', 'ov-model-list', 'ov-model-list'));
-
-    // Right Card: Cache Efficiency & Activity
-    const effCard = idNode('article', 'ov-eff-card', 'ov-card ov-eff-card');
-    const effTop = createDomNode('div');
-    const effHead = createDomNode('div', 'ov-card-head');
-    effHead.append(idNode('h2', 'ov-eff-heading'), idNode('span', 'ov-eff-period-tag', 'ov-period-tag'));
-
-    const effTiles = createDomNode('div', 'ov-eff-tiles');
-    const tileRate = createDomNode('div', 'ov-eff-tile');
-    const progTrack = createDomNode('div', 'ov-progress-track');
-    progTrack.append(idNode('div', 'ov-cache-progress', 'ov-progress-fill'));
-    tileRate.append(
-      idNode('div', 'ov-lbl-cache-rate', 'ov-tile-label'),
-      idNode('div', 'ov-cache-rate', 'ov-tile-val'),
-      progTrack,
-      idNode('div', 'ov-cache-ratio', 'ov-tile-sub'),
-    );
-
-    const tileSaved = createDomNode('div', 'ov-eff-tile');
-    const savedValRow = createDomNode('div', 'ov-saved-val-row');
-    savedValRow.append(
-      idNode('div', 'ov-cache-saved', 'ov-tile-val ov-tile-success'),
-      idNode('span', 'ov-saved-pct-badge', 'ov-saved-badge'),
-    );
-    const savedSubRow = createDomNode('div', 'ov-tile-sub-row');
-    savedSubRow.append(
-      idNode('span', 'ov-without-cache', 'ov-tile-sub'),
-      idNode('span', 'ov-discount-pct', 'ov-tile-sub'),
-    );
-    tileSaved.append(
-      idNode('div', 'ov-lbl-cache-saved', 'ov-tile-label'),
-      savedValRow,
-      savedSubRow,
-    );
-
-    effTiles.append(tileRate, tileSaved);
-    effTop.append(effHead, effTiles);
-
-    const effGrid = createDomNode('div', 'ov-eff-grid');
-    for (const [lblId, valId] of [
-      ['ov-lbl-active-days', 'ov-active-days'],
-      ['ov-lbl-peak-day', 'ov-peak-day'],
-      ['ov-lbl-req-count', 'ov-req-count'],
-    ] as const) {
-      const cell = createDomNode('div', 'ov-eff-cell');
-      cell.append(idNode('div', lblId, 'ov-micro-label'), idNode('div', valId, 'ov-micro-val'));
-      effGrid.append(cell);
-    }
-
-    effCard.append(effTop, effGrid);
-    bentoGrid.append(modelCard, effCard);
-    host.replaceChildren(costCard, bentoGrid);
-    mounted = true;
-    return true;
-  };
-
-  const render = (): void => {
-    if (!state.value || !ensureMounted()) return;
-    const today = state.value.today;
-    const earliestDay = state.value.firstDate || dayIndex.sortedDays[0]?.date || today;
-    const range: OverviewRange = state.overviewRange || '30d';
-    const from =
+  const renderTrendCard = (
+    agg: RangeAggregate,
+    range: OverviewRange,
+    from: string,
+    today: string,
+    spanDays: number,
+  ): void => {
+    const isCost = state.trendMetric === 'cost';
+    const titleText =
       range === '30d'
-        ? addDays(today, -29)
+        ? w('近 30 天趋势', 'Last 30 days')
         : range === 'month'
-          ? `${today.slice(0, 7)}-01`
-          : earliestDay <= today
-            ? earliestDay
-            : today;
-    const spanDays = daysBetweenInclusive(from, today);
-    const periodLabel =
-      range === '30d'
-        ? w('近 30 天', 'Last 30 days')
-        : range === 'month'
-          ? w('本月', 'This month')
-          : w('累计全部', 'All time');
+          ? w('本月趋势', 'This month')
+          : w('累计趋势', 'All-time trend');
+    text('ov-trend-title', titleText);
 
-    const agg = aggregateDayEntries(dayIndex.getRangeDayCosts(from, today, state.customModelPrices));
-    const todayEntry = dayIndex.getDayCost(today, state.customModelPrices);
-    lastAgg = agg;
-    lastPeriodLabel = periodLabel;
-    const hasCustom = Object.keys(state.customModelPrices || {}).length > 0;
+    const hasPriced = agg.hasPriced || agg.total === 0;
+    const avgCost = agg.costUsd / spanDays;
+    text(
+      'ov-trend-summary',
+      hasPriced
+        ? `${w('等效 API 成本', 'Est. API cost')} ${ctx.formatMoney(agg.costUsd)} · ${w('日均', 'Avg/d')} ${ctx.formatMoney(avgCost)}`
+        : `${compactNum(agg.total)} Token · ${w('暂未配置单价', 'No pricing rates')}`,
+    );
 
-    text('ov-cost-heading', w('成本估算', 'Estimated API Cost'));
+    const hasCustom = hasEffectiveCustomPrices(state.customModelPrices);
     text(
       'ov-pricing-badge',
       hasCustom
         ? w(`自定义单价 · ${state.costCurrency} · 编辑`, `Custom rates · ${state.costCurrency} · Edit`)
-        : w(`官方 API 等价 · ${state.costCurrency} · 编辑单价`, `Official API rates · ${state.costCurrency} · Edit`),
+        : w(`官方 API 等价 · ${state.costCurrency} · 编辑`, `API rates · ${state.costCurrency} · Edit`),
     );
+
+    const metricSeg = $('ov-trend-metric-seg');
+    metricSeg?.setAttribute('aria-label', w('趋势指标', 'Trend metric'));
+    for (const btn of metricSeg?.querySelectorAll<HTMLButtonElement>('[data-trend-metric]') || []) {
+      const m = btn.dataset.trendMetric as UsageMetricMode;
+      btn.textContent = m === 'cost' ? w('成本', 'Cost') : w('Token', 'Tokens');
+      btn.setAttribute('aria-pressed', String(m === state.trendMetric));
+    }
 
     const rangeEl = $('ov-range-controls');
     rangeEl?.setAttribute('aria-label', w('概览统计周期', 'Overview range'));
     for (const btn of rangeEl?.querySelectorAll<HTMLButtonElement>('[data-ov-range]') || []) {
       const r = btn.dataset.ovRange as OverviewRange;
-      btn.textContent = r === '30d' ? w('近 30 天', '30d') : r === 'month' ? w('本月', 'Month') : w('累计', 'All');
+      btn.textContent = r === '30d' ? w('近30天', '30d') : r === 'month' ? w('本月', 'Month') : w('累计', 'All');
       btn.setAttribute('aria-pressed', String(r === range));
     }
-
-    const totalCostText = agg.hasPriced || agg.total === 0 ? ctx.formatMoney(agg.costUsd) : '—';
-    const avgDaily = agg.costUsd / spanDays;
-    text('ov-cost-total', totalCostText);
-    text('ov-cost-period-lbl', periodLabel);
-    text(
-      'ov-cost-meta',
-      agg.hasPriced || agg.total === 0
-        ? `${w('日均', 'Avg/d')} ${ctx.formatMoney(avgDaily)} · ${w('缓存已省', 'Cache saved')} ${ctx.formatMoney(agg.cacheSavingsUsd, { compact: true })}`
-        : w('所选周期模型暂未配置单价', 'No pricing rates configured for models in range'),
-    );
-
-    const todayTok = (todayEntry?.total || 0) || state.value.todayTokens || 0;
-    const todayHasPriced = todayEntry?.hasPriced ?? false;
-    const todayCostUsd = todayEntry?.costUsd ?? 0;
-    text('ov-today-lbl', w('近 1 天', 'Last 24h'));
-    text('ov-today-cost', todayHasPriced || todayTok === 0 ? ctx.formatMoney(todayCostUsd) : '—');
-    text('ov-today-sub', `${w('估算值', 'Estimated')} · ${compactNum(todayTok)} Token`);
 
     const bars = buildSparkBars(dayIndex, range, from, today, state.customModelPrices);
     renderedSparkBars = bars;
     hoveredSparkBtn = null;
-    const maxCost = Math.max(0, ...bars.map((b) => b.costUsd));
-    const maxTok = Math.max(0, ...bars.map((b) => b.total));
-    const useCostScale = maxCost > 0;
+
+    const vals = bars.map((b) => (isCost ? b.costUsd : b.total));
+    const maxVal = Math.max(0, ...vals);
     let peakIdx = -1;
     let peakVal = 0;
-    for (let i = 0; i < bars.length; i++) {
-      const val = useCostScale ? bars[i].costUsd : bars[i].total;
-      if (val > peakVal) {
-        peakVal = val;
+    for (let i = 0; i < vals.length; i++) {
+      if (vals[i] > peakVal) {
+        peakVal = vals[i];
         peakIdx = i;
       }
     }
+
     const sparkFrag = document.createDocumentFragment();
     for (let i = 0; i < bars.length; i++) {
       const b = bars[i];
-      const btn = createDomNode('button', 'ov-spark-bar');
+      const val = vals[i];
+      const isPeak = i === peakIdx && val > 0;
+      const btn = createDomNode('button', `trend-bar-btn${isPeak ? ' is-peak' : ''}`);
       btn.type = 'button';
       btn.dataset.sparkIdx = String(i);
       btn.dataset.from = b.from;
       btn.dataset.to = b.to;
-      const val = useCostScale ? b.costUsd : b.total;
-      const denom = useCostScale ? maxCost : maxTok;
-      const ratio = denom > 0 ? val / denom : 0;
-      const pct = val > 0 ? Math.max(8, Math.round(ratio * 100)) : 4;
-      const isPeak = i === peakIdx && val > 0;
-      const fill = createDomNode(
-        'span',
-        val > 0 ? (isPeak ? 'ov-spark-fill is-peak' : 'ov-spark-fill') : 'ov-spark-fill is-empty',
-      );
-      fill.style.height = `${pct}%`;
-      if (val > 0 && !isPeak) fill.style.opacity = (0.42 + ratio * 0.58).toFixed(2);
-      btn.append(fill);
 
-      const dateText = b.from === b.to ? b.from : `${b.from} – ${b.to}`;
+      const ratio = maxVal > 0 ? val / maxVal : 0;
+      const pct = val > 0 ? Math.max(7, Math.round(ratio * 100)) : 4;
+      const col = createDomNode('span', `trend-bar-col${val <= 0 ? ' is-empty' : ''}`);
+      col.style.height = `${pct}%`;
+      btn.append(col);
+
       const moneyText = b.hasPriced || b.total === 0 ? ctx.formatMoney(b.costUsd, { approx: true }) : '—';
-      btn.setAttribute('aria-label', `${dateText}: ${moneyText} (${compactNum(b.total)} Token)`);
+      btn.setAttribute('aria-label', `${b.label}: ${compactNum(b.total)} Token (${moneyText})`);
       sparkFrag.append(btn);
     }
     $('ov-spark-bars')?.replaceChildren(sparkFrag);
-    const sameYear = from.slice(0, 4) === today.slice(0, 4);
-    text('ov-spark-start', sameYear ? from.slice(5) : from.slice(0, 7));
-    text('ov-spark-hint', w('悬停查看单日明细 · 点击柱子下钻', 'Hover for daily details · Click bar to drill down'));
-    text('ov-spark-end', sameYear ? today.slice(5) : today.slice(0, 7));
+    syncLockedBarClasses();
 
-    renderTopModelsCard(agg, periodLabel);
-
-    text('ov-eff-heading', w('缓存效率与活跃', 'Cache Efficiency & Activity'));
-    text('ov-eff-period-tag', periodLabel);
-    text('ov-lbl-cache-rate', w('缓存命中率', 'Cache Hit Rate'));
-    text('ov-lbl-cache-saved', w('缓存省钱额', 'Cache Savings'));
-    text('ov-lbl-active-days', w('活跃天数', 'Active Days'));
-    text('ov-lbl-peak-day', w('峰值单日', 'Peak Day'));
-    text('ov-lbl-req-count', w('周期请求', 'Requests'));
-
-    const totalInput = agg.uncached + agg.cacheRead + agg.cacheWrite;
-    const hitRate = totalInput > 0 ? (agg.cacheRead / totalInput) * 100 : 0;
-    const payRatio = agg.withoutCacheUsd > 0 ? (agg.costUsd / agg.withoutCacheUsd) * 100 : 100;
-    const savedPct = agg.withoutCacheUsd > 0 ? Math.max(0, (agg.cacheSavingsUsd / agg.withoutCacheUsd) * 100) : 0;
-
-    text('ov-cache-rate', totalInput > 0 ? `${hitRate.toFixed(1)}%` : '—');
-    const prog = $('ov-cache-progress');
-    if (prog) prog.style.width = `${Math.min(100, Math.max(0, hitRate)).toFixed(1)}%`;
-    text('ov-cache-ratio', `${w('读', 'Read')} ${compactNum(agg.cacheRead)} / ${w('输入', 'In')} ${compactNum(totalInput)}`);
-
-    text(
-      'ov-cache-saved',
-      agg.hasPriced || agg.total === 0 ? ctx.formatMoney(agg.cacheSavingsUsd, { compact: true }) : '—',
-    );
-    const savedBadge = $('ov-saved-pct-badge');
-    if (savedBadge) {
-      if (agg.withoutCacheUsd > 0 && savedPct > 0) {
-        savedBadge.hidden = false;
-        savedBadge.textContent = `${w('节省', 'Saved')} ${savedPct.toFixed(1)}%`;
+    const peakPill = $('ov-peak-pill');
+    if (peakPill) {
+      if (peakIdx >= 0 && bars[peakIdx]) {
+        const peak = bars[peakIdx];
+        const peakPosPct = ((peakIdx + 0.5) / Math.max(1, bars.length)) * 100;
+        const peakValText = isCost
+          ? peak.hasPriced
+            ? ctx.formatMoney(peak.costUsd)
+            : '—'
+          : `${compactNum(peak.total)} Token`;
+        const dateTag = peak.from === peak.to ? peak.from.slice(5) : peak.label;
+        peakPill.hidden = false;
+        peakPill.style.left = `${Math.min(91, Math.max(11, peakPosPct)).toFixed(1)}%`;
+        peakPill.textContent = `${dateTag} · ${w('峰值', 'Peak')} ${peakValText}`;
       } else {
-        savedBadge.hidden = true;
-        savedBadge.textContent = '';
+        peakPill.hidden = true;
+        peakPill.textContent = '';
       }
     }
-    text(
-      'ov-without-cache',
-      agg.hasPriced || agg.total === 0
-        ? `${w('无缓存原价', 'No-cache')} ${ctx.formatMoney(agg.withoutCacheUsd, { compact: true })}`
-        : w('暂无已定价模型', 'No priced models'),
-    );
-    text(
-      'ov-discount-pct',
-      agg.withoutCacheUsd > 0
-        ? `· ${w('实际仅付', 'Paid')} ${payRatio.toFixed(1)}%`
-        : w('无缓存对比数据', 'No cache baseline'),
-    );
 
-    text('ov-active-days', `${agg.activeDays} / ${spanDays} ${w('天', 'd')}`);
+    const splineSvg = ctx.view.getElementById('ov-trend-spline') as SVGSVGElement | null;
+    if (splineSvg) renderTrendSplineOverlay(splineSvg, vals, 'ov-tr-line');
+
+    const axisEl = $('ov-trend-axis');
+    if (axisEl) {
+      const axisFrag = document.createDocumentFragment();
+      const sameYear = from.slice(0, 4) === today.slice(0, 4);
+      const count = Math.min(5, bars.length);
+      for (let k = 0; k < count; k++) {
+        const idx = count === 1 ? 0 : Math.round((k / (count - 1)) * (bars.length - 1));
+        const b = bars[idx];
+        const lbl = b.from === b.to ? (sameYear ? b.from.slice(5) : b.from.slice(0, 7)) : b.label;
+        axisFrag.append(createDomNode('span', '', lbl));
+      }
+      axisEl.replaceChildren(axisFrag);
+    }
+
+    const footStats = $('ov-trend-foot-stats');
+    if (footStats) {
+      const peakDay = isCost ? agg.peakDay || agg.peakTokenDay : agg.peakTokenDay || agg.peakDay;
+      const peakDayText = peakDay
+        ? `${peakDay.date.slice(5)} (${
+            isCost
+              ? peakDay.hasPriced
+                ? ctx.formatMoney(peakDay.costUsd, { compact: true })
+                : '—'
+              : `${compactNum(peakDay.tokens)} Token`
+          })`
+        : '—';
+      const mkStat = (label: string, val: string): HTMLSpanElement => {
+        const s = createDomNode('span', '', `${label} `);
+        s.append(createDomNode('strong', '', val));
+        return s;
+      };
+      footStats.replaceChildren(
+        mkStat(w('活跃天数', 'Active days'), `${agg.activeDays} / ${spanDays} ${w('天', 'd')}`),
+        createDomNode('span', '', '·'),
+        mkStat(w('峰值单日', 'Peak day'), peakDayText),
+        createDomNode('span', '', '·'),
+        mkStat(w('周期请求', 'Requests'), `${full(agg.requests)} ${w('次', 'req')}`),
+      );
+    }
     text(
-      'ov-peak-day',
-      agg.peakDay
-        ? `${agg.peakDay.date.slice(5)} · ${agg.peakDay.hasPriced ? ctx.formatMoney(agg.peakDay.costUsd, { compact: true }) : compactNum(agg.peakDay.tokens)}`
-        : '—',
+      'ov-trend-hint',
+      w('单击柱子联动下方模型占比 · 双击直达详情', 'Click bar to preview models · Double-click for details'),
     );
-    text('ov-req-count', `${full(agg.requests)} ${w('次', 'req')}`);
   };
 
-  ensureMounted();
+  const render = (): void => {
+    if (!state.value) return;
+    const range: OverviewRange = state.overviewRange || '30d';
+    const bounds = resolveOverviewRangeBounds(state.value, dayIndex, range, w);
+    const agg = aggregateDayEntries(
+      dayIndex.getRangeDayCosts(bounds.from, bounds.to, state.customModelPrices),
+    );
+    lastRangeAgg = agg;
+    lastPeriodLabel = bounds.periodLabel;
+    lastEarliestDay = bounds.earliestDay;
+
+    spotlight.render(agg, bounds.periodLabel);
+    renderTrendCard(agg, range, bounds.from, bounds.to, bounds.spanDays);
+    renderTopModelsCol();
+  };
+
+  // Delegated listeners on shell elements (cleaned up in dispose)
+  const pricingBadgeEl = $('ov-pricing-badge');
+  const trendMetricSegEl = $('ov-trend-metric-seg');
+  const rangeControlsEl = $('ov-range-controls');
+  const sparkBarsEl = $('ov-spark-bars');
+  const modelSortSegEl = $('ov-model-sort-seg');
+  const lockedClearEl = $('ov-locked-clear');
+  const jumpDetailsEl = $('ov-jump-details');
+
+  const resolveSparkBtn = (target: EventTarget | null): HTMLButtonElement | null =>
+    (target as Element | null)?.closest?.<HTMLButtonElement>('button.trend-bar-btn[data-spark-idx]') ?? null;
+
+  const onPricingClick = (): void => handlers.onOpenPricing();
+  const onTrendMetricClick = (event: MouseEvent): void => {
+    const btn = (event.target as Element | null)?.closest?.<HTMLButtonElement>('[data-trend-metric]');
+    if (!btn) return;
+    const next: UsageMetricMode = btn.dataset.trendMetric === 'cost' ? 'cost' : 'tokens';
+    if (state.trendMetric === next) return;
+    state.trendMetric = next;
+    render();
+  };
+  const onRangeClick = (event: MouseEvent): void => {
+    const btn = (event.target as Element | null)?.closest?.<HTMLButtonElement>('[data-ov-range]');
+    const next = btn?.dataset.ovRange as OverviewRange | undefined;
+    if (!next || state.overviewRange === next) return;
+    state.overviewRange = next;
+    render();
+  };
+  const onModelSortClick = (event: MouseEvent): void => {
+    const btn = (event.target as Element | null)?.closest?.<HTMLButtonElement>('[data-ov-model-sort]');
+    const next = btn?.dataset.ovModelSort as OverviewModelSort | undefined;
+    if (!next || state.overviewModelSort === next) return;
+    state.overviewModelSort = next;
+    renderTopModelsCol();
+  };
+  const onSparkPointerOver = (event: PointerEvent): void => {
+    const btn = resolveSparkBtn(event.target);
+    if (!btn || btn === hoveredSparkBtn) return;
+    hoveredSparkBtn = btn;
+    const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
+    if (bucket) showSparkBarTip(btn, bucket);
+  };
+  const onSparkPointerOut = (event: PointerEvent): void => {
+    if (!hoveredSparkBtn) return;
+    const related = event.relatedTarget as Node | null;
+    if (related && hoveredSparkBtn.contains(related)) return;
+    hoveredSparkBtn = null;
+    tooltip.hide();
+  };
+  const onSparkPointerLeave = (): void => {
+    hoveredSparkBtn = null;
+    tooltip.hide();
+  };
+  const onSparkFocusIn = (event: FocusEvent): void => {
+    const btn = resolveSparkBtn(event.target);
+    if (!btn) return;
+    const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
+    if (bucket) showSparkBarTip(btn, bucket);
+  };
+  const onSparkFocusOut = (): void => tooltip.hide();
+  const onSparkClick = (event: MouseEvent): void => {
+    // Ignore click #2 of a double-click so it never toggles off the lock before dblclick fires.
+    if (event.detail >= 2) return;
+    const btn = resolveSparkBtn(event.target);
+    if (!btn || !state.value) return;
+    const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
+    if (!bucket) return;
+    tooltip.hide();
+
+    const cur = state.overviewLockedRange;
+    if (cur && cur.from === bucket.from && cur.to === bucket.to) {
+      state.overviewLockedRange = null;
+      state.selected = null;
+    } else {
+      state.overviewLockedRange = {
+        from: bucket.from,
+        to: bucket.to,
+        label: bucket.from === bucket.to ? bucket.from : bucket.label,
+        kind: bucket.from === bucket.to ? 'day' : 'bucket',
+      };
+      state.selected = dayIndex.totals(bucket.from, bucket.to, OVERVIEW_MODEL_QUERY);
+      state.anchor = bucket.from;
+      state.year = bucket.from.slice(0, 4);
+      state.heatEndMonday = snapHeatEndMondayForDate(
+        bucket.from,
+        lastEarliestDay || state.value.today,
+        state.value.today,
+      );
+    }
+    syncLockedBarClasses();
+    renderTopModelsCol();
+    ctx.syncOverviewLink?.('trend');
+  };
+  const onSparkDblClick = (event: MouseEvent): void => {
+    const btn = resolveSparkBtn(event.target);
+    if (!btn) return;
+    const bucket = renderedSparkBars[Number(btn.dataset.sparkIdx)];
+    if (!bucket) return;
+    tooltip.hide();
+    const drillPeriod: UsagePeriod = bucket.from === bucket.to ? 'day' : 'custom';
+    if (drillPeriod === 'custom') {
+      state.customStart = bucket.from;
+      state.customEnd = bucket.to;
+    }
+    handlers.onDrillDate(bucket.from, bucket.to, drillPeriod);
+  };
+  const onLockedClearClick = (): void => {
+    if (!state.overviewLockedRange) return;
+    state.overviewLockedRange = null;
+    state.selected = null;
+    syncLockedBarClasses();
+    renderTopModelsCol();
+    ctx.syncOverviewLink?.('models');
+  };
+  const onJumpDetailsClick = (): void => {
+    const locked = state.overviewLockedRange;
+    if (!locked) return;
+    tooltip.hide();
+    if (locked.kind === 'day') {
+      handlers.onDrillDate(locked.from, locked.to, 'day');
+    } else if (locked.kind === 'week') {
+      handlers.onDrillDate(locked.from, locked.to, 'week');
+    } else {
+      state.customStart = locked.from;
+      state.customEnd = locked.to;
+      handlers.onDrillDate(locked.from, locked.to, 'custom');
+    }
+  };
+
+  pricingBadgeEl?.addEventListener('click', onPricingClick);
+  trendMetricSegEl?.addEventListener('click', onTrendMetricClick);
+  rangeControlsEl?.addEventListener('click', onRangeClick);
+  modelSortSegEl?.addEventListener('click', onModelSortClick);
+  sparkBarsEl?.addEventListener('pointerover', onSparkPointerOver);
+  sparkBarsEl?.addEventListener('pointerout', onSparkPointerOut);
+  sparkBarsEl?.addEventListener('pointerleave', onSparkPointerLeave);
+  sparkBarsEl?.addEventListener('focusin', onSparkFocusIn);
+  sparkBarsEl?.addEventListener('focusout', onSparkFocusOut);
+  sparkBarsEl?.addEventListener('click', onSparkClick);
+  sparkBarsEl?.addEventListener('dblclick', onSparkDblClick);
+  lockedClearEl?.addEventListener('click', onLockedClearClick);
+  jumpDetailsEl?.addEventListener('click', onJumpDetailsClick);
 
   return {
     render,
     dispose() {
-      mounted = false;
+      spotlight.dispose();
+      pricingBadgeEl?.removeEventListener('click', onPricingClick);
+      trendMetricSegEl?.removeEventListener('click', onTrendMetricClick);
+      rangeControlsEl?.removeEventListener('click', onRangeClick);
+      modelSortSegEl?.removeEventListener('click', onModelSortClick);
+      sparkBarsEl?.removeEventListener('pointerover', onSparkPointerOver);
+      sparkBarsEl?.removeEventListener('pointerout', onSparkPointerOut);
+      sparkBarsEl?.removeEventListener('pointerleave', onSparkPointerLeave);
+      sparkBarsEl?.removeEventListener('focusin', onSparkFocusIn);
+      sparkBarsEl?.removeEventListener('focusout', onSparkFocusOut);
+      sparkBarsEl?.removeEventListener('click', onSparkClick);
+      sparkBarsEl?.removeEventListener('dblclick', onSparkDblClick);
+      lockedClearEl?.removeEventListener('click', onLockedClearClick);
+      jumpDetailsEl?.removeEventListener('click', onJumpDetailsClick);
       renderedSparkBars = [];
       hoveredSparkBtn = null;
-      lastAgg = null;
+      lastRangeAgg = null;
     },
   };
 }

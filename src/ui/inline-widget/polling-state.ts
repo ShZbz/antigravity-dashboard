@@ -29,6 +29,7 @@ export interface PollingCallbacks {
   onGlobalEnabledChange?: (enabled: boolean) => void;
   onPreferencesSync: (prefs: PreferencesSnapshot) => void;
   onThemeSync: (theme: WidgetMetricsSnapshot['theme']) => void;
+  onPrivacySync?: (privacy: WidgetMetricsSnapshot['privacy']) => void;
 }
 
 export class WidgetPollingState {
@@ -42,6 +43,7 @@ export class WidgetPollingState {
   private usageFetchRequest: Promise<WidgetMetricsSnapshot['usage'] | null> | null = null;
   private requestEpoch = 0;
   private refreshSeq = 0;
+  private usageSwitchSeq = 0;
   private lastFetch = 0;
   private lastExpiredRefresh = 0;
   private disposed = false;
@@ -131,6 +133,13 @@ export class WidgetPollingState {
     return true;
   }
 
+  applySwitchedUsage(usage: NonNullable<WidgetMetricsSnapshot['usage']>): void {
+    this.usageSwitchSeq++;
+    if (this.data) {
+      this.data.usage = usage;
+    }
+  }
+
   refresh(force = false): Promise<void> | undefined {
     if (this.disposed) return undefined;
     if (this.syncConversation()) this.callbacks.onRender();
@@ -155,6 +164,7 @@ export class WidgetPollingState {
     const conversation = this.callbacks.getConversationId();
     const epoch = this.requestEpoch;
     const seq = ++this.refreshSeq;
+    const startSwitchSeq = this.usageSwitchSeq;
     const current = (): boolean =>
       !this.disposed &&
       epoch === this.requestEpoch &&
@@ -187,7 +197,11 @@ export class WidgetPollingState {
         if (!conversation || (result.speed && result.speed.conversationId !== conversation)) {
           result.speed = null;
         }
-        if (result.usage === undefined && this.callbacks.isUsageOpen?.() && this.data?.usage !== undefined) {
+        if (
+          (result.usage === undefined || this.usageSwitchSeq !== startSwitchSeq) &&
+          this.callbacks.isUsageOpen?.() &&
+          this.data?.usage !== undefined
+        ) {
           result.usage = this.data.usage;
         }
         this.data = result;
@@ -196,6 +210,9 @@ export class WidgetPollingState {
         }
         if (Object.hasOwn(result, 'theme')) {
           this.callbacks.onThemeSync(result.theme);
+        }
+        if (Object.hasOwn(result, 'privacy')) {
+          this.callbacks.onPrivacySync?.(result.privacy);
         }
         this.callbacks.onRender();
       } catch {
@@ -245,11 +262,18 @@ export class WidgetPollingState {
           if (result.usage !== undefined) {
             this.data.usage = result.usage;
           }
+          if (Object.hasOwn(result, 'privacy')) {
+            this.data.privacy = result.privacy;
+            this.callbacks.onPrivacySync?.(result.privacy);
+          }
         } else {
           if (!conversation || (result.speed && result.speed.conversationId !== conversation)) {
             result.speed = null;
           }
           this.data = result;
+          if (Object.hasOwn(result, 'privacy')) {
+            this.callbacks.onPrivacySync?.(result.privacy);
+          }
         }
         return result.usage ?? null;
       } catch {

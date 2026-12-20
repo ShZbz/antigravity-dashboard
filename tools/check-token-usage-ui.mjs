@@ -88,72 +88,111 @@ try {
       const scope=inline?page.locator('#ag-pulse-status-bar'):page.locator('body');
       await scope.locator('#cache-output').waitFor({state:'attached'});
       const expectText=async(id,text)=>{
-        await page.waitForFunction(({inline,id,text})=>{
-          const root=inline?document.getElementById('ag-pulse-status-bar')?.shadowRoot:document;
-          return root?.getElementById(id)?.textContent===text;
-        },{inline,id,text});
+        try{
+          await page.waitForFunction(({inline,id,text})=>{
+            const root=inline?document.getElementById('ag-pulse-status-bar')?.shadowRoot:document;
+            return root?.getElementById(id)?.textContent===text;
+          },{inline,id,text},{timeout:8000});
+        }catch(err){
+          const actual=await page.evaluate(({inline,id})=>{
+            const root=inline?document.getElementById('ag-pulse-status-bar')?.shadowRoot:document;
+            return root?.getElementById(id)?.textContent??null;
+          },{inline,id});
+          throw new Error(`expectText(${id}) inline=${inline} lang=${lang}: expected=${JSON.stringify(text)} actual=${JSON.stringify(actual)}`);
+        }
       };
-      try{await expectText('cache-output','90,629 tok');}catch(error){
+      const expectTextAndTitle=async(id,text,title)=>{
+        await expectText(id,text);
+        if(inline&&title!==undefined){
+          const actual=await scope.locator('#'+id).getAttribute('title');
+          assert.equal(actual||'',title,`${id} tooltip mismatch`);
+        }
+      };
+      const expectTotal=async(inlineCompact,panelFull,exactTitle)=>{
+        if(inline){
+          await expectTextAndTitle('cache-hero-total',inlineCompact,exactTitle);
+          await expectText('cache-coverage',lang==='zh-CN'?'当前会话':'Current session');
+        }else{
+          await expectText('cache-coverage',panelFull);
+        }
+      };
+      const expectRate=async(val)=>{
+        if(inline)await expectText('cache-detail-rate',lang==='zh-CN'?`缓存命中 ${val}`:`Cache hit ${val}`);
+        else await expectText('cache-rate',val);
+      };
+      try{await expectTextAndTitle('cache-output',inline?'90.6K':'90,629 tok','90,629 tok');}catch(error){
         console.log(JSON.stringify({inline,lang,errors,output:await scope.locator('#cache-output').textContent(),
           rate:await scope.locator(inline?'#rate-note':'#health-note').textContent(),
           note:await scope.locator('#cache-note').textContent()}));throw error;
       }
-      await expectText('cache-coverage','117,270 tok');
+      await expectTotal('117.3K','117,270 tok','117,270 tok');
       if(inline)await scope.locator('[data-card=cache]').hover();
       else await scope.locator('[data-card=cache]').click();
       await scope.locator('#cache-card').waitFor({state:'visible'});
       assert.equal(await scope.locator('#cache-note').isVisible(),false,'Compact cards do not display calculation/coverage explanations');
       assert.equal((await scope.locator('#cache-card').textContent()).includes('≥'),false,'Readable token counters have no repeated inequality prefixes');
-      if(inline)assert.equal(await scope.locator('#model-mix-compact').isVisible(),false,'Single-model cache card hides #model-mix-compact');
+      if(inline){
+        const cardText=await scope.locator('#cache-card').textContent();
+        assert.doesNotMatch(cardText||'',/cache\s*savings?|省钱|省了|节省/i,'Card 2 must not render a cache-savings badge');
+        assert.equal(await scope.locator('#model-mix-compact').isVisible(),false,'Single-model cache card hides #model-mix-compact');
+        assert.equal(await scope.locator('#token-legend').getAttribute('data-cols'),'3','Default cache card without cacheWrite uses 3 columns');
+        assert.equal(await scope.locator('#cache-write-row').isHidden(),true,'Default cache card hides #cache-write-row');
+        assert.equal(await scope.locator('#token-bar-write').isHidden(),true,'Default cache card hides #token-bar-write');
+        assert.equal(await scope.locator('#subagent-rollup-strip').isHidden(),true,'Main-only session hides subagent strip');
+      }
       assert.equal(speed.tokens.missingInputRequests,253,'Removing UI notes must not erase coverage from statistics');
       const card=await scope.locator('#cache-card').boundingBox();
       assert.ok(card&&card.y>=0&&card.y+card.height<=900,'Partial-data explanation stays inside viewport');
       await page.screenshot({path:join(output,`${inline?'inline':'panel'}-${lang}.png`)});
       speed=sample([known,...missing,request('new',{outputTokens:'500'})]);
-      await expectText('cache-output','91,129 tok');
-      await expectText('cache-coverage','117,770 tok');
+      await expectTextAndTitle('cache-output',inline?'91.1K':'91,129 tok','91,129 tok');
+      await expectTotal('117.8K','117,770 tok','117,770 tok');
       speed=sample([request('output-only',{outputTokens:'200'})]);
-      await expectText('cache-output','200 tok');
-      await expectText('cache-miss','—');
-      await expectText(inline?'cache-detail-rate':'cache-rate','—');
+      await expectTextAndTitle('cache-output',inline?'200':'200 tok','200 tok');
+      await expectTextAndTitle('cache-miss','—','');
+      await expectRate('—');
       speed=sample([request('zero',{outputTokens:'0'})]);
-      await expectText('cache-output','0 tok');
-      await expectText('cache-coverage','0 tok');
+      await expectTextAndTitle('cache-output',inline?'0':'0 tok','0 tok');
+      await expectTotal('0','0 tok','0 tok');
       const saved=sample([known]);
       const fresh=sample([request('known',{outputTokens:'880'}),request('new',{outputTokens:'500'})]);
       speed=reconcileMetrics(saved,{...fresh,measuredRequests:0},'2026-10-13T00:00:00Z');
-      await expectText('cache-output','1,380 tok');
-      await expectText('cache-coverage','1,380 tok');
+      await expectTextAndTitle('cache-output',inline?'1.4K':'1,380 tok','1,380 tok');
+      await expectTotal('1.4K','1,380 tok','1,380 tok');
       const legacy=structuredClone(partial);delete legacy.tokens;
       speed=safeMetrics(legacy,id);
-      await expectText('cache-output','90,629 tok');
-      await expectText('cache-coverage','117,270 tok');
+      await expectTextAndTitle('cache-output',inline?'90.6K':'90,629 tok','90,629 tok');
+      await expectTotal('117.3K','117,270 tok','117,270 tok');
       assert.equal(speed.tokens.coverageUnknown,true,'Legacy/corrupt records keep conservative coverage internally');
       const corrupt=sample([known]);corrupt.tokens.outputTokens=1.5;
       speed=safeMetrics(corrupt,id);
-      await expectText('cache-output','—');
-      await expectText('cache-coverage','26,641 tok');
+      await expectTextAndTitle('cache-output','—','');
+      await expectTotal('26.6K','26,641 tok','26,641 tok');
       assert.equal(speed.tokens.coverageUnknown,true,'Legacy/corrupt records keep conservative coverage internally');
       speed=sample([request('zero-input',{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'0',outputTokens:'200'})]);
-      await expectText('cache-coverage','200 tok');await expectText('cache-output','200 tok');
-      await expectText('cache-miss','0 tok');await expectText('cache-read','0 tok');
-      await expectText(inline?'cache-detail-rate':'cache-rate','—');
+      await expectTotal('200','200 tok','200 tok');await expectTextAndTitle('cache-output',inline?'200':'200 tok','200 tok');
+      await expectTextAndTitle('cache-miss',inline?'0':'0 tok','0 tok');await expectTextAndTitle('cache-read',inline?'0':'0 tok','0 tok');
+      await expectRate('—');
       assert.equal(speed.cache.hitRate,null,'A zero denominator stays unavailable, not a fabricated cache percentage');
       assert.equal(await scope.locator('#cache-note').isVisible(),false);
       speed=sample([request('partial-input',{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'100',cacheReadTokens:'invalid',outputTokens:'200'})]);
-      await expectText('cache-coverage','300 tok');await expectText('cache-output','200 tok');
-      await expectText('cache-miss','100 tok');await expectText('cache-read','—');
+      await expectTotal('300','300 tok','300 tok');await expectTextAndTitle('cache-output',inline?'200':'200 tok','200 tok');
+      await expectTextAndTitle('cache-miss',inline?'100':'100 tok','100 tok');await expectTextAndTitle('cache-read','—','');
       speed=sample([request('cache-only',{apiProvider:'API_PROVIDER_GOOGLE_GEMINI',cacheReadTokens:'40',cacheWriteTokens:'5',outputTokens:'50'})]);
-      await expectText('cache-coverage','95 tok');await expectText('cache-miss','—');
-      await expectText('cache-read','40 tok');await expectText('cache-write','5 tok');
-      await expectText('cache-output','50 tok');
+      await expectTotal('95','95 tok','95 tok');await expectTextAndTitle('cache-miss','—','');
+      await expectTextAndTitle('cache-read',inline?'40':'40 tok','40 tok');await expectTextAndTitle('cache-write',inline?'5':'5 tok','5 tok');
+      await expectTextAndTitle('cache-output',inline?'50':'50 tok','50 tok');
       if(inline){
+        assert.equal(await scope.locator('#token-legend').getAttribute('data-cols'),'4','cacheWrite > 0 switches token legend to 4 columns');
+        assert.equal(await scope.locator('#cache-write-row').isHidden(),false,'cacheWrite > 0 shows #cache-write-row');
+        assert.equal(await scope.locator('#token-bar-write').isHidden(),false,'cacheWrite > 0 shows #token-bar-write');
+        assert.equal(await scope.locator('#token-bar-write').getAttribute('data-nonzero'),'true','cacheWrite > 0 marks bar segment nonzero');
         await scope.locator('[data-card=context]').hover();
         await scope.locator('#context-card').waitFor({state:'visible'});
         assert.equal(await scope.locator('#context-orchestrator-row,#context-orchestrator-note').count(),0,'Context card omits planner entrypoint row and quota split note');
         await page.setViewportSize({width:900,height:900});
         speed=orchestratorHybrid;
-        await expectText('cache-coverage','1,630 tok');
+        await expectTotal('1.6K','1,630 tok','1,630 tok');
         await expectText('context-model','Gemini Flash');
         await scope.locator('[data-card=cache]').hover();
         await scope.locator('#cache-card').waitFor({state:'visible'});
@@ -177,6 +216,7 @@ try {
           const items=[...legend.querySelectorAll('.model-mix-item')].map(el=>({
             name:el.querySelector('.model-mix-name')?.textContent||'',
             val:el.querySelector('.model-mix-val')?.textContent||'',
+            title:el.querySelector('.model-mix-val')?.getAttribute('title')||'',
           }));
           const badAttrs=[...mix.querySelectorAll('*')].some(el=>[...el.attributes].some(a=>a.name.toLowerCase().startsWith('on')));
           return {
@@ -199,13 +239,15 @@ try {
         assert.ok(cacheLayout.svgRect.width>=34&&cacheLayout.svgRect.width<=36.5&&cacheLayout.svgRect.height>=34&&cacheLayout.svgRect.height<=36.5,'Compact donut SVG is 34-36px');
         assert.equal(cacheLayout.segs.length,2,'2-model donut renders 2 SVG <circle> segments');
         for(const seg of cacheLayout.segs){
-          assert.equal(seg.r,'13');
+          assert.equal(seg.r,'14');
           assert.match(seg.dasharray||'',/^\d+(\.\d+)?\s+\d+(\.\d+)?$/);
           assert.ok(Number.isFinite(Number(seg.dashoffset)));
         }
         assert.deepEqual(cacheLayout.items.map(i=>i.name),['Gemini Flash','Orchestrator (Argon)']);
-        assert.match(cacheLayout.items[0].val,/^66%\s*\([^)]+\)$/);
-        assert.match(cacheLayout.items[1].val,/^34%\s*\([^)]+\)$/);
+        assert.match(cacheLayout.items[0].val,/^66%\s*·\s*.+$/);
+        assert.match(cacheLayout.items[1].val,/^34%\s*·\s*.+$/);
+        assert.match(cacheLayout.items[0].title,/tok$/);
+        assert.match(cacheLayout.items[1].title,/tok$/);
         assert.ok(cacheLayout.cardRect.x>=0&&cacheLayout.cardRect.y>=0&&cacheLayout.cardRect.right<=900&&cacheLayout.cardRect.bottom<=900,'Multi-model cache card stays inside 900x900 viewport');
         assert.ok(cacheLayout.overflow.sw<=cacheLayout.overflow.cw+1&&cacheLayout.overflow.sh<=cacheLayout.overflow.ch+1,'Multi-model cache card has no internal clipping/overflow');
         assert.ok(cacheLayout.svgRect.right<=cacheLayout.legendRect.left+1,'Donut SVG does not overlap legend');
@@ -254,9 +296,48 @@ try {
         assert.ok(fourMix.rect.right<=900&&fourMix.rect.bottom<=900&&fourMix.overflow.sw<=fourMix.overflow.cw+1&&fourMix.overflow.sh<=fourMix.overflow.ch+1,'4-model cache card stays inside 900x900 with zero overflow');
 
         speed=singleFlash;
-        await expectText('cache-coverage','450 tok');
+        await expectTotal('450','450 tok','450 tok');
         assert.equal(await scope.locator('#model-mix-compact').isVisible(),false,'Switching back to single model hides #model-mix-compact');
         assert.equal(await page.evaluate(()=>document.getElementById('ag-pulse-status-bar')?.shadowRoot?.querySelectorAll('#model-mix-svg circle.model-mix-seg').length??-1),0,'Single model clears donut segments');
+        assert.equal(await scope.locator('#token-legend').getAttribute('data-cols'),'3','Single Flash restores 3-column token legend');
+        assert.equal(await scope.locator('#cache-write-row').isHidden(),true,'Single Flash hides cacheWrite row');
+
+        // Unpriced model cost must show em-dash (never fake $0.00), while priced/CNY/custom update live.
+        const unpriced=sampleWithSteps([
+          {stepIndices:[1],chatModel:{model:'mystery-unpriced-model',modelDisplayName:'Mystery Model X',streamingDuration:'1s',usage:{responseId:'up-1',apiProvider:'API_PROVIDER_GOOGLE_GEMINI',inputTokens:'500000',cacheReadTokens:'200000',outputTokens:'10000'}}}
+        ],[]);
+        speed=unpriced;
+        await expectTotal('710.0K','710,000 tok','710,000 tok');
+        await expectText('session-cost','—');
+        await page.evaluate(()=>window.__agPulseSyncPreferences({costCurrency:'CNY',costExchangeRate:7.2,customModelPrices:{'Mystery Model X':{input:2,cacheRead:0.5,cacheWrite:0,output:10}},revision:2}));
+        await expectText('session-cost','~¥8.64');
+        await page.evaluate(()=>window.__agPulseSyncPreferences({costCurrency:'USD',costExchangeRate:7.2,customModelPrices:{},revision:3}));
+        await expectText('session-cost','—');
+
+        // Single-row subagent rollup strip + aligned task cost (plural & singular)
+        const withSub=structuredClone(singleFlash);
+        withSub.taskUsage={
+          state:'ready',
+          subagents:2,
+          subagentTokens:1500000,
+          tokens:{measuredRequests:3,inputRequests:3,outputRequests:3,outputAvailable:true,uncachedTokens:500000,cachedTokens:1000000,cacheWriteTokens:0,outputTokens:50000,totalTokens:1550450},
+          modelUsage:{models:[{id:'claude-sonnet-4-6',name:'Claude Sonnet 4.6',uncachedTokens:500000,cachedTokens:1000000,cacheWriteTokens:0,outputTokens:50000,totalTokens:1550000}]}
+        };
+        speed=withSub;
+        await expectText('subagent-rollup-text',lang==='zh-CN'?'含 2 个子代理 · 共 1.6M':'2 subagents · 1.6M total');
+        assert.equal(await scope.locator('#subagent-rollup-strip').isHidden(),false,'Subagent strip visible when subagents > 0');
+        assert.match(await scope.locator('#task-total-cost').textContent(),/^~\$/,'Task total cost renders aligned USD estimate');
+        assert.match(await scope.locator('#subagent-rollup-strip').getAttribute('title')||'',/1,550,450 tok/,'Subagent strip title includes exact total');
+        const oneSub=structuredClone(withSub);
+        oneSub.taskUsage.subagents=1;
+        speed=oneSub;
+        await expectText('subagent-rollup-text',lang==='zh-CN'?'含 1 个子代理 · 共 1.6M':'1 subagent · 1.6M total');
+
+        // Card 1 header omits sample count and shows rounds · steps
+        await scope.locator('[data-card=speed]').hover();
+        await scope.locator('#speed-card').waitFor({state:'visible'});
+        assert.doesNotMatch(await scope.locator('#speed-card').textContent()||'',/次采样|samples?\b/i,'Card 1 omits sample count');
+        await expectText('samples',lang==='zh-CN'?'1轮 · 2步':'1 turn · 2 steps');
         await scope.locator('[data-card=context]').hover();
         await scope.locator('#context-card').waitFor({state:'visible'});
         assert.equal(await scope.locator('#context-orchestrator-row').count(),0,'Context card keeps planner row removed');

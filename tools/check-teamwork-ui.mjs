@@ -92,7 +92,7 @@ try{
    for(const scope of ['subagent','main','subagent']){
     await page.evaluate(([scope,parent,child])=>{const b=document.querySelector('.composer');b.dataset.cascadeId=scope==='main'?parent:child;const anchor=b.querySelector('.identity');if(scope==='main'){const model=document.createElement('button');model.className='identity';model.dataset.testid='model-selector-trigger';model.textContent='Claude Sonnet';anchor.replaceWith(model);}else if(anchor.tagName==='BUTTON'){const badge=document.createElement('div');badge.className='identity';badge.innerHTML='<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>worker';anchor.replaceWith(badge);}},[scope,parent,child]);
     await page.waitForFunction(scope=>document.getElementById('ag-pulse-status-bar')?.dataset.scope===scope,scope);
-    for(const [choice,label,title] of [['en','View token usage','Token usage'],['zh','查看用量统计','用量统计']]){
+    for(const [choice,label,title] of [['en','View usage','Token usage'],['zh','查看用量统计','用量统计']]){
      await strip.locator('[data-card=context]').click();await strip.locator(`#card-language-${choice}`).click();
      await page.waitForFunction(label=>document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-open-label').textContent===label,label);
      await strip.locator('[data-card=cache]').click();await strip.locator('#open-usage').click();

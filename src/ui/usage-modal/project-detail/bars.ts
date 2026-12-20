@@ -1,3 +1,5 @@
+import type { LanguageCode } from '../../../contracts/index.ts';
+import { formatAccountPlaceholder, formatSubagentPlaceholder } from '../../shared/privacy.ts';
 import { createDomNode } from '../dom-shell.ts';
 import type { UsageDomContext } from '../types.ts';
 import {
@@ -11,6 +13,7 @@ export interface ReassignAccountOption {
   id: string;
   name: string;
   email?: string | null;
+  primary?: boolean;
   active: boolean;
 }
 
@@ -30,6 +33,10 @@ export interface ProjectBarsBuildParams {
   currentViewScope: string;
   reassignOpenId: string | null;
   reassignBusy: boolean;
+  hideAccountInfo: boolean;
+  lang: LanguageCode;
+  displayTitleByGroupId: ReadonlyMap<string, string>;
+  accountIndexMap: ReadonlyMap<string, number>;
   groupById: Map<string, MergedSessionGroup>;
   groupColorById: Map<string, string>;
   groupWrapById: Map<string, HTMLElement>;
@@ -39,6 +46,12 @@ export interface ProjectBarsBuildParams {
   onConfirmReassign: (group: MergedSessionGroup, targetScope: string) => void;
 }
 
+export interface SubagentPrivacyOptions {
+  hideAccountInfo: boolean;
+  lang: LanguageCode;
+  groupDisplayTitle: string;
+}
+
 export function buildSubagentListNode(
   group: MergedSessionGroup,
   color: string,
@@ -46,7 +59,11 @@ export function buildSubagentListNode(
   w: UsageDomContext['w'],
   compactNum: UsageDomContext['compactNum'],
   subagentTipByKey: Map<string, SubagentTipEntry>,
+  privacy?: SubagentPrivacyOptions,
 ): HTMLElement {
+  const hide = privacy?.hideAccountInfo === true;
+  const lang: LanguageCode = privacy?.lang ?? (w('zh-CN', 'en') === 'zh-CN' ? 'zh-CN' : 'en');
+  const groupTitle = privacy?.groupDisplayTitle ?? group.title;
   const subList = createDomNode('div', 'proj-subagent-list');
   const subBase = group.total || 1;
   if (group.selfTotal > 0) {
@@ -65,7 +82,7 @@ export function buildSubagentListNode(
     sTrack.append(sFill);
     selfRow.append(sMeta, sTrack);
     subagentTipByKey.set(selfKey, {
-      title: `${group.title} (${w('主会话自身', 'Main direct')})`,
+      title: `${groupTitle} (${w('主会话自身', 'Main direct')})`,
       stats: {
         total: group.selfTotal,
         share: selfShare,
@@ -82,10 +99,11 @@ export function buildSubagentListNode(
     const subKey = `${group.id}::${i}`;
     const sRow = createDomNode('div', 'proj-subagent-row');
     sRow.dataset.subTipKey = subKey;
-    const label = subagentDisplayLabel(sub, group.title);
+    const label = hide ? formatSubagentPlaceholder(i + 1, lang) : subagentDisplayLabel(sub, group.title);
+    const tipTitle = hide ? label : sub.title;
     const sMeta = createDomNode('div', 'proj-bar-meta');
     const sTitle = createDomNode('span', 'proj-bar-title');
-    sTitle.title = sub.title;
+    sTitle.title = tipTitle;
     sTitle.append(
       createDomNode('span', 'proj-bar-name', label),
       createDomNode('span', 'proj-badge', w('子代理', 'Subagent')),
@@ -97,7 +115,7 @@ export function buildSubagentListNode(
     sFill.style.background = color;
     sTrack.append(sFill);
     sRow.append(sMeta, sTrack);
-    subagentTipByKey.set(subKey, { title: sub.title, stats: sub });
+    subagentTipByKey.set(subKey, { title: tipTitle, stats: sub });
     subList.append(sRow);
   }
   return subList;
@@ -120,6 +138,10 @@ export function buildProjectBarsPanel(params: ProjectBarsBuildParams): HTMLEleme
     currentViewScope,
     reassignOpenId,
     reassignBusy,
+    hideAccountInfo,
+    lang,
+    displayTitleByGroupId,
+    accountIndexMap,
     groupById,
     groupColorById,
     groupWrapById,
@@ -184,11 +206,12 @@ export function buildProjectBarsPanel(params: ProjectBarsBuildParams): HTMLEleme
     }
     registerConvRow(group.id, row);
 
+    const groupDisplayTitle = displayTitleByGroupId.get(group.id) || group.title;
     const metaRow = createDomNode('div', 'proj-bar-meta');
     const titleWrap = createDomNode('span', 'proj-bar-title');
-    titleWrap.title = group.title;
+    titleWrap.title = groupDisplayTitle;
     if (hasSub) titleWrap.append(createDomNode('span', 'proj-bar-caret', isExpanded ? '▾' : '▸'));
-    titleWrap.append(createDomNode('span', 'proj-bar-name', group.title));
+    titleWrap.append(createDomNode('span', 'proj-bar-name', groupDisplayTitle));
     if (hasSub) {
       titleWrap.append(createDomNode('span', 'proj-badge', w(`含 ${group.subagents.length} 子代理`, `${group.subagents.length} sub`)));
     }
@@ -220,7 +243,9 @@ export function buildProjectBarsPanel(params: ProjectBarsBuildParams): HTMLEleme
       for (const acc of realAccounts) {
         const opt = document.createElement('option');
         opt.value = acc.id;
-        opt.textContent = acc.email || acc.name || acc.id.slice(0, 10);
+        opt.textContent = hideAccountInfo
+          ? formatAccountPlaceholder(accountIndexMap.get(acc.id), lang)
+          : acc.email || acc.name || acc.id.slice(0, 10);
         opt.selected = acc.id === defaultTarget;
         selectEl.append(opt);
       }
@@ -243,7 +268,13 @@ export function buildProjectBarsPanel(params: ProjectBarsBuildParams): HTMLEleme
     }
 
     if (isExpanded) {
-      wrap.append(buildSubagentListNode(group, color, detailTotalTokens, w, compactNum, subagentTipByKey));
+      wrap.append(
+        buildSubagentListNode(group, color, detailTotalTokens, w, compactNum, subagentTipByKey, {
+          hideAccountInfo,
+          lang,
+          groupDisplayTitle,
+        }),
+      );
     }
 
     barsWrap.append(wrap);

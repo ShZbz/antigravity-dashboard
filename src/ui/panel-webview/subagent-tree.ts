@@ -268,8 +268,13 @@ export function bindSubagentEvents(ctx: PanelDomContext): void {
     if (!toggle || !container) return;
     const expanded = toggle.getAttribute('aria-expanded') !== 'true';
     setAttr(toggle, 'aria-expanded', String(expanded));
-    setExpandedState(container, expanded, true, () => syncPinBottom(ctx));
-    syncPinBottom(ctx);
+    if (expanded) {
+      syncPinBottom(ctx, true);
+      setExpandedState(container, true, true, () => syncPinBottom(ctx, false));
+    } else {
+      setExpandedState(container, false, true, () => syncPinBottom(ctx, false));
+      syncPinBottom(ctx, true);
+    }
   });
   const subList = $('subagents-list');
   subList?.addEventListener('click', (event) => {

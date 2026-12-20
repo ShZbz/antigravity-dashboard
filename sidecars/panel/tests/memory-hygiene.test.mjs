@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isNativeAccelAvailable } from '../../../src/platform/native-bridge.ts';
+import { calculateModelsMapCost } from '../../../src/shared/pricing.ts';
 import { DesktopUsage, UsageLedger } from '../../../src/telemetry/ledger/index.ts';
 import { startPreviewServer } from '../../../src/telemetry/preview-server.ts';
 import { DelegatedUsage } from '../../../src/telemetry/delegation/delegated-usage.ts';
@@ -283,13 +284,26 @@ test('RuntimeUi.setHealth throttles identical writes to 60s and guardedSource us
   });
 });
 
-test('DesktopUsage.totalsSnapshot caches by (revision, today, scope) and still triggers sync()', async () => {
+test('DesktopUsage.totalsSnapshot caches by (revision, today, scope) and includes per-model rollups', async () => {
   await withTempDir(async (dir) => {
-    const ledger = new UsageLedger(join(dir, 'usage'));
+    const ledger = new UsageLedger(join(dir, 'usage'), { timeZone: 'UTC' });
+    const prevMonthMs = Date.UTC(2026, 4, 31, 23, 0, 0);
+    const earlierDayMs = Date.UTC(2026, 5, 2, 10, 0, 0);
     const dayMs = Date.UTC(2026, 5, 10, 8, 0, 0);
-    await ledger.ingestRows(SCOPE, uuid(1), [{
-      id: hexId(1), at: dayMs, model: 'Gemini 2.5 Pro', uncached: 100, cacheRead: 25, cacheWrite: 0, output: 50, partial: false, timeBasis: 'request-start',
-    }]);
+    await ledger.ingestRows(SCOPE, uuid(1), [
+      {
+        id: hexId(1), at: dayMs, model: 'Gemini 2.5 Pro', uncached: 100, cacheRead: 25, cacheWrite: 0, output: 50, partial: false, timeBasis: 'request-start',
+      },
+      {
+        id: hexId(2), at: dayMs + 1000, model: 'Claude Sonnet 4.6', uncached: 200, cacheRead: 0, cacheWrite: 50, output: 100, partial: false, timeBasis: 'request-start',
+      },
+      {
+        id: hexId(3), at: earlierDayMs, model: 'Gemini 2.5 Pro', uncached: 400, cacheRead: 100, cacheWrite: 0, output: 50, partial: false, timeBasis: 'request-start',
+      },
+      {
+        id: hexId(4), at: prevMonthMs, model: 'Gemini 2.5 Pro', uncached: 900, cacheRead: 0, cacheWrite: 0, output: 100, partial: false, timeBasis: 'request-start',
+      },
+    ]);
     let summaryCalls = 0;
     const origSummary = ledger.summary.bind(ledger);
     ledger.summary = async (scope, at) => { summaryCalls++; return origSummary(scope, at); };
@@ -301,8 +315,19 @@ test('DesktopUsage.totalsSnapshot caches by (revision, today, scope) and still t
     usage.sync = async () => { syncCalls++; return null; };
 
     const a = await usage.totalsSnapshot(SCOPE, dayMs);
-    assert.equal(a?.todayTokens, 175);
-    assert.equal(a?.monthTokens, 175);
+    assert.equal(a?.todayTokens, 525);
+    assert.equal(a?.monthTokens, 1075);
+    assert.deepEqual(a?.todayModels, {
+      'Claude Sonnet 4.6': { uncached: 200, cacheRead: 0, cacheWrite: 50, output: 100, total: 350 },
+      'Gemini 2.5 Pro': { uncached: 100, cacheRead: 25, cacheWrite: 0, output: 50, total: 175 },
+    });
+    assert.deepEqual(a?.monthModels, {
+      'Claude Sonnet 4.6': { uncached: 200, cacheRead: 0, cacheWrite: 50, output: 100, total: 350 },
+      'Gemini 2.5 Pro': { uncached: 500, cacheRead: 125, cacheWrite: 0, output: 100, total: 725 },
+    });
+    assert.equal(calculateModelsMapCost(a?.todayModels).complete, true);
+    assert.ok(calculateModelsMapCost(a?.todayModels).costUsd > 0);
+    assert.ok(calculateModelsMapCost(a?.monthModels).costUsd > calculateModelsMapCost(a?.todayModels).costUsd);
     assert.equal(summaryCalls, 1);
     assert.equal(syncCalls, 1);
 
@@ -317,8 +342,25 @@ test('DesktopUsage.totalsSnapshot caches by (revision, today, scope) and still t
     const nextDay = dayMs + 24 * 60 * 60 * 1000;
     const c = await usage.totalsSnapshot(SCOPE, nextDay);
     assert.equal(c?.todayTokens, 0);
-    assert.equal(c?.monthTokens, 175);
+    assert.equal(c?.monthTokens, 1075);
+    assert.deepEqual(c?.todayModels, {});
+    assert.deepEqual(c?.monthModels, a?.monthModels);
     assert.equal(summaryCalls, 2, 'date rollover invalidates totalsCache');
+
+    // snapshot() should populate totalsCache with todayModels/monthModels too
+    const origDateNow = Date.now;
+    Date.now = () => dayMs;
+    try {
+      await usage.snapshot();
+    } finally {
+      Date.now = origDateNow;
+    }
+    assert.deepEqual(usage.totalsCache?.value, a);
+    assert.equal(usage.totalsCache?.scope, 'all');
+    assert.equal(summaryCalls, 3);
+    const d = await usage.totalsSnapshot(undefined, dayMs);
+    assert.deepEqual(d, a);
+    assert.equal(summaryCalls, 3, 'snapshot()-warmed totalsCache serves totalsSnapshot with models');
   });
 });
 

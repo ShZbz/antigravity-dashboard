@@ -1,13 +1,15 @@
 import { dirname, join } from 'node:path';
 import { setImmediate as yieldToLiveRequests } from 'node:timers/promises';
-import type { UsageTotalsSnapshot } from '../../contracts/metrics.ts';
+import type { UsageTotalsModelCounts, UsageTotalsSnapshot } from '../../contracts/metrics.ts';
 import type {
   DesktopUsageSyncStatus,
   ManualUsageInput,
   ManualUsageRecord,
+  UsageDayBucket,
   UsageSummarySnapshot,
 } from '../../contracts/usage.ts';
 import type { SessionDescriptorInput } from '../../platform/native-bridge.ts';
+import { sortUsageUserKeys } from '../../shared/account-order.ts';
 import { statStamp } from '../../shared/atomic-fs.ts';
 import {
   defaultConversationsDir,
@@ -60,6 +62,72 @@ interface SnapshotDiffCacheEntry {
   signature: string | undefined;
   rawModifiedAt: string | undefined;
   synced: boolean;
+}
+
+const FORBIDDEN_MODEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeTokenCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function accumulateDayModels(
+  target: Map<string, UsageTotalsModelCounts>,
+  models: UsageDayBucket['models'] | null | undefined,
+): void {
+  if (!models || typeof models !== 'object') return;
+  for (const [rawModel, bucket] of Object.entries(models)) {
+    if (!rawModel || FORBIDDEN_MODEL_KEYS.has(rawModel) || !bucket || typeof bucket !== 'object') continue;
+    const uncached = safeTokenCount(bucket.uncached);
+    const cacheRead = safeTokenCount(bucket.cacheRead);
+    const cacheWrite = safeTokenCount(bucket.cacheWrite);
+    const output = safeTokenCount(bucket.output);
+    const total = safeTokenCount(bucket.total);
+    if (uncached + cacheRead + cacheWrite + output + total === 0) continue;
+    const existing = target.get(rawModel);
+    if (existing) {
+      existing.uncached += uncached;
+      existing.cacheRead += cacheRead;
+      existing.cacheWrite += cacheWrite;
+      existing.output += output;
+      existing.total += total;
+    } else {
+      target.set(rawModel, { uncached, cacheRead, cacheWrite, output, total });
+    }
+  }
+}
+
+function finalizeTotalsModelMap(
+  source: Map<string, UsageTotalsModelCounts>,
+): Record<string, UsageTotalsModelCounts> {
+  const out: Record<string, UsageTotalsModelCounts> = {};
+  for (const key of [...source.keys()].sort()) {
+    out[key] = source.get(key)!;
+  }
+  return out;
+}
+
+function buildUsageTotalsSnapshot(summary: UsageSummarySnapshot): UsageTotalsSnapshot {
+  const todayMap = new Map<string, UsageTotalsModelCounts>();
+  const monthMap = new Map<string, UsageTotalsModelCounts>();
+  const today = summary.today;
+  const monthPrefix = today ? today.slice(0, 7) : '';
+  if (today && Array.isArray(summary.days)) {
+    for (const day of summary.days) {
+      if (!day || typeof day.date !== 'string') continue;
+      if (day.date === today) {
+        accumulateDayModels(todayMap, day.models);
+        accumulateDayModels(monthMap, day.models);
+      } else if (day.date.slice(0, 7) === monthPrefix && day.date <= today) {
+        accumulateDayModels(monthMap, day.models);
+      }
+    }
+  }
+  return {
+    todayTokens: summary.todayTokens,
+    monthTokens: summary.monthTokens,
+    todayModels: finalizeTotalsModelMap(todayMap),
+    monthModels: finalizeTotalsModelMap(monthMap),
+  };
 }
 
 export class DesktopUsage {
@@ -458,10 +526,7 @@ export class DesktopUsage {
     this.ledger.touchUsageActivity?.(Date.now());
     const value = await this.ledger.summary(effectiveScope, now);
     if (!value) return null;
-    const totals: UsageTotalsSnapshot = {
-      todayTokens: value.todayTokens,
-      monthTokens: value.monthTokens,
-    };
+    const totals = buildUsageTotalsSnapshot(value);
     if (this.ledger.revision === startRevision) {
       this.totalsCache = {
         revision: startRevision,
@@ -486,12 +551,13 @@ export class DesktopUsage {
         today: value.today,
         scope,
         timeZone: value.timeZone || this.ledger.timeZone,
-        value: { todayTokens: value.todayTokens, monthTokens: value.monthTokens },
+        value: buildUsageTotalsSnapshot(value),
       };
     }
     return value
       ? {
           ...value,
+          users: sortUsageUserKeys(value.users || [], { accounts, userMeta: value.userMeta }),
           viewScope: scope,
           activeAccount: this.store?.identity || scope,
           recordingAccount: this.store?.identity || null,

@@ -16,7 +16,7 @@ import type {
 } from '../contracts/index.ts';
 import { errorMessage } from '../shared/runtime-utils.ts';
 import type { RuntimePreferencesBridge } from '../ui/runtime-ui/index.ts';
-import { panelAppSource, panelPageSource } from './panel-source.ts';
+import { injectPanelPagePreferences, panelAppSource, panelPageSource } from './panel-source.ts';
 import type { MetricsStore } from './store/index.ts';
 
 export interface PreviewUsageBridge {
@@ -53,7 +53,8 @@ export interface PreviewServerOptions {
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const assetCacheControl = (pathname: string, url: URL): string => {
-  if (pathname === '/' || pathname.startsWith('/toolbar-preview')) return 'no-cache';
+  if (pathname === '/') return 'no-store';
+  if (pathname.startsWith('/toolbar-preview')) return 'no-cache';
   const version = url.searchParams.get('v');
   return version && version.length > 0 ? IMMUTABLE_CACHE_CONTROL : 'no-cache';
 };
@@ -199,7 +200,12 @@ export function startPreviewServer(options: PreviewServerOptions): Server {
     const file = staticFiles[url.pathname];
     if (!file) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8` });
-    res.end(url.pathname === '/' ? panelPageSource() : readFileSync(join(here, file[0]), 'utf8'));
+    if (url.pathname === '/') {
+      const prefs = await livePreferences.snapshot().catch(() => null);
+      res.end(injectPanelPagePreferences(panelPageSource(), prefs));
+      return;
+    }
+    res.end(readFileSync(join(here, file[0]), 'utf8'));
   });
   server.listen(port, '127.0.0.1', () => console.log(`Antigrative Dashboard: http://127.0.0.1:${port}`));
   return server;

@@ -137,12 +137,27 @@ fn matches_gemini_3_8_flash_high(identity: &str) -> bool {
     s == "gemini-3.8-flash-high" || s == "gemini 3.8 flash (high)"
 }
 
-fn is_valid_tier_suffix(rest: &str, allow_thinking: bool, allow_xhigh: bool) -> bool {
+fn is_valid_tier_suffix(
+    rest: &str,
+    allow_thinking: bool,
+    allow_xhigh: bool,
+    allow_minimal_extra: bool,
+) -> bool {
     matches!(
         rest,
         "" | "-high" | " (high)" | "-medium" | " (medium)" | "-low" | " (low)"
     ) || (allow_thinking && matches!(rest, "-thinking" | " (thinking)"))
         || (allow_xhigh && matches!(rest, "-xhigh" | " (xhigh)"))
+        || (allow_minimal_extra
+            && matches!(
+                rest,
+                "-minimal"
+                    | " (minimal)"
+                    | "-extra"
+                    | " (extra)"
+                    | "-extra-high"
+                    | " (extra high)"
+            ))
 }
 
 fn strip_sep(s: &str, allow_dot: bool) -> Option<&str> {
@@ -160,10 +175,21 @@ fn matches_verified_1_5_model(identity: &str) -> bool {
         s.as_str(),
         "orchestrator (argon)"
             | "orchestrator (neon)"
+            | "orchestrator (carbon)"
+            | "orchestrator (hydrogen)"
+            | "orchestrator (helium)"
             | "orchestrator-argon"
             | "orchestrator-neon"
+            | "orchestrator-carbon"
+            | "orchestrator-hydrogen"
+            | "orchestrator-helium"
+            | "gemini-pro-orchestrator"
             | "gemini-pro-orchestrator-g1-pro"
+            | "gemini-pro-orchestrator-argon"
             | "gemini-pro-orchestrator-neon"
+            | "gemini-pro-orchestrator-carbon"
+            | "gemini-pro-orchestrator-hydrogen"
+            | "gemini-pro-orchestrator-helium"
     ) {
         return true;
     }
@@ -186,7 +212,7 @@ fn matches_verified_1_5_model(identity: &str) -> bool {
                         rest = &rest[..rest.len() - 9];
                     }
                 }
-                return is_valid_tier_suffix(rest, true, false);
+                return is_valid_tier_suffix(rest, true, false, false);
             }
         }
         return false;
@@ -194,27 +220,32 @@ fn matches_verified_1_5_model(identity: &str) -> bool {
 
     if let Some(after) = s.strip_prefix("gpt-oss").and_then(|r| strip_sep(r, false)) {
         if let Some(rest) = after.strip_prefix("120b") {
-            return is_valid_tier_suffix(rest, false, false);
+            return is_valid_tier_suffix(rest, false, false, false);
         }
         return false;
     }
 
     if let Some(after) = s.strip_prefix("gemini").and_then(|r| strip_sep(r, false)) {
-        if let Some(after4) = after.strip_prefix('4').and_then(|r| strip_sep(r, false)) {
-            let fam = after4
-                .strip_prefix("argon")
-                .or_else(|| after4.strip_prefix("hydrogen"))
-                .or_else(|| after4.strip_prefix("carbon"))
-                .or_else(|| after4.strip_prefix("neon"));
-            if let Some(mut rest) = fam {
-                for tag in ["-tiered", "-trial", "-s", "-c"] {
-                    if let Some(stripped) = rest.strip_prefix(tag) {
-                        rest = stripped;
-                        break;
-                    }
+        let elem_tail = after
+            .strip_prefix('4')
+            .and_then(|r| strip_sep(r, false))
+            .unwrap_or(after);
+        let fam = elem_tail
+            .strip_prefix("argon")
+            .or_else(|| elem_tail.strip_prefix("hydrogen"))
+            .or_else(|| elem_tail.strip_prefix("helium"))
+            .or_else(|| elem_tail.strip_prefix("carbon"))
+            .or_else(|| elem_tail.strip_prefix("neon"));
+        if let Some(mut rest) = fam {
+            for tag in ["-tiered", "-trial", "-s", "-c"] {
+                if let Some(stripped) = rest.strip_prefix(tag) {
+                    rest = stripped;
+                    break;
                 }
-                return is_valid_tier_suffix(rest, false, true);
             }
+            return is_valid_tier_suffix(rest, false, true, true);
+        }
+        if after.starts_with('4') {
             return false;
         }
         if let Some(after3) = after
@@ -231,7 +262,7 @@ fn matches_verified_1_5_model(identity: &str) -> bool {
                     .strip_prefix("-tiered")
                     .or_else(|| after_minor.strip_prefix("-n"))
                     .unwrap_or(after_minor);
-                return is_valid_tier_suffix(rest, false, false);
+                return is_valid_tier_suffix(rest, false, false, false);
             }
             if let Some(rest) = after3
                 .strip_prefix('5')
@@ -240,7 +271,7 @@ fn matches_verified_1_5_model(identity: &str) -> bool {
                 .and_then(|r| strip_sep(r, false))
                 .and_then(|r| r.strip_prefix("lite"))
             {
-                return is_valid_tier_suffix(rest, false, false);
+                return is_valid_tier_suffix(rest, false, false, false);
             }
         }
     }

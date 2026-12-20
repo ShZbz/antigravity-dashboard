@@ -16,10 +16,10 @@ import type { PlatformPaths } from '../../platform/paths.ts';
 import type { SidecarOwner } from '../../platform/sidecar-owner.ts';
 import { errorMessage, SCOPED_GUID_RE, SHA256_HEX_RE } from '../../shared/runtime-utils.ts';
 import type { RuntimePreferencesBridge, RuntimeUi } from '../../ui/runtime-ui/index.ts';
-import { readHostTheme } from '../../ui/theme/host-theme.ts';
+import { readHostPrivacy, readHostTheme } from '../../ui/theme/host-theme.ts';
 import type { LazyVertexController } from '../lazy-vertex.ts';
 import type { DesktopUsage } from '../ledger/index.ts';
-import { panelAppSource, panelPageSource } from '../panel-source.ts';
+import { injectPanelPagePreferences, panelAppSource, panelPageSource } from '../panel-source.ts';
 import type { SidecarSdkModule } from '../sdk.ts';
 import type { MetricsStore } from '../store/index.ts';
 import {
@@ -28,10 +28,11 @@ import {
   staticCacheControl,
   type CompatAssets,
 } from './compat-assets.ts';
-import type {
-  DebugLaunchCache,
-  PanelMetricsRequestInput,
-  ProInstance,
+import {
+  buildLightweightUsageSnapshot,
+  type DebugLaunchCache,
+  type PanelMetricsRequestInput,
+  type ProInstance,
 } from './instance-factory.ts';
 import { PulseIpcServer, toPlainAccounts } from './pulse-ipc-server.ts';
 
@@ -76,7 +77,21 @@ export function registerSidecarRoutes(
   const getCss = lazyAsset(() => assets.themeCss());
 
   for (const [path, [file, type]] of Object.entries(STATIC_FILES)) {
-    const getContent = path === '/' ? getPage : lazyAsset(() => readFileSync(join(here, file), 'utf8'));
+    if (path === '/') {
+      app.api(
+        '/',
+        async (data) => {
+          const prefs = await livePreferences.snapshot().catch(() => null);
+          return new Response(injectPanelPagePreferences(getPage(), prefs), {
+            contentType: type,
+            headers: { 'Cache-Control': staticCacheControl(path, data) },
+          });
+        },
+        'GET',
+      );
+      continue;
+    }
+    const getContent = lazyAsset(() => readFileSync(join(here, file), 'utf8'));
     app.api(
       path,
       (data) =>
@@ -327,39 +342,13 @@ export function createSidecarIpcServer(params: {
     handlers: {
       getMetrics: (input) => pro.metrics(input),
       getUsageSnapshot: async ({ scope, force }) => {
-        if (force) proLedger.cache = null;
-        const effectiveScope = scope || usage.viewScope || 'all';
-        proLedger.touchUsageActivity();
-        const [raw, accountsRaw, activeLocal, prefs, theme] = await Promise.all([
-          proLedger.summary(effectiveScope),
-          proLedger.getAccounts(effectiveScope),
-          proLedger.getActiveLocalAccount().catch(() => null),
+        const [usageSnap, prefs, theme, privacy] = await Promise.all([
+          buildLightweightUsageSnapshot({ usage, store, scope, force }),
           livePreferences.snapshot(),
           readHostTheme({ file: paths.pluginConfig }),
+          readHostPrivacy({ file: join(paths.profile, 'app_storage.json') }),
         ]);
-        const accounts = toPlainAccounts(accountsRaw);
-        const storeIdentity = store.identity || null;
-        const recordingAccount = storeIdentity || activeLocal || null;
-        const firstReal = accounts.find((a) => a.id !== 'all')?.id;
-        const activeAccount =
-          storeIdentity || activeLocal || (effectiveScope !== 'all' ? effectiveScope : firstReal) || effectiveScope;
-        const usageSnap = raw
-          ? {
-              ...raw,
-              viewScope: effectiveScope,
-              activeAccount,
-              recordingAccount,
-              localAccountMode: Boolean((store as { localFallbackActive?: boolean }).localFallbackActive),
-              accounts,
-              syncing: usage.syncing || Boolean(usage.continuation),
-              status: usage.status,
-              missingConversations: usage.missingConversations,
-              confirmedMissingConversations: usage.confirmedMissingConversations,
-              retryingConversations: usage.retryingConversations,
-              persistenceError: store.usagePersistenceError === true,
-            }
-          : null;
-        return { usage: usageSnap, preferences: prefs, theme };
+        return { usage: usageSnap, preferences: prefs, theme, privacy };
       },
       getAccounts: async () => {
         const res = await proUsageBridge.getAccounts();
@@ -419,6 +408,13 @@ export function createSidecarIpcServer(params: {
         }),
       getPreferences: () => livePreferences.snapshot(),
       setPreferences: (input) => livePreferences.set(input),
+      getHostState: async () => {
+        const [theme, privacy] = await Promise.all([
+          readHostTheme({ file: paths.pluginConfig }),
+          readHostPrivacy({ file: join(paths.profile, 'app_storage.json') }),
+        ]);
+        return { theme, privacy };
+      },
     },
   });
 }

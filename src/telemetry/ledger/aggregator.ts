@@ -124,6 +124,7 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
         users: {},
         hours: Array<number>(24).fill(0),
         hourRequests: Array<number>(24).fill(0),
+        hourModels: {},
         legacyTokens: 0,
       };
       daily.set(date, day);
@@ -131,6 +132,19 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     if (hour >= 0 && hour < 24) {
       day.hours[hour] += tokenSum;
       day.hourRequests![hour] += 1;
+      const hKey = String(hour);
+      const hModels = (day.hourModels![hKey] ||= {});
+      const hmBucket: UsageBucketCounts = (hModels[r.model] ||= {
+        uncached: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 0,
+        requests: 0,
+      });
+      for (const key of RECORD_KEYS) hmBucket[key] += r[key] ?? 0;
+      hmBucket.total += tokenSum;
+      hmBucket.requests++;
     }
     if (r.isLegacy) day.legacyTokens += tokenSum;
 
@@ -164,6 +178,16 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
   const todayDay = daily.get(today);
   const todayHours = todayDay ? [...todayDay.hours] : Array<number>(24).fill(0);
   const todayHourRequests = todayDay?.hourRequests ? [...todayDay.hourRequests] : Array<number>(24).fill(0);
+  const todayHourModels: Record<string, Record<string, UsageBucketCounts>> = {};
+  if (todayDay?.hourModels) {
+    for (const [hKey, mMap] of Object.entries(todayDay.hourModels)) {
+      const cloned: Record<string, UsageBucketCounts> = {};
+      for (const [m, c] of Object.entries(mMap)) {
+        cloned[m] = { ...c };
+      }
+      todayHourModels[hKey] = cloned;
+    }
+  }
   const usersSummary: Record<string, UsageUserBucket> = {};
   for (const day of days) {
     for (const [uKey, uData] of Object.entries(day.users)) {
@@ -191,6 +215,7 @@ export function buildSummarySnapshot(params: BuildSummaryParams): UsageSummarySn
     today,
     todayHours,
     todayHourRequests,
+    todayHourModels,
     days,
     models: [...models].sort(),
     users: [...userKeys],

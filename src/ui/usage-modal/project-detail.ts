@@ -1,4 +1,12 @@
+import { sortAccounts } from '../../shared/account-order.ts';
 import { partitionModelSlices } from '../shared/model-donut.ts';
+import {
+  buildProjectIndexMap,
+  buildUsageAccountIndexMap,
+  formatProjectDisplayName,
+  formatSessionPlaceholder,
+  sortProjectsForDisplay,
+} from '../shared/privacy.ts';
 import { createDomNode, resolveUsageBridge } from './dom-shell.ts';
 import type { UsagePalette } from './palette.ts';
 import { createPopoverListbox, type PopoverListboxHandle } from './picker.ts';
@@ -48,6 +56,7 @@ export function createProjectDetailController(
   let renderedTotalSubagents = 0;
   let renderedShownGroups: MergedSessionGroup[] = [];
   const groupById = new Map<string, MergedSessionGroup>();
+  const displayTitleByGroupId = new Map<string, string>();
   const groupColorById = new Map<string, string>();
   const groupWrapById = new Map<string, HTMLElement>();
   const subagentTipByKey = new Map<string, SubagentTipEntry>();
@@ -57,6 +66,7 @@ export function createProjectDetailController(
 
   const clearCachedNodes = (): void => {
     groupById.clear();
+    displayTitleByGroupId.clear();
     groupColorById.clear();
     groupWrapById.clear();
     subagentTipByKey.clear();
@@ -67,7 +77,7 @@ export function createProjectDetailController(
   if (host) {
     options.setMarkup(
       host,
-      '<div class="project-detail-head"><div class="project-detail-title-group"><h2 id="project-detail-title"></h2><div class="picker" id="project-detail-picker"><button id="project-detail-trigger" type="button" class="picker-trigger" aria-haspopup="listbox" aria-controls="project-detail-menu" aria-expanded="false"><span id="project-detail-label"></span><svg class="picker-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="project-detail-menu" class="picker-menu" role="listbox" popover="manual"></div></div></div><div id="project-detail-summary" class="muted"></div></div><div id="project-detail-body" class="project-detail-body"></div>',
+      '<div class="project-detail-head"><div class="project-detail-title-group"><h2 id="project-detail-title" class="section-title"></h2><div class="picker" id="project-detail-picker"><button id="project-detail-trigger" type="button" class="mini-pill-btn picker-trigger" aria-haspopup="listbox" aria-controls="project-detail-menu" aria-expanded="false"><span id="project-detail-label"></span><svg class="picker-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="project-detail-menu" class="picker-menu" role="listbox" popover="manual"></div></div></div><div id="project-detail-summary" class="muted"></div></div><div id="project-detail-body" class="project-detail-body"></div>',
     );
     const trigger = $<HTMLButtonElement>('project-detail-trigger');
     const menu = $('project-detail-menu');
@@ -90,8 +100,23 @@ export function createProjectDetailController(
   const syncPicker = (): void => {
     if (!picker) return;
     const projects = state.projectOverview?.projects || [];
+    const orderedProjects = sortProjectsForDisplay(projects);
+    const projectIndexMap = state.hideAccountInfo
+      ? buildProjectIndexMap(projects, state.value?.manualEntries)
+      : new Map<string, number>();
     picker.setOptions(
-      projects.map((p) => ({ value: p.projectKey, label: p.name, hint: compactNum(p.total) })),
+      orderedProjects.map((p) => ({
+        value: p.projectKey,
+        label: formatProjectDisplayName({
+          projectKey: p.projectKey,
+          name: p.name,
+          kind: p.kind,
+          hideAccountInfo: state.hideAccountInfo,
+          projectIndexMap,
+          lang: options.language.language,
+        }),
+        hint: compactNum(p.total),
+      })),
       w('选择项目', 'Select project'),
     );
   };
@@ -133,8 +158,14 @@ export function createProjectDetailController(
     const existingList = wrap.querySelector<HTMLElement>('.proj-subagent-list');
     if (isExpanded) {
       if (!existingList) {
-        const color = groupColorById.get(group.id) || '#8c95a6';
-        wrap.append(buildSubagentListNode(group, color, state.projectDetail?.totalTokens ?? 0, w, compactNum, subagentTipByKey));
+        const color = groupColorById.get(group.id) || 'var(--pulse-accent-5, #64748b)';
+        wrap.append(
+          buildSubagentListNode(group, color, state.projectDetail?.totalTokens ?? 0, w, compactNum, subagentTipByKey, {
+            hideAccountInfo: state.hideAccountInfo,
+            lang: options.language.language,
+            groupDisplayTitle: displayTitleByGroupId.get(group.id) || group.title,
+          }),
+        );
       }
     } else if (existingList) {
       existingList.remove();
@@ -189,11 +220,16 @@ export function createProjectDetailController(
 
     const totalSubagents = renderedGroups.reduce((s, g) => s + g.subagents.length, 0);
     renderedTotalSubagents = totalSubagents;
+    const lang = options.language.language;
+    for (let i = 0; i < renderedGroups.length; i++) {
+      const g = renderedGroups[i];
+      displayTitleByGroupId.set(g.id, state.hideAccountInfo ? formatSessionPlaceholder(i + 1, lang) : g.title);
+    }
     const donutHeadCount = showAllMain ? renderedGroups.length : 6;
     const slices = partitionModelSlices(
       renderedGroups.map((g) => ({
         id: g.id,
-        name: g.title,
+        name: displayTitleByGroupId.get(g.id) || g.title,
         role: 'model',
         requests: g.requests,
         inputTokens: g.uncached + g.cacheRead + g.cacheWrite,
@@ -209,7 +245,7 @@ export function createProjectDetailController(
         maxVisible: showAllMain ? renderedGroups.length : 7,
         headCount: donutHeadCount,
         otherLabel: w('其他会话', 'Other sessions'),
-        otherColor: '#8c95a6',
+        otherColor: 'var(--pulse-accent-5, #64748b)',
         palette: [...DONUT_PALETTE],
       },
     );
@@ -222,8 +258,10 @@ export function createProjectDetailController(
     const shown = showAllMain ? renderedGroups : renderedGroups.slice(0, INITIAL_VISIBLE_MAIN);
     renderedShownGroups = shown;
     const bridge = resolveUsageBridge(options);
-    const realAccounts = (state.value?.accounts || []).filter(
-      (a): a is ReassignAccountOption => Boolean(a && typeof a === 'object' && typeof a.id === 'string' && a.id !== 'all'),
+    const realAccounts = sortAccounts(
+      (state.value?.accounts || []).filter(
+        (a): a is ReassignAccountOption => Boolean(a && typeof a === 'object' && typeof a.id === 'string' && a.id !== 'all'),
+      ),
     );
     const canReassign = Boolean(bridge?.reassignConversation && realAccounts.length >= 2);
     const registerConvRow = (id: string, el: HTMLElement): void => {
@@ -235,6 +273,7 @@ export function createProjectDetailController(
       list.push(el);
     };
 
+    const accountIndexMap = state.hideAccountInfo ? buildUsageAccountIndexMap(state.value) : new Map<string, number>();
     const barPanel = buildProjectBarsPanel({
       w,
       compactNum,
@@ -251,6 +290,10 @@ export function createProjectDetailController(
       currentViewScope: state.value?.viewScope || '',
       reassignOpenId,
       reassignBusy,
+      hideAccountInfo: state.hideAccountInfo,
+      lang,
+      displayTitleByGroupId,
+      accountIndexMap,
       groupById,
       groupColorById,
       groupWrapById,
@@ -287,6 +330,11 @@ export function createProjectDetailController(
       donutState,
       registerConvRow,
     );
+    const donutBox = donutPanel.querySelector<HTMLElement>('.proj-donut-box');
+    if (donutBox) {
+      donutBox.style.width = '156px';
+      donutBox.style.height = '156px';
+    }
 
     const grid = createDomNode('div', 'proj-detail-grid');
     grid.append(barPanel, donutPanel);
@@ -312,7 +360,7 @@ export function createProjectDetailController(
       const group = groupById.get((el as HTMLElement).dataset.convId || '');
       if (group) {
         applyHighlight(group.id);
-        showTip(el, group.title, group);
+        showTip(el, displayTitleByGroupId.get(group.id) || group.title, group);
       }
     } else if (el.classList.contains('proj-subagent-row')) {
       const tip = subagentTipByKey.get((el as HTMLElement).dataset.subTipKey || '');
@@ -433,6 +481,8 @@ export function createProjectDetailController(
 
     const sig = [
       options.language.language,
+      state.hideAccountInfo ? '1' : '0',
+      state.projectOverview?.updatedAt ?? '',
       state.selectedProjectKey ?? '',
       state.projectDetailLoading ? '1' : '0',
       state.projectDetailError ?? '',
@@ -492,15 +542,26 @@ export function createProjectDetailController(
       const totalAll = detail.conversations.length;
       const totalMain = renderedGroups.length;
       const rangeLabel = detail.from === detail.to ? detail.from : `${detail.from}..${detail.to}`;
+      const projectIndexMap = state.hideAccountInfo
+        ? buildProjectIndexMap(state.projectOverview?.projects, state.value?.manualEntries)
+        : new Map<string, number>();
+      const displayProjectName = formatProjectDisplayName({
+        projectKey: detail.projectKey,
+        name: detail.projectName,
+        kind: detail.kind,
+        hideAccountInfo: state.hideAccountInfo,
+        projectIndexMap,
+        lang: options.language.language,
+      });
       summaryEl.textContent =
         totalAll > totalMain
           ? w(
-              `${detail.projectName} · ${rangeLabel} · ${totalMain} 个主会话（共 ${totalAll} 含子代理） · ${compactNum(detail.totalTokens)} Token`,
-              `${detail.projectName} · ${rangeLabel} · ${totalMain} main (${totalAll} total) · ${compactNum(detail.totalTokens)} Token`,
+              `${displayProjectName} · ${rangeLabel} · ${totalMain} 个主会话（共 ${totalAll} 含子代理） · ${compactNum(detail.totalTokens)} Token`,
+              `${displayProjectName} · ${rangeLabel} · ${totalMain} main (${totalAll} total) · ${compactNum(detail.totalTokens)} Token`,
             )
           : w(
-              `${detail.projectName} · ${rangeLabel} · ${totalMain} 个会话 · ${compactNum(detail.totalTokens)} Token`,
-              `${detail.projectName} · ${rangeLabel} · ${totalMain} sessions · ${compactNum(detail.totalTokens)} Token`,
+              `${displayProjectName} · ${rangeLabel} · ${totalMain} 个会话 · ${compactNum(detail.totalTokens)} Token`,
+              `${displayProjectName} · ${rangeLabel} · ${totalMain} sessions · ${compactNum(detail.totalTokens)} Token`,
             );
       renderLoaded(bodyEl);
     }

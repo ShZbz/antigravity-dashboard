@@ -7,6 +7,7 @@ import type {
   ProjectConversationDetail,
   ProjectUsageOverview,
   UsageAccountInfo,
+  UsageSummarySnapshot,
 } from './usage.ts';
 
 /**
@@ -30,6 +31,13 @@ export interface HostThemeConfig {
   mode?: HostThemeMode;
   dark?: HostThemeSeed;
   light?: HostThemeSeed;
+}
+
+/**
+ * Host privacy toggle state read from `<profile>/app_storage.json`.
+ */
+export interface HostPrivacyConfig {
+  hideAccountInfo: boolean;
 }
 
 /**
@@ -101,6 +109,7 @@ export type DeleteManualUsageRequest = DeleteManualUsagePayload | string;
 
 export interface SwitchAccountPayload extends ManualUsageScopeInput {
   id?: string;
+  includeSnapshot?: boolean;
 }
 
 /**
@@ -184,6 +193,7 @@ export interface SwitchAccountResponse {
   success?: boolean;
   active?: string;
   activeAccount?: string;
+  usage?: UsageSummarySnapshot | null;
   error?: string;
 }
 

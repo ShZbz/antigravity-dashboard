@@ -20,8 +20,10 @@ use crate::ledger::accounts::{
 };
 use crate::ledger::parser::{parse_ledger_doc_bytes, LedgerParseMode, StreamedRecord};
 use crate::ledger::summary_cache::{
+    allocate_persist_gen, enqueue_background_binary_persist, join_background_persist,
     load_binary_cache, persist_binary_cache, shrink_entries_map, CachedSummarySnapshot,
-    InMemLedgerCache, SummaryEntriesMap, LEDGER_CACHE_FILE, LEDGER_MEM_CACHE,
+    InMemLedgerCache, SummaryEntriesMap, ASYNC_PERSIST_MIN_ENTRIES, LEDGER_CACHE_FILE,
+    LEDGER_MEM_CACHE,
 };
 use crate::ledger::types::{
     date_ymd_hour_from_tz, deserialize_known_accounts, is_ledger_file_name, nn_i64, opt_non_empty,
@@ -55,7 +57,7 @@ pub struct LedgerSummaryQuery {
     pub dirty_rel_paths: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UsageBucketCountsOut {
     pub uncached: i64,
@@ -90,6 +92,7 @@ pub(crate) struct UsageDayBucketOut {
     pub users: BTreeMap<String, UsageUserBucketOut>,
     pub hours: [i64; 24],
     pub hour_requests: [i64; 24],
+    pub hour_models: BTreeMap<u8, BTreeMap<String, UsageBucketCountsOut>>,
     pub legacy_tokens: i64,
 }
 
@@ -126,6 +129,7 @@ pub(crate) struct UsageSummarySnapshotOut {
     pub today: String,
     pub today_hours: [i64; 24],
     pub today_hour_requests: [i64; 24],
+    pub today_hour_models: BTreeMap<u8, BTreeMap<String, UsageBucketCountsOut>>,
     pub days: Vec<UsageDayBucketOut>,
     pub models: Vec<String>,
     pub users: Vec<String>,
@@ -263,8 +267,8 @@ struct DirtyTask {
 struct AttributedRecord<'a> {
     rec: &'a PackedUsageRecord,
     is_legacy: bool,
-    user_key: String,
-    user_name: String,
+    user_key: &'a str,
+    user_name: &'a str,
 }
 
 fn compute_summary_snapshot_sig(query: &LedgerSummaryQuery) -> [u8; 32] {
@@ -345,58 +349,71 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     };
     let scan_scope_set: HashSet<&str> = scan_scopes.iter().map(String::as_str).collect();
 
-    let dirty_set: HashSet<String> = query
-        .dirty_rel_paths
-        .iter()
-        .map(|p| p.replace('\\', "/"))
-        .collect();
-    let has_dirty_hints = !dirty_set.is_empty();
+    let mut dirty_by_scope: HashMap<String, HashSet<String>> = HashMap::new();
+    for raw in &query.dirty_rel_paths {
+        let norm = raw.replace('\\', "/");
+        if let Some((scope_part, file_part)) = norm.split_once('/') {
+            dirty_by_scope
+                .entry(scope_part.to_string())
+                .or_default()
+                .insert(file_part.to_string());
+        }
+    }
 
     let cache_path = dir.join(LEDGER_CACHE_FILE);
-    let (bin_mtime_ns, bin_size) = read_cache_file_stamp(&cache_path);
-    let bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
+    let (mut bin_mtime_ns, mut bin_size) = read_cache_file_stamp(&cache_path);
+    let mut bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
 
     let mut scanned_scopes: Vec<(String, Vec<ScannedLedgerFile>)> =
         Vec::with_capacity(scan_scopes.len());
     for s in &scan_scopes {
         let scope_dir = dir.join(s);
-        let mut valid_files = Vec::new();
+        let scope_dirty = dirty_by_scope.get(s.as_str());
+        let mut files_meta: Vec<ScannedLedgerFile> = Vec::new();
         match fs::read_dir(&scope_dir) {
             Ok(rd) => {
                 for entry in rd {
                     let Ok(entry) = entry else {
                         return None;
                     };
-                    if let Some(name) = entry.file_name().to_str() {
-                        if is_ledger_file_name(name) {
-                            valid_files.push(name.to_string());
-                        }
+                    let os_name = entry.file_name();
+                    let Some(name_str) = os_name.to_str() else {
+                        continue;
+                    };
+                    if !is_ledger_file_name(name_str) {
+                        continue;
                     }
+                    let full_path = entry.path();
+                    let is_symlink = entry
+                        .file_type()
+                        .map(|ft| ft.is_symlink())
+                        .unwrap_or(false);
+                    let meta_res = if is_symlink {
+                        fs::metadata(&full_path)
+                    } else {
+                        entry.metadata()
+                    };
+                    let file_meta = match meta_res {
+                        Ok(m) => m,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(_) => return None,
+                    };
+                    let mtime_ns = mtime_ns_from_metadata(&file_meta)?;
+                    let file_size = file_meta.len();
+                    let is_dirty = scope_dirty.is_some_and(|set| set.contains(name_str));
+                    files_meta.push(ScannedLedgerFile {
+                        name: name_str.to_string(),
+                        path: full_path,
+                        mtime_ns,
+                        file_size,
+                        is_dirty,
+                    });
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
-        valid_files.sort();
-        let mut files_meta = Vec::with_capacity(valid_files.len());
-        for name in valid_files {
-            let full_path = scope_dir.join(&name);
-            let file_meta = match fs::metadata(&full_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
-            };
-            let mtime_ns = mtime_ns_from_metadata(&file_meta)?;
-            let file_size = file_meta.len();
-            let is_dirty = has_dirty_hints && dirty_set.contains(&format!("{s}/{name}"));
-            files_meta.push(ScannedLedgerFile {
-                name,
-                path: full_path,
-                mtime_ns,
-                file_size,
-                is_dirty,
-            });
-        }
+        files_meta.sort_by(|a, b| a.name.cmp(&b.name));
         scanned_scopes.push((s.clone(), files_meta));
     }
 
@@ -407,87 +424,196 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         scan_scope_set.contains(s) || all_scope_set.contains(s) || target_set.contains(s)
     };
 
-    let mut hot_mem: Option<(Arc<SummaryEntriesMap>, Vec<String>, Vec<String>)> = None;
+    let mut hot_mem: Option<(Arc<SummaryEntriesMap>, Vec<String>, Vec<String>, u64)> = None;
 
     if bin_stamp_valid {
-        let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_mut() {
-            if c.directory == query.directory
-                && c.bin_mtime_ns == bin_mtime_ns
-                && c.bin_size == bin_size
-            {
-                let (needs_retain, all_files_match) = if c.soft_released {
-                    let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
-                    let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                        let stamp_map = c.file_stamps.get(s.as_str());
-                        let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
-                        expected_len == files.len()
-                            && files.iter().all(|f| {
-                                !f.is_dirty
-                                    && stamp_map.and_then(|m| m.get(f.name.as_str()))
-                                        == Some(&(f.mtime_ns, f.file_size))
-                            })
-                    });
-                    (retain, files_ok)
-                } else {
-                    let retain = c.entries.keys().any(|&s_idx| {
-                        c.scope_pool
-                            .get(s_idx as usize)
-                            .is_none_or(|s| !scope_allowed(s))
-                    });
-                    let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                        let scope_entries = c
-                            .scope_pool
-                            .iter()
-                            .position(|x| x == s)
-                            .and_then(|idx| c.entries.get(&(idx as u16)));
-                        let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
-                        expected_len == files.len()
-                            && files.iter().all(|f| {
-                                !f.is_dirty
-                                    && scope_entries.and_then(|m| m.get(f.name.as_str())).is_some_and(
-                                        |e| e.mtime_ns == f.mtime_ns && e.file_size == f.file_size,
-                                    )
-                            })
-                    });
-                    (retain, files_ok)
-                };
+        let mut need_join_pending = false;
+        {
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = guard.as_mut() {
+                if c.directory == query.directory {
+                    let mut stamp_matches =
+                        c.bin_mtime_ns == bin_mtime_ns && c.bin_size == bin_size;
+                    if !stamp_matches && c.persist_pending {
+                        need_join_pending = true;
+                    } else if !stamp_matches && c.persist_gen > 0 {
+                        // Worker may have finished writing right between our initial stat and lock.
+                        let (re_mtime, re_size) = read_cache_file_stamp(&cache_path);
+                        if c.bin_mtime_ns == re_mtime && c.bin_size == re_size {
+                            bin_mtime_ns = re_mtime;
+                            bin_size = re_size;
+                            bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
+                            stamp_matches = true;
+                        }
+                    }
 
-                if !needs_retain && all_files_match && stamps_valid {
-                    if let Some(snap) = c.last_snapshot.as_mut() {
-                        if snap.snapshot_sig == snapshot_sig
-                            && snap.accounts_stamp == accounts_stamp
-                            && snap.ownership_stamp == ownership_stamp
-                            && snap.all_scopes == all_scopes
-                        {
-                            snap.snapshot.updated_at = updated_at;
-                            return serde_json::to_string(&snap.snapshot).ok();
+                    if stamp_matches {
+                        let (needs_retain, all_files_match) = if c.soft_released {
+                            let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
+                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
+                                let stamp_map = c.file_stamps.get(s.as_str());
+                                let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
+                                expected_len == files.len()
+                                    && files.iter().all(|f| {
+                                        !f.is_dirty
+                                            && stamp_map.and_then(|m| m.get(f.name.as_str()))
+                                                == Some(&(f.mtime_ns, f.file_size))
+                                    })
+                            });
+                            (retain, files_ok)
+                        } else {
+                            let retain = c.entries.keys().any(|&s_idx| {
+                                c.scope_pool
+                                    .get(s_idx as usize)
+                                    .is_none_or(|s| !scope_allowed(s))
+                            });
+                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
+                                let scope_entries = c
+                                    .scope_pool
+                                    .iter()
+                                    .position(|x| x == s)
+                                    .and_then(|idx| c.entries.get(&(idx as u16)));
+                                let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
+                                expected_len == files.len()
+                                    && files.iter().all(|f| {
+                                        !f.is_dirty
+                                            && scope_entries
+                                                .and_then(|m| m.get(f.name.as_str()))
+                                                .is_some_and(|e| {
+                                                    e.mtime_ns == f.mtime_ns
+                                                        && e.file_size == f.file_size
+                                                })
+                                    })
+                            });
+                            (retain, files_ok)
+                        };
+
+                        if !needs_retain && all_files_match && stamps_valid {
+                            if let Some(snap) = c.last_snapshot.as_mut() {
+                                if snap.snapshot_sig == snapshot_sig
+                                    && snap.accounts_stamp == accounts_stamp
+                                    && snap.ownership_stamp == ownership_stamp
+                                    && snap.all_scopes == all_scopes
+                                {
+                                    snap.snapshot.updated_at = updated_at;
+                                    return serde_json::to_string(&snap.snapshot).ok();
+                                }
+                            }
+                        }
+
+                        if !c.soft_released {
+                            hot_mem = Some((
+                                Arc::clone(&c.entries),
+                                c.model_pool.clone(),
+                                c.scope_pool.clone(),
+                                c.persist_gen,
+                            ));
                         }
                     }
                 }
+            }
+        }
 
-                if !c.soft_released {
-                    hot_mem = Some((
-                        Arc::clone(&c.entries),
-                        c.model_pool.clone(),
-                        c.scope_pool.clone(),
-                    ));
+        if need_join_pending {
+            join_background_persist();
+            let (re_mtime, re_size) = read_cache_file_stamp(&cache_path);
+            bin_mtime_ns = re_mtime;
+            bin_size = re_size;
+            bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
+            if bin_stamp_valid {
+                let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(c) = guard.as_mut() {
+                    if c.directory == query.directory
+                        && c.bin_mtime_ns == bin_mtime_ns
+                        && c.bin_size == bin_size
+                    {
+                        let (needs_retain, all_files_match) = if c.soft_released {
+                            let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
+                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
+                                let stamp_map = c.file_stamps.get(s.as_str());
+                                let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
+                                expected_len == files.len()
+                                    && files.iter().all(|f| {
+                                        !f.is_dirty
+                                            && stamp_map.and_then(|m| m.get(f.name.as_str()))
+                                                == Some(&(f.mtime_ns, f.file_size))
+                                    })
+                            });
+                            (retain, files_ok)
+                        } else {
+                            let retain = c.entries.keys().any(|&s_idx| {
+                                c.scope_pool
+                                    .get(s_idx as usize)
+                                    .is_none_or(|s| !scope_allowed(s))
+                            });
+                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
+                                let scope_entries = c
+                                    .scope_pool
+                                    .iter()
+                                    .position(|x| x == s)
+                                    .and_then(|idx| c.entries.get(&(idx as u16)));
+                                let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
+                                expected_len == files.len()
+                                    && files.iter().all(|f| {
+                                        !f.is_dirty
+                                            && scope_entries
+                                                .and_then(|m| m.get(f.name.as_str()))
+                                                .is_some_and(|e| {
+                                                    e.mtime_ns == f.mtime_ns
+                                                        && e.file_size == f.file_size
+                                                })
+                                    })
+                            });
+                            (retain, files_ok)
+                        };
+
+                        if !needs_retain && all_files_match && stamps_valid {
+                            if let Some(snap) = c.last_snapshot.as_mut() {
+                                if snap.snapshot_sig == snapshot_sig
+                                    && snap.accounts_stamp == accounts_stamp
+                                    && snap.ownership_stamp == ownership_stamp
+                                    && snap.all_scopes == all_scopes
+                                {
+                                    snap.snapshot.updated_at = updated_at;
+                                    return serde_json::to_string(&snap.snapshot).ok();
+                                }
+                            }
+                        }
+
+                        if !c.soft_released {
+                            hot_mem = Some((
+                                Arc::clone(&c.entries),
+                                c.model_pool.clone(),
+                                c.scope_pool.clone(),
+                                c.persist_gen,
+                            ));
+                        }
+                    }
                 }
             }
         }
     }
 
     let was_mem_hit = hot_mem.is_some();
-    let (mut cache_arc, mut model_interner, mut scope_interner, mut cache_dirty) = match hot_mem {
-        Some((arc, mpool, spool)) => (
+    let (
+        mut cache_arc,
+        mut model_interner,
+        mut scope_interner,
+        mut cache_dirty,
+        had_valid_bin,
+        mem_persist_gen,
+    ) = match hot_mem {
+        Some((arc, mpool, spool, pgen)) => (
             arc,
             StringPoolBuilder::from_pool(mpool),
             StringPoolBuilder::from_pool(spool),
             false,
+            bin_size.is_some() && bin_stamp_valid,
+            pgen,
         ),
         None => {
             let (map, m_builder, s_builder, dirty) = load_binary_cache(&cache_path);
-            (Arc::new(map), m_builder, s_builder, dirty)
+            (Arc::new(map), m_builder, s_builder, dirty, !dirty, 0)
         }
     };
 
@@ -613,58 +739,135 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     let model_pool = model_interner.into_pool();
     let scope_pool = scope_interner.into_pool();
 
-    let (cache_ok_for_mem, final_bin_mtime_ns, final_bin_size) = if cache_dirty {
-        let persisted = persist_binary_cache(dir, &cache_arc, &model_pool, &scope_pool);
-        let (new_mtime_ns, new_size) = read_cache_file_stamp(&cache_path);
-        let ok = persisted && (new_size.is_none() || new_mtime_ns.is_some());
-        let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if ok {
+    let total_entries: usize = cache_arc.values().map(|m| m.len()).sum();
+    let use_async_persist =
+        cache_dirty && had_valid_bin && total_entries >= ASYNC_PERSIST_MIN_ENTRIES;
+
+    let (cache_ok_for_mem, final_bin_mtime_ns, final_bin_size, final_persist_gen) =
+        if use_async_persist {
+            let persist_gen = allocate_persist_gen();
+            {
+                let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(InMemLedgerCache {
+                    directory: query.directory.clone(),
+                    bin_mtime_ns,
+                    bin_size,
+                    model_pool: model_pool.clone(),
+                    scope_pool: scope_pool.clone(),
+                    entries: Arc::clone(&cache_arc),
+                    file_stamps: HashMap::new(),
+                    soft_released: false,
+                    last_snapshot: None,
+                    persist_gen,
+                    persist_pending: true,
+                });
+            }
+            enqueue_background_binary_persist(
+                persist_gen,
+                query.directory.clone(),
+                Arc::clone(&cache_arc),
+                model_pool.clone(),
+                scope_pool.clone(),
+            );
+            (true, bin_mtime_ns, bin_size, persist_gen)
+        } else if cache_dirty {
+            join_background_persist();
+            let persisted = persist_binary_cache(dir, &cache_arc, &model_pool, &scope_pool);
+            let (new_mtime_ns, new_size) = read_cache_file_stamp(&cache_path);
+            let ok = persisted && (new_size.is_none() || new_mtime_ns.is_some());
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if ok {
+                *guard = Some(InMemLedgerCache {
+                    directory: query.directory.clone(),
+                    bin_mtime_ns: new_mtime_ns,
+                    bin_size: new_size,
+                    model_pool: model_pool.clone(),
+                    scope_pool: scope_pool.clone(),
+                    entries: Arc::clone(&cache_arc),
+                    file_stamps: HashMap::new(),
+                    soft_released: false,
+                    last_snapshot: None,
+                    persist_gen: 0,
+                    persist_pending: false,
+                });
+            } else if guard
+                .as_ref()
+                .is_some_and(|c| c.directory == query.directory)
+            {
+                *guard = None;
+            }
+            (ok, new_mtime_ns, new_size, 0)
+        } else if !was_mem_hit && bin_stamp_valid {
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(InMemLedgerCache {
                 directory: query.directory.clone(),
-                bin_mtime_ns: new_mtime_ns,
-                bin_size: new_size,
+                bin_mtime_ns,
+                bin_size,
                 model_pool: model_pool.clone(),
                 scope_pool: scope_pool.clone(),
                 entries: Arc::clone(&cache_arc),
                 file_stamps: HashMap::new(),
                 soft_released: false,
                 last_snapshot: None,
+                persist_gen: 0,
+                persist_pending: false,
             });
-        } else if guard
-            .as_ref()
-            .is_some_and(|c| c.directory == query.directory)
-        {
-            *guard = None;
-        }
-        (ok, new_mtime_ns, new_size)
-    } else if !was_mem_hit && bin_stamp_valid {
-        let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(InMemLedgerCache {
-            directory: query.directory.clone(),
-            bin_mtime_ns,
-            bin_size,
-            model_pool: model_pool.clone(),
-            scope_pool: scope_pool.clone(),
-            entries: Arc::clone(&cache_arc),
-            file_stamps: HashMap::new(),
-            soft_released: false,
-            last_snapshot: None,
-        });
-        (true, bin_mtime_ns, bin_size)
-    } else {
-        (bin_stamp_valid, bin_mtime_ns, bin_size)
-    };
+            (true, bin_mtime_ns, bin_size, 0)
+        } else {
+            (bin_stamp_valid, bin_mtime_ns, bin_size, mem_persist_gen)
+        };
 
     let cache_map = &*cache_arc;
     let multi_scope = scope_files.len() > 1;
-    let mut record_scopes: HashMap<&RecordId, Vec<u16>> = HashMap::new();
-    let mut parsed_entries: Vec<(&str, &str, &CachedFileEntry)> = Vec::new();
+    let use_bitmask_dedup = multi_scope && scope_pool.len() <= 64;
+
+    let mut total_records_all: usize = 0;
+    let mut total_target_records: usize = 0;
+    let mut target_files_count: usize = 0;
+    for (s_idx, s, files) in &scope_files {
+        let is_target = target_set.contains(s.as_str());
+        let Some(scope_entries) = cache_map.get(s_idx) else {
+            continue;
+        };
+        for name in files {
+            let Some(entry) = scope_entries.get(name.as_str()) else {
+                continue;
+            };
+            if !entry.unreadable {
+                let len = entry.records.len();
+                total_records_all = total_records_all.saturating_add(len);
+                if is_target {
+                    total_target_records = total_target_records.saturating_add(len);
+                    target_files_count += 1;
+                }
+            }
+        }
+    }
+
+    let mut record_scopes_mask: HashMap<&RecordId, u64> = if use_bitmask_dedup {
+        HashMap::with_capacity(total_records_all)
+    } else {
+        HashMap::new()
+    };
+    let mut record_scopes_vec: HashMap<&RecordId, Vec<u16>> =
+        if multi_scope && !use_bitmask_dedup {
+            HashMap::with_capacity(total_records_all)
+        } else {
+            HashMap::new()
+        };
+    let mut parsed_entries: Vec<(&str, &str, &CachedFileEntry)> =
+        Vec::with_capacity(target_files_count);
     let mut unreadable: i64 = 0;
 
     for (s_idx, s, files) in &scope_files {
         let is_target = target_set.contains(s.as_str());
         let Some(scope_entries) = cache_map.get(s_idx) else {
             continue;
+        };
+        let scope_bit = if use_bitmask_dedup {
+            1u64 << (*s_idx as u32)
+        } else {
+            0
         };
         for name in files {
             let Some(entry) = scope_entries.get(name.as_str()) else {
@@ -676,11 +879,15 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
                 }
                 continue;
             }
-            if multi_scope {
-                let mut seen_rids: HashSet<&RecordId> = HashSet::new();
+            if use_bitmask_dedup {
+                for r in &entry.records {
+                    *record_scopes_mask.entry(&r.id).or_insert(0) |= scope_bit;
+                }
+            } else if multi_scope {
+                let mut seen_rids: HashSet<&RecordId> = HashSet::with_capacity(entry.records.len());
                 for r in &entry.records {
                     if seen_rids.insert(&r.id) {
-                        let list = record_scopes.entry(&r.id).or_default();
+                        let list = record_scopes_vec.entry(&r.id).or_default();
                         if !list.contains(s_idx) {
                             list.push(*s_idx);
                         }
@@ -718,14 +925,31 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         format!("Account ({})", &s[..8.min(s.len())])
     };
 
-    let mut account_name_cache: HashMap<&str, String> = HashMap::new();
+    let mut account_name_cache: HashMap<&str, String> =
+        HashMap::with_capacity(scan_scopes.len() + owner_by_name.len());
     for s in &scan_scopes {
         account_name_cache.insert(s.as_str(), get_account_name(s));
     }
+    for owner_scope in owner_by_name.values() {
+        account_name_cache
+            .entry(owner_scope.as_str())
+            .or_insert_with(|| get_account_name(owner_scope));
+    }
+
+    let scope_bit_by_str: HashMap<&str, u64> = if use_bitmask_dedup {
+        scope_pool
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| (s.as_str(), 1u64 << (idx as u32)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut primary_scope_by_mask: HashMap<u64, Option<String>> = HashMap::new();
 
     let mut manual_entries: Vec<ManualUsageRecordOut> = Vec::new();
-    let mut seen_map: HashMap<&RecordId, usize> = HashMap::new();
-    let mut seen_vec: Vec<AttributedRecord<'_>> = Vec::new();
+    let mut seen_map: HashMap<&RecordId, usize> = HashMap::with_capacity(total_target_records);
+    let mut seen_vec: Vec<AttributedRecord<'_>> = Vec::with_capacity(total_target_records);
 
     for (s, file_name, entry) in parsed_entries {
         if let Some(m) = &entry.manual_meta {
@@ -753,9 +977,57 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             });
         }
         let explicit_owner = owner_by_name.get(file_name).map(|v| v.as_str());
+        let explicit_owner_bit = if use_bitmask_dedup {
+            explicit_owner
+                .and_then(|eo| scope_bit_by_str.get(eo).copied())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         for r in &entry.records {
-            let (is_duplicate, resolved_owner) = if multi_scope {
-                match record_scopes.get(&r.id) {
+            let (is_duplicate, resolved_owner) = if use_bitmask_dedup {
+                match record_scopes_mask.get(&r.id).copied() {
+                    Some(mask) if mask != 0 => {
+                        let dup = (mask & (mask - 1)) != 0;
+                        let ro = if explicit_owner_bit != 0 && (mask & explicit_owner_bit) != 0 {
+                            explicit_owner
+                        } else {
+                            None
+                        };
+                        if query.scope != "all" {
+                            if let Some(owner) = ro {
+                                if owner != s {
+                                    continue;
+                                }
+                            } else if dup {
+                                let primary = primary_scope_by_mask.entry(mask).or_insert_with(
+                                    || {
+                                        let scopes_list: Vec<String> = scope_files
+                                            .iter()
+                                            .filter(|(si, _, _)| {
+                                                (mask & (1u64 << (*si as u32))) != 0
+                                            })
+                                            .map(|(_, sc, _)| sc.clone())
+                                            .collect();
+                                        pick_primary_scope(
+                                            &scopes_list,
+                                            &meta,
+                                            &known_map,
+                                            &known_index,
+                                        )
+                                    },
+                                );
+                                if primary.as_deref() != Some(s) {
+                                    continue;
+                                }
+                            }
+                        }
+                        (dup, ro)
+                    }
+                    _ => (false, explicit_owner.filter(|&eo| eo == s)),
+                }
+            } else if multi_scope {
+                match record_scopes_vec.get(&r.id) {
                     Some(scope_idxs) => {
                         let dup = scope_idxs.len() > 1;
                         let ro = explicit_owner.filter(|&eo| {
@@ -797,14 +1069,14 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             } else {
                 effective_owner.unwrap_or(s)
             };
-            let resolve_name = |k: &str| -> String {
+            let resolve_name = |k: &str| -> &str {
                 if k == "legacy" {
-                    LEGACY_DISPLAY_NAME.to_string()
+                    LEGACY_DISPLAY_NAME
                 } else {
                     account_name_cache
                         .get(k)
-                        .cloned()
-                        .unwrap_or_else(|| get_account_name(k))
+                        .map(String::as_str)
+                        .unwrap_or(LEGACY_DISPLAY_NAME)
                 }
             };
 
@@ -816,14 +1088,14 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
                     seen_vec[idx] = AttributedRecord {
                         rec: r,
                         is_legacy: is_legacy || r.is_legacy(),
-                        user_key: user_key_str.to_string(),
+                        user_key: user_key_str,
                         user_name: resolve_name(user_key_str),
                     };
                 } else if r_sum == prev_sum && effective_owner == Some(s) && prev.is_legacy {
                     seen_vec[idx] = AttributedRecord {
                         rec: r,
                         is_legacy: false,
-                        user_key: s.to_string(),
+                        user_key: s,
                         user_name: resolve_name(s),
                     };
                 }
@@ -833,7 +1105,7 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
                 seen_vec.push(AttributedRecord {
                     rec: r,
                     is_legacy: is_legacy || r.is_legacy(),
-                    user_key: user_key_str.to_string(),
+                    user_key: user_key_str,
                     user_name: resolve_name(user_key_str),
                 });
             }
@@ -843,7 +1115,7 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     let mut daily: BTreeMap<u32, UsageDayBucketOut> = BTreeMap::new();
     let mut models_set: HashSet<u16> = HashSet::new();
     let mut users_order: Vec<String> = Vec::new();
-    let mut users_seen: HashSet<String> = HashSet::new();
+    let mut users_seen: HashSet<&str> = HashSet::new();
     let mut unknown_tokens: i64 = 0;
     let mut unknown_requests: i64 = 0;
     let mut partial_requests: i64 = 0;
@@ -852,9 +1124,8 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     for attr in &seen_vec {
         let r = attr.rec;
         models_set.insert(r.model_idx);
-        if !users_seen.contains(attr.user_key.as_str()) {
-            users_seen.insert(attr.user_key.clone());
-            users_order.push(attr.user_key.clone());
+        if users_seen.insert(attr.user_key) {
+            users_order.push(attr.user_key.to_string());
         }
         let token_sum = r.sum();
         if attr.is_legacy {
@@ -875,6 +1146,7 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             query.tz_transitions.as_deref(),
             r.at,
         )?;
+        let model_name = model_pool.get(r.model_idx as usize)?.as_str();
         let ymd_key = pack_ymd(y, m, d);
         let day = daily.entry(ymd_key).or_insert_with(|| UsageDayBucketOut {
             date: format_date_ymd(y, m, d),
@@ -882,17 +1154,38 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             users: BTreeMap::new(),
             hours: [0; 24],
             hour_requests: [0; 24],
+            hour_models: BTreeMap::new(),
             legacy_tokens: 0,
         });
         if hour < 24 {
             day.hours[hour] = day.hours[hour].saturating_add(token_sum);
             day.hour_requests[hour] += 1;
+            let hm_map = day.hour_models.entry(hour as u8).or_default();
+            let hmb = if let Some(existing) = hm_map.get_mut(model_name) {
+                existing
+            } else {
+                hm_map
+                    .entry(model_name.to_string())
+                    .or_insert(UsageBucketCountsOut {
+                        uncached: 0,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 0,
+                        total: 0,
+                        requests: 0,
+                    })
+            };
+            hmb.uncached = hmb.uncached.saturating_add(nn_i64(r.uncached));
+            hmb.cache_read = hmb.cache_read.saturating_add(nn_i64(r.cache_read));
+            hmb.cache_write = hmb.cache_write.saturating_add(nn_i64(r.cache_write));
+            hmb.output = hmb.output.saturating_add(nn_i64(r.output));
+            hmb.total = hmb.total.saturating_add(token_sum);
+            hmb.requests += 1;
         }
         if attr.is_legacy {
             day.legacy_tokens = day.legacy_tokens.saturating_add(token_sum);
         }
 
-        let model_name = model_pool.get(r.model_idx as usize)?.as_str();
         let mb = if let Some(existing) = day.models.get_mut(model_name) {
             existing
         } else {
@@ -914,14 +1207,14 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         mb.total = mb.total.saturating_add(token_sum);
         mb.requests += 1;
 
-        let ub = if let Some(existing) = day.users.get_mut(attr.user_key.as_str()) {
+        let ub = if let Some(existing) = day.users.get_mut(attr.user_key) {
             existing
         } else {
             day.users
-                .entry(attr.user_key.clone())
+                .entry(attr.user_key.to_string())
                 .or_insert_with(|| UsageUserBucketOut {
-                    name: attr.user_name.clone(),
-                    user_key: attr.user_key.clone(),
+                    name: attr.user_name.to_string(),
+                    user_key: attr.user_key.to_string(),
                     is_legacy: attr.is_legacy,
                     uncached: 0,
                     cache_read: 0,
@@ -983,6 +1276,11 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         .find(|d| d.date == query.today)
         .map(|d| d.hour_requests)
         .unwrap_or([0; 24]);
+    let today_hour_models = days
+        .iter()
+        .find(|d| d.date == query.today)
+        .map(|d| d.hour_models.clone())
+        .unwrap_or_default();
 
     let mut users_summary: BTreeMap<String, UsageUserBucketOut> = BTreeMap::new();
     for day in &days {
@@ -1091,6 +1389,7 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         today: query.today,
         today_hours,
         today_hour_requests,
+        today_hour_models,
         days,
         models,
         users: users_order,
@@ -1118,8 +1417,8 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = guard.as_mut() {
             if c.directory == query.directory
-                && c.bin_mtime_ns == final_bin_mtime_ns
-                && c.bin_size == final_bin_size
+                && ((c.bin_mtime_ns == final_bin_mtime_ns && c.bin_size == final_bin_size)
+                    || (final_persist_gen != 0 && c.persist_gen == final_persist_gen))
             {
                 c.last_snapshot = Some(CachedSummarySnapshot {
                     snapshot_sig,

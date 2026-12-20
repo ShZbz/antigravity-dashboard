@@ -1,11 +1,9 @@
-import type { RuntimeBridgeApi, UsageSummarySnapshot } from '../../contracts/index.ts';
+import type { RuntimeBridgeApi } from '../../contracts/index.ts';
 import { createEl } from '../../shared/dom.ts';
 import { compact } from '../../shared/format.ts';
-import { calculateModelsMapCost, formatCurrency } from '../../shared/pricing.ts';
-import { FONT_POPOVER_CSS } from '../shared/font-popover.ts';
+import { formatCurrency } from '../../shared/pricing.ts';
+import { FONT_CONTROL_CSS } from '../shared/font-popover.ts';
 import { scopedSpectrumCss } from '../theme/palettes.ts';
-import { startOfWeek, type UsageDayIndex } from './aggregator.ts';
-import { computeKpiTrends, renderKpiSparklineSvg } from './kpi-sparkline.ts';
 import baseCss from './usage.css';
 import sectionsCss from './usage-sections.css';
 import type { UsagePalette } from './palette.ts';
@@ -29,8 +27,86 @@ const FULLPAGE_HOST_STYLE =
 const FULLPAGE_DIALOG_STYLE =
   'box-sizing:border-box;overflow:hidden;visibility:visible;padding:0;border:0;background:var(--pulse-background);color:var(--pulse-foreground);box-shadow:none';
 
-const PAGE_MARKUP =
-  '<header class="top"><div><div class="eyebrow">ANTIGRATIVE DASHBOARD</div><h1 id="title"></h1><div class="sub"><span class="live-dot"></span><span id="subtitle"></span></div></div><div class="top-controls"><div class="actions"><button id="locale" type="button" class="action-pill" aria-label="Language"><span id="locale-label" class="locale-label"><span class="locale-opt" data-loc="zh">ZH</span><span class="locale-sep">/</span><span class="locale-opt" data-loc="en">EN</span></span></button><button id="refresh" type="button" aria-label="Refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 7a5 5 0 1 0-1.3 4.4M13 3v4H9"/></svg></button><button id="font-settings" type="button" class="font-trigger" aria-label="Font size settings"><span>Aa</span></button><button id="pricing-settings" type="button" class="action-pill pricing-pill" aria-label="API pricing settings"><span id="pricing-sym" class="pricing-sym">$</span><span id="pricing-code" class="pricing-code">USD</span></button><button id="close" type="button" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div><button id="add-manual" type="button" class="btn-manual" aria-label="Add manual usage"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span id="add-manual-label">录入远程用量</span></button></div></header><div class="tabs-bar"><nav class="tabs" role="tablist"><button id="overview-tab" role="tab" aria-controls="overview"></button><button id="details-tab" role="tab" aria-controls="details"></button></nav><div class="tabs-right"><span id="account-switcher-slot"></span><div id="style-switcher" class="style-switcher" role="group" aria-label="Theme style"><button id="style-opt-native" type="button" class="style-btn" data-theme-style="native" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor" stroke="none"/></svg></button><button id="style-opt-spectrum" type="button" class="style-btn" data-theme-style="spectrum" aria-pressed="true"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.4V8H1.4C5.1 7.5 7.5 5.1 8 1.4Z" fill="#4285f4" stroke="none"/><path d="M8 1.4C8.5 5.1 10.9 7.5 14.6 8H8V1.4Z" fill="#34a853" stroke="none"/><path d="M14.6 8C10.9 8.5 8.5 10.9 8 14.6V8H14.6Z" fill="#fbbc04" stroke="none"/><path d="M8 14.6C7.5 10.9 5.1 8.5 1.4 8H8V14.6Z" fill="#ea4335" stroke="none"/></svg></button></div></div></div><div class="totals" id="totals"></div><section id="usage-waiting" class="usage-waiting" role="status" hidden></section><section id="overview" role="tabpanel"><div id="overview-insights" class="ov-insights"></div><div class="heat-card"><div class="section-head"><div><h2 id="activity-title"></h2><div class="muted" id="heat-sub"></div></div><div class="chart-controls"><div class="seg" id="heat-metric-controls"><button type="button" data-heat-metric="tokens"></button><button type="button" data-heat-metric="cost"></button></div><div class="seg" id="heat-controls"><button data-heat="day"></button><button data-heat="week"></button></div><div class="year-picker"><button id="year" type="button" class="year-trigger" aria-label="Year" aria-haspopup="listbox" aria-controls="year-menu" aria-expanded="false"><span id="year-label"></span><svg class="year-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="year-menu" class="year-menu" role="listbox" aria-label="Year" popover="manual"></div></div></div></div><div class="heat-wrap"><div class="calendar"><div class="months" id="months"></div><div class="heat-row"><div class="weekdays" id="weekdays"></div><div class="heat" id="heat"></div></div></div></div><div class="heat-footer"><span id="heat-summary"></span><div class="scale"><span id="less"></span><i class="swatch"></i><i class="swatch" data-level="1"></i><i class="swatch" data-level="2"></i><i class="swatch" data-level="3"></i><i class="swatch" data-level="4"></i><span id="more"></span></div></div><div class="selected"><div class="selected-main"><div class="selected-title-row"><span class="selection-badge-icon" aria-hidden="true"></span><div class="title" id="selection-title"></div></div><span class="muted" id="selection-value"></span><div id="selection-models" class="selection-models"></div></div><button id="selection-details"></button></div></div></section><section id="details" role="tabpanel" hidden><div class="detail-surface-card"><div class="section-head"><div class="detail-heading-group"><div class="detail-picker-row"><div class="picker" id="dim-picker"><button id="dim-trigger" type="button" class="picker-trigger" aria-haspopup="listbox" aria-controls="dim-menu" aria-expanded="false"><span id="dim-label"></span><svg class="picker-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="dim-menu" class="picker-menu" role="listbox" popover="manual"></div></div><div class="picker" id="model-view-picker"><button id="model-view-trigger" type="button" class="mode-toggle-btn" aria-pressed="false"><span id="model-view-label"></span><svg class="mode-swap-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13"/></svg></button></div><span id="project-scope-note" class="project-scope-note" hidden></span></div><div id="detail-summary-row" class="detail-summary-row"></div></div><div class="chart-controls"><div class="range"><button id="previous" aria-label="Previous">‹</button><strong id="range-label"></strong><button id="next" aria-label="Next">›</button></div><div id="custom-range-controls" class="custom-range-controls" hidden></div><div class="seg" id="period-controls"><button data-period="day"></button><button data-period="week"></button><button data-period="month"></button><button data-period="custom"></button></div></div></div><div class="legend" id="legend"></div><div class="chart-y-head"><button id="chart-metric-trigger" type="button" class="mode-toggle-btn chart-y-toggle" aria-pressed="false"><span id="chart-metric-label"></span><svg class="mode-swap-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13"/></svg></button></div><div class="chart-wrap"><div class="chart"><div class="axis" id="axis"></div><div class="plot" id="plot"></div></div></div><div class="chart-x-foot"><span id="chart-x-title" class="chart-x-title"></span></div></div><div class="hourly-section" id="hourly-section"><div class="hourly-header"><button id="hourly-toggle" type="button" class="hourly-toggle" aria-expanded="false"><span id="hourly-toggle-title"></span><span id="hourly-title"></span><span id="hourly-subtitle" class="muted"></span><svg class="hourly-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div class="hourly-mode-seg" id="hourly-mode-controls"><button id="hourly-mode-combined" type="button" data-hourly-mode="combined"></button><button id="hourly-mode-today" type="button" data-hourly-mode="today"></button></div></div><div id="hourly-content" class="hourly-content" hidden><div class="hourly-chart-wrap" id="hourly-chart"></div></div></div><section class="project-detail-section" id="project-detail-section" hidden></section><div class="detail-surface-card detail-table-card"><div class="table-wrap"><table class="table"><thead><tr id="table-head"></tr></thead><tbody id="table-body"></tbody></table></div></div><div class="manual-section" id="manual-section"><div class="section-head"><h2 id="manual-title"></h2></div><div class="table-wrap"><table class="table" id="manual-table"><thead><tr id="manual-table-head"></tr></thead><tbody id="manual-table-body"></tbody></table></div></div></section><div id="manual-modal" class="modal-layer" hidden></div><div class="alert" id="alert" hidden><svg class="alert-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.3 13H1.7Z"/><path d="M8 6.2v3.3M8 11.4v.4"/></svg><span id="alert-text"></span></div><footer class="footer"><span id="coverage"></span><span id="timezone"></span></footer><div class="tip" id="tip" role="status" popover="manual" hidden></div>';
+const SWAP_ICON_SVG =
+  '<svg class="mode-swap-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13"/></svg>';
+
+const PAGE_MARKUP = [
+  '<header class="top-header">',
+  '<div class="brand-group">',
+  '<div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>',
+  '<h1 id="title" class="brand-title"></h1>',
+  '<span class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="subtitle"></span></span>',
+  '</div>',
+  '<nav class="seg header-tabs" role="tablist">',
+  '<button id="overview-tab" type="button" role="tab" aria-controls="overview" aria-selected="true"></button>',
+  '<button id="details-tab" type="button" role="tab" aria-controls="details" aria-selected="false"></button>',
+  '</nav>',
+  '<div class="header-right">',
+  '<span id="account-switcher-slot"></span>',
+  '<button id="refresh" type="button" class="icon-btn" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg></button>',
+  '<button id="settings-trigger" type="button" class="icon-btn" aria-label="Settings" aria-expanded="false" aria-controls="settings-popover"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>',
+  '<button id="close" type="button" class="icon-btn" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>',
+  '</div>',
+  '</header>',
+  '<section id="usage-waiting" class="usage-waiting" role="status" hidden></section>',
+  '<section id="overview" class="view-panel overview-stack" role="tabpanel">',
+  '<section id="totals" class="surface-sculpted hero-split"><div id="spotlight-pane" class="spotlight-pane"></div><div id="switcher-stack" class="switcher-stack"></div></section>',
+  '<section id="overview-insights" class="surface-sculpted trend-card">',
+  '<div class="section-head"><div class="head-left"><h2 id="ov-trend-title" class="section-title"></h2><span id="ov-trend-summary" class="head-meta"></span><button id="ov-pricing-badge" type="button" class="mini-pill-btn ov-pricing-badge"></button></div><div class="head-right"><div id="ov-trend-metric-seg" class="seg seg-sm" role="group"><button type="button" data-trend-metric="tokens" aria-pressed="true"></button><button type="button" data-trend-metric="cost" aria-pressed="false"></button></div><div id="ov-range-controls" class="seg seg-sm" role="group"><button type="button" data-ov-range="30d" aria-pressed="true"></button><button type="button" data-ov-range="month" aria-pressed="false"></button><button type="button" data-ov-range="all" aria-pressed="false"></button></div></div></div>',
+  '<div id="ov-trend-stage" class="trend-stage"><div id="ov-peak-pill" class="peak-pill" hidden></div><div id="ov-spark-bars" class="trend-bars"></div><svg id="ov-trend-spline" class="trend-spline-svg" viewBox="0 0 1000 86" preserveAspectRatio="none" aria-hidden="true"></svg></div>',
+  '<div id="ov-trend-axis" class="trend-axis"></div>',
+  '<div class="trend-foot"><div id="ov-trend-foot-stats" class="trend-foot-stats"></div><span id="ov-trend-hint" class="trend-hint"></span></div>',
+  '</section>',
+  '<section id="bottom-split" class="bottom-split">',
+  '<div id="models-col" class="models-col">',
+  '<div class="models-col-top">',
+  '<div class="section-head"><div class="head-left"><h2 id="ov-models-title" class="section-title"></h2><span id="ov-model-period-tag" class="period-tag"></span><span id="ov-locked-chip" class="locked-day-chip" hidden><span id="ov-locked-label"></span><button id="ov-locked-clear" type="button" class="chip-x" aria-label="Clear filter">×</button></span></div><div id="ov-model-sort-seg" class="seg seg-sm" role="group"><button type="button" data-ov-model-sort="tokens" aria-pressed="true"></button><button type="button" data-ov-model-sort="cost" aria-pressed="false"></button></div></div>',
+  '<div id="ov-model-ribbon" class="model-ribbon"></div>',
+  '<div id="ov-top-models" class="model-list"></div>',
+  '</div>',
+  '<div class="col-foot"><span id="ov-model-foot-text" class="col-foot-text"></span><button id="ov-jump-details" type="button" class="jump-day-btn" hidden></button></div>',
+  '</div>',
+  '<div class="split-divider" aria-hidden="true"></div>',
+  '<div id="heat-col" class="heat-col">',
+  '<div class="heat-col-top">',
+  '<div class="section-head"><div class="head-left"><h2 id="heat-title" class="section-title"></h2></div><div class="head-right">',
+  `<button id="heat-metric-toggle" type="button" class="mini-pill-btn metric-swap-btn" aria-pressed="false"><span id="heat-metric-label"></span>${SWAP_ICON_SVG}</button>`,
+  '<div id="heat-granularity-controls" class="seg seg-sm" role="group"><button type="button" data-heat="day" aria-pressed="true"></button><button type="button" data-heat="week" aria-pressed="false"></button></div>',
+  '<div class="year-picker"><button id="year" type="button" class="mini-pill-btn year-trigger" aria-label="Year" aria-haspopup="listbox" aria-controls="year-menu" aria-expanded="false"><span id="year-label"></span><svg class="year-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="year-menu" class="year-menu" role="listbox" aria-label="Year" popover="manual"></div></div>',
+  '<button id="heat-expand" type="button" class="mini-pill-btn" aria-expanded="false"><span id="heat-expand-label"></span></button>',
+  '</div></div>',
+  '<div id="heat-day-stage" class="heat-stage"><div id="heat-months" class="heat-months"></div><div class="heat-body"><div id="heat-weekdays" class="heat-weekdays"></div><div id="heat" class="heat-grid"></div></div></div>',
+  '<div id="heat-week-stage" class="week-matrix" hidden></div>',
+  '<div class="heat-legend-row"><div class="heat-pager-left"><div id="heat-nav-group" class="heat-nav-group"><button id="heat-prev" type="button" class="heat-icon-btn-xs" aria-label="Earlier"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg></button><button id="heat-next" type="button" class="heat-icon-btn-xs" aria-label="Later"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button></div><button id="heat-reset" type="button" class="heat-icon-btn-xs" hidden aria-label="Latest"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.5V6h3.5"/></svg></button><span id="heat-legend-hint"></span></div><div class="heat-scale"><span id="less"></span><i class="swatch"></i><i class="swatch" data-level="1"></i><i class="swatch" data-level="2"></i><i class="swatch" data-level="3"></i><i class="swatch" data-level="4"></i><span id="more"></span></div></div>',
+  '</div>',
+  '<div class="col-foot"><span id="selection-value" class="col-foot-text"></span><button id="selection-details" type="button" class="text-link"></button></div>',
+  '</div>',
+  '</section>',
+  '</section>',
+  '<section id="details" class="view-panel details-stack" role="tabpanel" hidden>',
+  '<div class="surface-sculpted details-main-card">',
+  '<div class="details-top-row">',
+  '<div class="detail-picker-row"><div class="picker" id="dim-picker"><button id="dim-trigger" type="button" class="mini-pill-btn picker-trigger" aria-haspopup="listbox" aria-controls="dim-menu" aria-expanded="false"><span id="dim-label"></span><svg class="picker-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="dim-menu" class="picker-menu" role="listbox" popover="manual"></div></div>',
+  `<div class="picker" id="model-view-picker"><button id="model-view-trigger" type="button" class="mini-pill-btn mode-toggle-btn" aria-pressed="false"><span id="model-view-label"></span>${SWAP_ICON_SVG}</button></div>`,
+  '<span id="project-scope-note" class="project-scope-note" hidden></span></div>',
+  '<div class="chart-controls"><div class="range"><button id="previous" type="button" class="heat-icon-btn" aria-label="Previous">‹</button><strong id="range-label"></strong><button id="next" type="button" class="heat-icon-btn" aria-label="Next">›</button></div><div id="custom-range-controls" class="custom-range-controls" hidden></div><div class="seg seg-sm" id="period-controls"><button type="button" data-period="day"></button><button type="button" data-period="week"></button><button type="button" data-period="month"></button><button type="button" data-period="custom"></button></div></div>',
+  '</div>',
+  '<div id="detail-summary-row" class="detail-summary-row details-summary-line"><span id="details-sub"></span></div>',
+  '<div class="legend" id="legend"></div>',
+  `<div class="chart-y-bar"><button id="chart-metric-trigger" type="button" class="mini-pill-btn metric-swap-btn" aria-pressed="false"><span id="chart-metric-label"></span>${SWAP_ICON_SVG}</button></div>`,
+  '<div class="chart-wrap"><div class="chart"><div class="axis" id="axis"></div><div class="plot" id="plot"></div></div></div>',
+  '<div class="chart-x-foot"><span id="chart-x-title" class="chart-x-title"></span></div>',
+  '</div>',
+  '<div class="hourly-strip" id="hourly-section"><div class="hourly-bar-head"><button id="hourly-toggle" type="button" class="hourly-toggle" aria-expanded="false"><span id="hourly-toggle-title"></span><span id="hourly-title"></span><span id="hourly-meta" class="muted"></span><span id="hourly-subtitle" class="muted"></span><svg class="hourly-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div class="seg seg-sm hourly-mode-seg" id="hourly-mode-controls"><button id="hourly-mode-combined" type="button" data-hourly-mode="combined"></button><button id="hourly-mode-today" type="button" data-hourly-mode="today"></button></div></div><div id="hourly-collapse" class="hourly-collapse"><div class="hourly-collapse-inner"><div id="hourly-content" class="hourly-content"><div class="hourly-chart-wrap" id="hourly-chart"></div></div></div></div></div>',
+  '<section class="project-detail-section" id="project-detail-section" hidden></section>',
+  '<div class="open-table-section"><div class="table-wrap"><table class="table detail-table"><thead><tr id="table-head"></tr></thead><tbody id="table-body"></tbody></table></div></div>',
+  '<div class="manual-section" id="manual-section"><div class="section-head"><h2 id="manual-title" class="section-title"></h2></div><div class="table-wrap"><table class="table detail-table" id="manual-table"><thead><tr id="manual-table-head"></tr></thead><tbody id="manual-table-body"></tbody></table></div></div>',
+  '</section>',
+  '<div id="manual-modal" class="modal-layer" hidden></div>',
+  '<footer class="modal-footer footer"><div class="footer-left"><span id="coverage"></span><button id="alert" type="button" class="warn-chip" aria-expanded="false" aria-controls="alert-popover" hidden><span class="amber-dot" aria-hidden="true"></span><span id="alert-label"></span></button></div><span id="timezone"></span></footer>',
+  '<div id="alert-popover" class="alert-popover" popover="manual" role="dialog"><div id="alert-text" class="alert-popover-body"></div></div>',
+  '<div class="tip" id="tip" role="status" popover="manual" hidden></div>',
+].join('');
 
 const INTRO_MARKUP =
   '<div class="intro-heading"><span class="intro-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 2 10 2 10 0V4M3 8c0 2 10 2 10 0"/></svg></span><h2 id="usage-intro-title"></h2></div><div class="intro-copy"><p id="usage-intro-history"></p><p id="usage-intro-scope"></p><p id="usage-intro-storage"></p></div><div class="intro-bottom"><span id="usage-intro-error" role="status"></span><button id="usage-intro-done" type="button"></button></div>';
@@ -80,8 +156,8 @@ export function mountUsageDomShell(options: UsageDashboardOptions, state: UsageM
   root.append(backdrop);
 
   const css = document.createElement('style');
-  // Keep usage.css after usage-sections.css so its @media responsive and reduced-motion rules are not overridden.
-  css.textContent = `${scopedSpectrumCss('.page')}\n${sectionsCss}\n${baseCss}\n${FONT_POPOVER_CSS}`;
+  // Keep usage.css after usage-sections.css so its [hidden], responsive, and reduced-motion rules win.
+  css.textContent = `${scopedSpectrumCss('.page')}\n${sectionsCss}\n${baseCss}\n${FONT_CONTROL_CSS}`;
   view.append(css);
 
   const page = document.createElement('div');
@@ -101,15 +177,41 @@ export function mountUsageDomShell(options: UsageDashboardOptions, state: UsageM
   }
   view.append(page);
 
-  const accSelect = createEl('select', { id: 'account-switcher', class: 'account-switcher', 'aria-label': 'Account', hidden: true });
-  page.querySelector('#account-switcher-slot')?.replaceWith(accSelect);
+  const accPicker = createEl('div', {
+    id: 'account-picker',
+    class: 'account-picker',
+    hidden: true,
+  });
+  const accTrigger = createEl('button', {
+    id: 'account-switcher',
+    type: 'button',
+    class: 'account-switcher',
+    'aria-label': 'Account',
+    'aria-haspopup': 'listbox',
+    'aria-controls': 'account-menu',
+    'aria-expanded': 'false',
+    hidden: true,
+  });
+  setMarkup(
+    accTrigger,
+    '<span id="account-switcher-icon" class="account-trigger-icon" aria-hidden="true"></span><span id="account-switcher-label" class="account-switcher-label"></span><svg class="account-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>',
+  );
+  const accMenu = createEl('div', {
+    id: 'account-menu',
+    class: 'account-menu',
+    role: 'listbox',
+    'aria-label': 'Account',
+    popover: 'manual',
+  });
+  accPicker.append(accTrigger, accMenu);
+  page.querySelector('#account-switcher-slot')?.replaceWith(accPicker);
   page.querySelector('#custom-range-controls')?.append(
     createEl('input', { type: 'date', id: 'custom-start', 'aria-label': 'Start date' }),
     createEl('span', { text: '–' }),
     createEl('input', { type: 'date', id: 'custom-end', 'aria-label': 'End date' }),
   );
 
-  buildManualModalDom(page);
+  // Lazy-mount manual & pricing modal contents on first open to minimize initial DOM nodes & startup latency.
   page.querySelector('#manual-modal')?.after(
     createEl('dialog', {
       id: 'pricing-modal',
@@ -124,7 +226,7 @@ export function mountUsageDomShell(options: UsageDashboardOptions, state: UsageM
   intro.hidden = true;
   intro.setAttribute('aria-labelledby', 'usage-intro-title');
   setMarkup(intro, INTRO_MARKUP);
-  page.querySelector('.top')?.after(intro);
+  page.querySelector('.top-header')?.after(intro);
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string): T | null => view.getElementById(id) as T | null;
   const text = (id: string, value: string): void => {
@@ -153,10 +255,14 @@ export function mountUsageDomShell(options: UsageDashboardOptions, state: UsageM
   };
 }
 
-function buildManualModalDom(page: HTMLElement): void {
+export function buildManualModalDom(page: HTMLElement): void {
   const modalCard = createEl('div', { class: 'modal-card' });
   const manualForm = createEl('form', { class: 'modal-form', id: 'manual-form' });
-  const makeField = (rowAttrs: Record<string, string | boolean | null | undefined>, lblId: string, inputNode: HTMLElement) => {
+  const makeField = (
+    rowAttrs: Record<string, string | boolean | null | undefined>,
+    lblId: string,
+    inputNode: HTMLElement,
+  ) => {
     const row = createEl('div', rowAttrs);
     row.append(createEl('label', { for: inputNode.id, id: lblId }), inputNode);
     return row;
@@ -164,10 +270,17 @@ function buildManualModalDom(page: HTMLElement): void {
   const accRow = makeField({ class: 'form-row', id: 'manual-account-row' }, 'lbl-account', createEl('select', { id: 'manual-account' }));
   const projRow = makeField({ class: 'form-row' }, 'lbl-project', createEl('input', { type: 'text', id: 'manual-project', required: true }));
   const dtRow = makeField({ class: 'form-row' }, 'lbl-datetime', createEl('input', { type: 'datetime-local', id: 'manual-datetime', required: true }));
-  const modelRow = makeField({ class: 'form-row' }, 'lbl-model', createEl('input', { type: 'text', id: 'manual-model', list: 'manual-model-list', required: true }));
+  const modelRow = makeField(
+    { class: 'form-row' },
+    'lbl-model',
+    createEl('input', { type: 'text', id: 'manual-model', list: 'manual-model-list', required: true }),
+  );
   modelRow.append(createEl('datalist', { id: 'manual-model-list' }));
   const twoCol = createEl('div', { class: 'form-row two-col' });
-  for (const [fid, lid] of [['manual-prompt', 'lbl-prompt'], ['manual-completion', 'lbl-completion']]) {
+  for (const [fid, lid] of [
+    ['manual-prompt', 'lbl-prompt'],
+    ['manual-completion', 'lbl-completion'],
+  ]) {
     const cell = createEl('div');
     cell.append(createEl('label', { for: fid, id: lid }), createEl('input', { type: 'number', id: fid, min: '0', required: true }));
     twoCol.append(cell);
@@ -185,7 +298,7 @@ function buildManualModalDom(page: HTMLElement): void {
 }
 
 export function renderOnboardingGuide(ctx: UsageDomContext, palette: UsagePalette): void {
-  const { options, state, intro, $, text, w, view, dialog } = ctx;
+  const { options, state, intro, $, text, w } = ctx;
   const replayGuide = (window as UsageWindow).__agPulseUsageGuidePreview === true;
   const signature = `${options.language.language}|${palette.themeSignature(ctx.root.host)}`;
   if (replayGuide && signature !== state.guideSignature) {
@@ -223,198 +336,4 @@ export function renderOnboardingGuide(ctx: UsageDomContext, palette: UsagePalett
     doneBtn.disabled = state.guideSaving;
     doneBtn.setAttribute('aria-busy', String(state.guideSaving));
   }
-  void view;
-  void dialog;
-}
-
-interface KpiPeriodCost {
-  costUsd: number;
-  requests: number;
-  hasUnpriced: boolean;
-  hasPriced: boolean;
-}
-
-function emptyKpiCost(): KpiPeriodCost {
-  return { costUsd: 0, requests: 0, hasUnpriced: false, hasPriced: false };
-}
-
-export function renderKpiCards(
-  ctx: UsageDomContext,
-  value: UsageSummarySnapshot,
-  dayIndex?: UsageDayIndex,
-): void {
-  const { $, state, w, compactNum, full, formatMoney } = ctx;
-  const totalsEl = $('totals');
-  if (!totalsEl) return;
-
-  const todayStr = value.today;
-  const weekStart = todayStr ? startOfWeek(todayStr) : '';
-  const monthStart = todayStr ? `${todayStr.slice(0, 7)}-01` : '';
-  const todayCost = emptyKpiCost();
-  const weekCost = emptyKpiCost();
-  const monthCost = emptyKpiCost();
-  const allCost = emptyKpiCost();
-
-  const accum = (
-    target: KpiPeriodCost,
-    costUsd: number,
-    reqs: number,
-    hasUnpricedDay: boolean,
-    hasPricedDay: boolean,
-  ): void => {
-    target.costUsd += costUsd;
-    target.requests += reqs;
-    if (hasUnpricedDay) target.hasUnpriced = true;
-    if (hasPricedDay) target.hasPriced = true;
-  };
-
-  const days = dayIndex ? dayIndex.sortedDays : value.days || [];
-  for (const day of days) {
-    if (!day?.date) continue;
-    let costUsd: number;
-    let dayReqs: number;
-    let hasUnpricedDay: boolean;
-    let hasPricedDay: boolean;
-    const cached = dayIndex?.getDayCost(day.date, state.customModelPrices);
-    if (cached) {
-      costUsd = cached.costUsd;
-      dayReqs = cached.requests;
-      hasUnpricedDay = cached.hasUnpriced;
-      hasPricedDay = cached.hasPricedKpi;
-    } else {
-      const res = calculateModelsMapCost(day.models, state.customModelPrices);
-      let reqSum = 0;
-      let tokSum = 0;
-      for (const counts of Object.values(day.models || {})) {
-        reqSum += counts?.requests || 0;
-        tokSum += counts?.total || 0;
-      }
-      costUsd = res.costUsd;
-      dayReqs = reqSum;
-      hasUnpricedDay = res.unpricedModels.length > 0;
-      hasPricedDay = res.costUsd > 0 || (tokSum > 0 && res.complete);
-    }
-    accum(allCost, costUsd, dayReqs, hasUnpricedDay, hasPricedDay);
-    if (todayStr) {
-      if (day.date === todayStr) accum(todayCost, costUsd, dayReqs, hasUnpricedDay, hasPricedDay);
-      if (day.date >= weekStart && day.date <= todayStr) {
-        accum(weekCost, costUsd, dayReqs, hasUnpricedDay, hasPricedDay);
-      }
-      if (day.date >= monthStart && day.date <= todayStr) {
-        accum(monthCost, costUsd, dayReqs, hasUnpricedDay, hasPricedDay);
-      }
-    }
-  }
-  allCost.requests = Math.max(allCost.requests, value.requests || 0);
-
-  const formatPeriodCost = (total: number, periodCost: KpiPeriodCost): string => {
-    if (total > 0 && periodCost.costUsd === 0 && periodCost.hasUnpriced && !periodCost.hasPriced) {
-      return formatMoney(0, { unpriced: true });
-    }
-    return formatMoney(periodCost.costUsd, { approx: true });
-  };
-
-  const trends = computeKpiTrends(value, dayIndex, w);
-  const kpis: Array<[string, number, KpiPeriodCost, number]> = [
-    [w('今日用量', 'Today'), value.todayTokens, todayCost, 0],
-    [w('本周用量', 'This week'), value.weekTokens, weekCost, 1],
-    [w('本月用量', 'This month'), value.monthTokens, monthCost, 2],
-    [w('累计用量', 'All time'), value.totalTokens, allCost, 3],
-  ];
-
-  const makeTitle = (total: number, costText: string, reqs: number, idx: number): string => {
-    const base = `${full(total)} Token · ${costText} · ${w(`${full(reqs)} 次请求`, `${full(reqs)} requests`)}`;
-    if (idx < 3 && trends[idx].deltaPct !== null) {
-      return `${base} · ${trends[idx].deltaText} (${trends[idx].baselineLabel}: ${compactNum(trends[idx].prevTokens)} Token)`;
-    }
-    if (idx === 3 && value.firstDate) {
-      return `${base} · ${w(`始于 ${value.firstDate}`, `Since ${value.firstDate}`)}`;
-    }
-    return base;
-  };
-
-  const renderMetricRight = (metric: HTMLElement, idx: number): void => {
-    let rightEl = metric.querySelector<HTMLElement>('.metric-right');
-    if (!rightEl) {
-      rightEl = createDomNode('div', 'metric-right');
-      metric.append(rightEl);
-    }
-    if (idx < 3) {
-      const trend = trends[idx];
-      const sparkSig = `${trend.series.join(',')}|${trend.deltaText}|${trend.deltaTone}`;
-      if (rightEl.dataset.sig === sparkSig) return;
-      rightEl.dataset.sig = sparkSig;
-      const nodes: Node[] = [];
-      if (trend.series.length >= 2) {
-        const sparkWrap = createDomNode('div', 'kpi-spark');
-        sparkWrap.append(renderKpiSparklineSvg(trend.series, `kpi-spark-${idx}`));
-        nodes.push(sparkWrap);
-      }
-      if (trend.deltaText) {
-        const deltaEl = createDomNode('div', `kpi-delta is-${trend.deltaTone}`, trend.deltaText);
-        nodes.push(deltaEl);
-      }
-      rightEl.replaceChildren(...nodes);
-    } else {
-      const sinceText = value.firstDate ? w(`始于 ${value.firstDate}`, `Since ${value.firstDate}`) : '';
-      const sig = `since|${sinceText}`;
-      if (rightEl.dataset.sig === sig) return;
-      rightEl.dataset.sig = sig;
-      if (sinceText) {
-        rightEl.replaceChildren(createDomNode('div', 'kpi-since', sinceText));
-      } else {
-        rightEl.replaceChildren();
-      }
-    }
-  };
-
-  if (totalsEl.children.length !== 4) {
-    totalsEl.replaceChildren(
-      ...kpis.map(([label, total, periodCost, idx]) => {
-        const metric = createDomNode('div', 'metric');
-        const main = createDomNode('div', 'metric-main');
-        const val = createDomNode('div', 'value', compactNum(total));
-        val.append(createDomNode('span', 'unit', 'Token'));
-        const costText = formatPeriodCost(total, periodCost);
-        const costEl = createDomNode('div', 'metric-cost', costText);
-        main.append(createDomNode('label', '', label), val, costEl);
-        metric.append(main);
-        renderMetricRight(metric, idx);
-        metric.title = makeTitle(total, costText, periodCost.requests, idx);
-        return metric;
-      }),
-    );
-    return;
-  }
-  [...totalsEl.children].forEach((node, idx) => {
-    const metric = node as HTMLElement;
-    const [label, total, periodCost] = kpis[idx];
-    const main = metric.querySelector<HTMLElement>('.metric-main') || metric;
-    const lbl = main.querySelector('label');
-    const val = main.querySelector('.value');
-    if (lbl && lbl.textContent !== label) lbl.textContent = label;
-    const unit = val?.querySelector('.unit');
-    const compactText = compactNum(total);
-    if (!val || !unit) {
-      const nextVal = createDomNode('div', 'value', compactText);
-      nextVal.append(createDomNode('span', 'unit', 'Token'));
-      val ? val.replaceWith(nextVal) : main.append(nextVal);
-    } else if (val.firstChild?.nodeType === 3) {
-      if (val.firstChild.textContent !== compactText) val.firstChild.textContent = compactText;
-    } else {
-      val.replaceChildren(document.createTextNode(compactText), unit);
-    }
-    const costText = formatPeriodCost(total, periodCost);
-    let costEl = main.querySelector<HTMLElement>('.metric-cost');
-    if (!costEl) {
-      costEl = createDomNode('div', 'metric-cost', costText);
-      main.append(costEl);
-    } else {
-      costEl.hidden = false;
-      if (costEl.textContent !== costText) costEl.textContent = costText;
-    }
-    renderMetricRight(metric, idx);
-    const title = makeTitle(total, costText, periodCost.requests, idx);
-    if (metric.title !== title) metric.title = title;
-  });
 }

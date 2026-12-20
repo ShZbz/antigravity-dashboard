@@ -69,9 +69,21 @@ function initPanel(): void {
     }
   };
 
+  const readBootThemeStyle = (): ThemeStyle => {
+    const bootStyle = document.documentElement.dataset.pulseStyle;
+    if (bootStyle === 'spectrum' || bootStyle === 'native') return bootStyle;
+    return resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  };
+
+  const readBootFontScale = (): number => {
+    const inlineScale = document.documentElement.style.getPropertyValue('--pulse-sidebar-font-scale').trim();
+    const raw = inlineScale || localGet('ag-pulse-sidebar-font-scale');
+    return resolveFontScale(raw ? Number(raw) : undefined);
+  };
+
   // Apply initial font scale and shared stylesheets BEFORE attaching the theme
   // MutationObserver so cold start avoids extra style/head recalc passes.
-  applySidebarFontScale(localGet('ag-pulse-sidebar-font-scale'));
+  applySidebarFontScale(readBootFontScale());
   // Insert shared quota-rings CSS before <link rel="stylesheet"> so @container and
   // .motion-reduced overrides in styles.css remain higher in cascade order.
   injectStyleBeforeLinks('ag-pulse-quota-rings-style', quotaRingsCss);
@@ -83,10 +95,18 @@ function initPanel(): void {
   }
 
   const theme = { attach: attachAgPulseTheme };
-  const initialThemeStyle = resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  const initialThemeStyle = readBootThemeStyle();
+  if (
+    document.documentElement.dataset.pulseStyle === 'spectrum' ||
+    document.documentElement.dataset.pulseStyle === 'native'
+  ) {
+    localSet('ag-pulse-theme-style', initialThemeStyle);
+  }
   let themeController = theme.attach(document.documentElement, { style: initialThemeStyle });
 
-  const language = createDashboardI18n(localGet('ag-pulse-language'));
+  const bootLang = document.documentElement.dataset.pulseLang;
+  const initialLang = bootLang === 'zh-CN' || bootLang === 'en' ? bootLang : localGet('ag-pulse-language');
+  const language = createDashboardI18n(initialLang);
   const t = language.t;
   const host = panelWin.sidecar;
   if (!host) document.body.classList.add('standalone');
@@ -253,6 +273,7 @@ function initPanel(): void {
     updateCountdowns: () => handleUpdateCountdowns(),
     isUsageOpen: usageBridge.isOpen,
     onTheme: usageBridge.syncTheme,
+    onPrivacy: usageBridge.syncPrivacy,
     onThemeStyle: (style) => {
       themeController.setStyle(style);
       usageBridge.syncStyle(style);
@@ -377,7 +398,7 @@ function initPanel(): void {
     pageDisposed = false;
     ctx.setThemeController(
       theme.attach(document.documentElement, {
-        style: resolveThemeStyle(localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE),
+        style: readBootThemeStyle(),
       }),
     );
     ctx.setPreferences(controller.connectPreferences());

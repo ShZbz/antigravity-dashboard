@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
-use pulse_core::common::atomic_fs::atomic_write_file;
+use pulse_core::common::atomic_fs::{atomic_write_file, read_cache_file_stamp};
 use pulse_core::common::bin_codec::{
     append_checksum_tail, verify_checksum_tail, write_str, BinCursor,
 };
@@ -17,6 +18,7 @@ use crate::ledger::types::{
 pub(crate) const LEDGER_CACHE_FILE: &str = "ledger-compact-v1.bin";
 pub(crate) const LEDGER_CACHE_MAGIC: &[u8; 8] = b"AGPLDG01";
 pub(crate) const LEDGER_CACHE_VERSION: u32 = 1;
+pub(crate) const ASYNC_PERSIST_MIN_ENTRIES: usize = 32;
 
 pub(crate) type SummaryEntriesMap = HashMap<u16, HashMap<Box<str>, Arc<CachedFileEntry>>>;
 
@@ -39,16 +41,143 @@ pub(crate) struct InMemLedgerCache {
     pub file_stamps: HashMap<String, HashMap<Box<str>, (i128, u64)>>,
     pub soft_released: bool,
     pub last_snapshot: Option<CachedSummarySnapshot>,
+    pub persist_gen: u64,
+    pub persist_pending: bool,
 }
 
 pub(crate) static LEDGER_MEM_CACHE: Mutex<Option<InMemLedgerCache>> = Mutex::new(None);
 
+struct PendingPersistJob {
+    gen: u64,
+    directory: String,
+    entries: Arc<SummaryEntriesMap>,
+    model_pool: Vec<String>,
+    scope_pool: Vec<String>,
+}
+
+struct PersistWorkerState {
+    next_gen: u64,
+    running: bool,
+    pending_job: Option<PendingPersistJob>,
+    active_handle: Option<JoinHandle<()>>,
+}
+
+static PERSIST_WORKER: Mutex<PersistWorkerState> = Mutex::new(PersistWorkerState {
+    next_gen: 0,
+    running: false,
+    pending_job: None,
+    active_handle: None,
+});
+
+pub(crate) fn allocate_persist_gen() -> u64 {
+    let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    state.next_gen = state.next_gen.saturating_add(1).max(1);
+    state.next_gen
+}
+
+fn run_persist_worker_loop() {
+    loop {
+        let job = {
+            let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+            match state.pending_job.take() {
+                Some(job) => job,
+                None => {
+                    state.running = false;
+                    return;
+                }
+            }
+        };
+
+        let dir = Path::new(&job.directory);
+        let cache_path = dir.join(LEDGER_CACHE_FILE);
+        let persisted = persist_binary_cache(dir, &job.entries, &job.model_pool, &job.scope_pool);
+        let (new_mtime_ns, new_size) = read_cache_file_stamp(&cache_path);
+        let ok = persisted && (new_size.is_none() || new_mtime_ns.is_some());
+
+        let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_mut() {
+            if c.directory == job.directory && c.persist_gen == job.gen {
+                c.persist_pending = false;
+                if ok {
+                    c.bin_mtime_ns = new_mtime_ns;
+                    c.bin_size = new_size;
+                } else {
+                    *guard = None;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn enqueue_background_binary_persist(
+    gen: u64,
+    directory: String,
+    entries: Arc<SummaryEntriesMap>,
+    model_pool: Vec<String>,
+    scope_pool: Vec<String>,
+) {
+    let finished_handle = {
+        let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending_job = Some(PendingPersistJob {
+            gen,
+            directory,
+            entries,
+            model_pool,
+            scope_pool,
+        });
+        if state.running {
+            return;
+        }
+        state.running = true;
+        state.active_handle.take()
+    };
+
+    if let Some(h) = finished_handle {
+        let _ = h.join();
+    }
+
+    match std::thread::Builder::new()
+        .name("pulse-ledger-persist".to_string())
+        .spawn(run_persist_worker_loop)
+    {
+        Ok(handle) => {
+            let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+            state.active_handle = Some(handle);
+        }
+        Err(_) => {
+            // Fallback to synchronous execution on the caller thread if thread spawn fails.
+            run_persist_worker_loop();
+        }
+    }
+}
+
+pub(crate) fn join_background_persist() {
+    loop {
+        let handle = {
+            let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+            state.active_handle.take()
+        };
+        match handle {
+            Some(h) => {
+                let _ = h.join();
+            }
+            None => break,
+        }
+    }
+}
+
 /// Releases cached in-memory ledger structures in `soft` (keep snapshot + file stamps) or `full` mode.
 pub fn release_ledger_mem_cache(mode: &str) -> bool {
-    let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match mode {
-        "full" => guard.take().is_some(),
+        "full" => {
+            // Flush any in-flight async persist BEFORE acquiring LEDGER_MEM_CACHE to avoid lock inversion
+            // and prevent races with temp-dir teardown or shutdown.
+            join_background_persist();
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take().is_some()
+        }
         "soft" => {
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let Some(cache) = guard.as_mut() else {
                 return false;
             };

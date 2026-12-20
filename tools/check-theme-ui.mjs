@@ -57,7 +57,7 @@ async function checkSurfaces(page,scope,inline){
       if(value)document.documentElement.style.setProperty(key,value);else document.documentElement.style.removeProperty(key);
     }
   },{theme,background,card,foreground});
-  const inspect=()=>scope.evaluate(element=>{
+  const inspect=()=>scope.evaluate((element,isInline)=>{
     const target=element.shadowRoot?element:document.documentElement,root=element.shadowRoot||element,style=getComputedStyle(target);
     const result={};
     const rgb=key=>{const probe=document.createElement('span');probe.style.color='var(--pulse-'+key+')';root.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color;};
@@ -68,11 +68,12 @@ async function checkSurfaces(page,scope,inline){
     for(const text of ['foreground','chip','muted','subtle','label','control-text','emphasis'])for(const surface of ['card','background','control']){
       result.ratios.push({text,surface,ratio:ratio(luminance(rgb(text)),luminance(rgb(surface)))});
     }
-    const cardStyle=getComputedStyle(root.querySelector('#context-card'));
+    const surfaceNode=root.querySelector(isInline?'#context-card':'.status-strip');
+    const cardStyle=getComputedStyle(surfaceNode);
     result.gradient=cardStyle.backgroundImage;
     result.surface=cardStyle.backgroundColor;
     return result;
-  });
+  },inline);
   const wait=async expected=>{
     for(let end=Date.now()+7000;;){
       const state=await inspect();if(state.background===expected)return state;

@@ -215,7 +215,7 @@ test('default modelTimelineEnabled=false blocks extra step fields, timeline tree
   assert.equal(snapOffSettled.speed.taskUsage.modelUsage.totalRequests, 6);
   const taskRoles = Object.fromEntries(snapOffSettled.speed.taskUsage.modelUsage.models.map(m => [m.id, m.role]));
   assert.deepEqual(taskRoles, {
-    'gemini-4-hydrogen-high': 'subagent',
+    'gemini-hydrogen-high': 'subagent',
     'orchestrator-argon': 'plan',
     'gemini-flash': 'worker',
   });

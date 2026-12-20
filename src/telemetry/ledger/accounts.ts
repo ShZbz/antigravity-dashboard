@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { UsageAccountInfo, UsageRecord } from '../../contracts/usage.ts';
+import { sortAccounts } from '../../shared/account-order.ts';
 import { formatStatStamp } from '../../shared/atomic-fs.ts';
 import { isErrno, sha256, validRow } from './helpers.ts';
 import type { LedgerStorage } from './storage.ts';
@@ -416,12 +417,20 @@ export async function getAccountsHelper(
   if (activeScope && HASH_RE.test(activeScope)) scopes.add(activeScope);
   for (const k of Object.keys(meta)) if (HASH_RE.test(k)) scopes.add(k);
   for (const k of Object.keys(storage.knownAccounts)) if (HASH_RE.test(k)) scopes.add(k);
+  const realAccounts: UsageAccountInfo[] = [];
   for (const scope of scopes) {
     const m = meta[scope] || storage.knownAccounts[scope] || {};
     const email = m.email || null;
     const name = m.name || email || `Account (${scope.slice(0, 8)})`;
-    accounts.push({ id: scope, name, email: email || name, primary: !!m.primary, active: activeScope ? scope === activeScope : false });
+    realAccounts.push({
+      id: scope,
+      name,
+      email: email || name,
+      primary: !!m.primary,
+      active: activeScope ? scope === activeScope : false,
+    });
   }
+  accounts.push(...sortAccounts(realAccounts));
   accounts.accounts = accounts;
   accounts.active = activeScope || accounts.find((a) => a.id !== 'all')?.id || 'all';
   accounts.activeAccount = accounts.active;

@@ -34,21 +34,18 @@ export interface SubagentTipEntry {
 export const INITIAL_VISIBLE_MAIN = 10;
 
 export const DONUT_PALETTE = [
-  '#5b8ff9',
-  '#5ad8a6',
-  '#5d7092',
-  '#f6bd16',
-  '#e86452',
-  '#6dc8ec',
-  '#945fb9',
-  '#ff9845',
-  '#1e9493',
-  '#ff99c3',
-  '#269a99',
-  '#9270ca',
-  '#52c41a',
-  '#fa8c16',
-  '#2f54eb',
+  'var(--pulse-accent, #84acfa)',
+  'var(--pulse-accent-2, #a394fa)',
+  'var(--pulse-accent-3, #67c2d9)',
+  'var(--pulse-accent-4, #52839e)',
+  '#7b8ff5',
+  '#5ea8b8',
+  '#8f84d8',
+  '#5c998f',
+  '#6b8ab8',
+  '#998ec7',
+  '#59899e',
+  'var(--pulse-accent-5, #64748b)',
 ] as const;
 
 export function buildMergedGroups(

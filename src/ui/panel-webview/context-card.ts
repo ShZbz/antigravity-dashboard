@@ -143,8 +143,18 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
   const breakdown = context?.breakdown ?? null;
   const hasCapacity = typeof context?.usedFraction === 'number';
   const activeModel = speed?.activeModel || null;
+  const usedPct = hasCapacity && context?.usedFraction != null ? Math.round(context.usedFraction * 100) : null;
+  const toneColor =
+    hasCapacity && (context?.usedFraction ?? 0) >= 0.9
+      ? 'var(--pulse-danger)'
+      : hasCapacity && (context?.usedFraction ?? 0) >= 0.8
+        ? 'var(--pulse-warning)'
+        : '';
 
   // 1. Strip context chip
+  const stripPctEl = $('strip-context-pct');
+  setText(stripPctEl, usedPct !== null ? `${usedPct}%` : '—');
+  setStyle(stripPctEl, 'color', toneColor);
   setText(
     $('strip-context-size'),
     context
@@ -175,7 +185,6 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
     );
   }
 
-  const usedPct = hasCapacity && context?.usedFraction != null ? Math.round(context.usedFraction * 100) : null;
   setText(
     $('context-summary'),
     usedPct !== null ? t('contextUsedShort', { used: usedPct }) : t('contextUnknown'),
@@ -193,12 +202,6 @@ export function renderContextCard(ctx: PanelDomContext, speed: PanelSpeedMetrics
   // 3. Multi-segment horizontal bars (both strip chip and context card)
   const ratio = hasCapacity && context?.usedFraction != null ? clampRatio(context.usedFraction) : 0;
   const fillScale = String(ratio);
-  const toneColor =
-    hasCapacity && (context?.usedFraction ?? 0) >= 0.9
-      ? 'var(--pulse-danger)'
-      : hasCapacity && (context?.usedFraction ?? 0) >= 0.8
-        ? 'var(--pulse-warning)'
-        : '';
 
   const hasSegmented = Boolean(
     hasCapacity &&

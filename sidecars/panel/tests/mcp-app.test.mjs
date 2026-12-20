@@ -373,7 +373,7 @@ function createIsolatedPaths(rootDir) {
     home,
     local: data,
     config: dirname(settings),
-    profile: 'mcp-test-profile',
+    profile: join(rootDir, 'mcp-test-profile'),
     log: join(data, 'pulse.log'),
     logCandidates: [],
     settings,
@@ -1267,4 +1267,298 @@ test('offline runIdleTeardown calls ledger.clearCaches() without eagerly loading
   assert.equal(out.openOk, true);
   assert.equal(out.clearCachesCalls, 1, 'Idle teardown must call ledger.clearCaches()');
   assert.deepEqual(out.nativeLoaded, [], 'Idle teardown must not eagerly load native-bridge');
+});
+
+test('MCP backend propagates host privacy via open_usage_dashboard & get_host_state while keeping query_usage_stats unredacted', async (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ag-mcp-privacy-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const paths = createIsolatedPaths(tempRoot);
+  mkdirSync(paths.profile, { recursive: true });
+  const appStorageFile = join(paths.profile, 'app_storage.json');
+  writeFileSync(appStorageFile, JSON.stringify({ hideAccountInfo: 'true', 'agy.onboarding.lastLoginUsername': 'alice@example.com' }));
+
+  const accountHash = createHash('sha256').update('alice@example.com').digest('hex');
+  const fakeSummary = {
+    accountKey: accountHash,
+    viewScope: 'all',
+    timeZone: 'UTC',
+    today: '2026-12-14',
+    todayHours: new Array(24).fill(0),
+    days: [
+      {
+        date: '2026-12-14',
+        models: { 'Gemini 3.8 Pro': { uncached: 100, cacheRead: 200, cacheWrite: 0, output: 50, total: 350, requests: 1 } },
+        users: { [accountHash]: { name: 'Alice', userKey: accountHash, isLegacy: false, uncached: 100, cacheRead: 200, cacheWrite: 0, output: 50, total: 350, requests: 1 } },
+        hours: new Array(24).fill(0),
+        legacyTokens: 0,
+      },
+    ],
+    models: ['Gemini 3.8 Pro'],
+    users: [accountHash],
+    userMeta: { [accountHash]: { name: 'Alice', email: 'alice@example.com', isLegacy: false } },
+    usersSummary: { [accountHash]: { name: 'Alice', userKey: accountHash, isLegacy: false, uncached: 100, cacheRead: 200, cacheWrite: 0, output: 50, total: 350, requests: 1 } },
+    legacyTokens: 0,
+    todayTokens: 350,
+    weekTokens: 350,
+    monthTokens: 350,
+    totalTokens: 350,
+    unknownTokens: 0,
+    unknownRequests: 0,
+    partialRequests: 0,
+    unreadableFiles: 0,
+    manualEntries: [],
+    requests: 1,
+    firstDate: '2026-12-14',
+    updatedAt: '2026-12-14T12:00:00Z',
+    source: 'local',
+  };
+  const fakeLedger = {
+    timeZone: 'UTC',
+    clearCaches() {},
+    async summary() { return fakeSummary; },
+    async getAccounts() { return [{ id: 'all', name: 'All', active: true }, { id: accountHash, name: 'Alice', email: 'alice@example.com', primary: true, active: false }]; },
+    async getActiveLocalAccount() { return accountHash; },
+  };
+  const fakeUsage = { viewScope: 'all', dispose() {} };
+
+  const backend = createPulseMcpBackend({
+    paths,
+    ledger: fakeLedger,
+    usage: fakeUsage,
+    readTheme: async () => ({ mode: 'dark' }),
+    idleDisposeMs: 0,
+  });
+  t.after(() => backend.dispose());
+
+  // 1. open_usage_dashboard includes privacy.hideAccountInfo = true
+  const openRes = await backend.callTool('open_usage_dashboard', {});
+  assert.notEqual(openRes.isError, true);
+  assert.deepEqual(openRes.structuredContent?.initial?.privacy, { hideAccountInfo: true });
+
+  // 2. pulse_usage_action(get_host_state) reflects live app_storage.json toggles
+  const hostState1 = await backend.callTool('pulse_usage_action', { action: 'get_host_state' });
+  assert.notEqual(hostState1.isError, true);
+  assert.deepEqual(hostState1.structuredContent?.data, { theme: { mode: 'dark' }, privacy: { hideAccountInfo: true } });
+
+  writeFileSync(appStorageFile, JSON.stringify({ hideAccountInfo: 'false' }));
+  const hostState2 = await backend.callTool('pulse_usage_action', { action: 'get_host_state' });
+  assert.deepEqual(hostState2.structuredContent?.data, { theme: { mode: 'dark' }, privacy: { hideAccountInfo: false } });
+
+  // 3. query_usage_stats stays unredacted for AI chat queries even when hideAccountInfo is true
+  writeFileSync(appStorageFile, JSON.stringify({ hideAccountInfo: 'true' }));
+  const userStats = await backend.callTool('query_usage_stats', { period: 'today', dimension: 'user' });
+  assert.notEqual(userStats.isError, true);
+  assert.match(userStats.content[0].text, /alice@example\.com/);
+
+  // 4. Loopback PulseIpcServer /api/host-state + SidecarProxy round-trip
+  let ipcHide = true;
+  const ipcServer = new PulseIpcServer({
+    token: 'tok-privacy-test',
+    handlers: {
+      getMetrics: async () => ({ connection: 'live', error: null, serverTime: '', groups: [], speed: null, privacy: { hideAccountInfo: ipcHide } }),
+      getUsageSnapshot: async () => ({ usage: fakeSummary, preferences: { language: 'zh-CN', revision: 1 }, theme: { mode: 'dark' }, privacy: { hideAccountInfo: ipcHide } }),
+      getAccounts: async () => ({ active: 'all', activeAccount: 'all', accounts: [] }),
+      switchAccount: async () => ({}),
+      getRecordingAccount: async () => ({}),
+      setRecordingAccount: async () => ({}),
+      addAccount: async () => ({}),
+      reassignConversation: async () => ({}),
+      addManualUsage: async () => ({}),
+      deleteManualUsage: async () => false,
+      getProjectOverview: async () => ({}),
+      getProjectDetail: async () => ({}),
+      getPreferences: async () => ({ language: 'zh-CN', revision: 1 }),
+      setPreferences: async () => ({}),
+      getHostState: async () => ({ theme: { mode: 'light' }, privacy: { hideAccountInfo: ipcHide } }),
+    },
+  });
+  const port = await ipcServer.start();
+  t.after(() => ipcServer.close());
+  const proxy = createSidecarProxy({
+    getDataDir: async () => paths.data,
+    readRecord: async () => ({ pid: process.pid, token: 'tok-privacy-test', ipcPort: port, startedAt: Date.now() }),
+  });
+  const proxiedHost1 = await proxy.getHostState();
+  assert.equal(proxiedHost1.ok, true);
+  assert.deepEqual(proxiedHost1.data, { theme: { mode: 'light' }, privacy: { hideAccountInfo: true } });
+  ipcHide = false;
+  const proxiedHost2 = await proxy.getHostState();
+  assert.equal(proxiedHost2.ok, true);
+  assert.deepEqual(proxiedHost2.data, { theme: { mode: 'light' }, privacy: { hideAccountInfo: false } });
+  proxy.reset();
+});
+
+test('MCP switch_account supports single-trip includeSnapshot (local & sidecar proxy) and Keep-Alive agent resets cleanly', async (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ag-mcp-switch-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const paths = createIsolatedPaths(tempRoot);
+  mkdirSync(paths.data, { recursive: true });
+
+  const scopeA = createHash('sha256').update('switch-a@example.test').digest('hex');
+  const scopeB = createHash('sha256').update('switch-b@example.test').digest('hex');
+  const makeSnap = (scope, totalTokens) => ({
+    accountKey: scope,
+    viewScope: scope,
+    timeZone: 'UTC',
+    today: '2026-12-15',
+    todayHours: new Array(24).fill(0),
+    days: [
+      {
+        date: '2026-11-15',
+        models: { 'Gemini 3.8 Pro': { uncached: totalTokens, cacheRead: 0, cacheWrite: 0, output: 0, total: totalTokens, requests: 1 } },
+        users: { [scope]: { name: scope, userKey: scope, isLegacy: false, uncached: totalTokens, cacheRead: 0, cacheWrite: 0, output: 0, total: totalTokens, requests: 1 } },
+        hours: new Array(24).fill(0),
+        legacyTokens: 0,
+      },
+    ],
+    models: ['Gemini 3.8 Pro'],
+    users: [scope],
+    userMeta: { [scope]: { name: scope, email: scope, isLegacy: false } },
+    usersSummary: { [scope]: { name: scope, userKey: scope, isLegacy: false, uncached: totalTokens, cacheRead: 0, cacheWrite: 0, output: 0, total: totalTokens, requests: 1 } },
+    legacyTokens: 0,
+    todayTokens: 0,
+    weekTokens: 0,
+    monthTokens: 0,
+    totalTokens,
+    unknownTokens: 0,
+    unknownRequests: 0,
+    partialRequests: 0,
+    unreadableFiles: 0,
+    manualEntries: [],
+    requests: 1,
+    firstDate: '2026-11-15',
+    updatedAt: '2026-12-15T12:00:00Z',
+    source: 'local',
+  });
+
+  // 1. Local fallback backend: switch_account with & without includeSnapshot
+  let summaryCalls = 0;
+  let currentScope = 'all';
+  const fakeLedger = {
+    timeZone: 'UTC',
+    clearCaches() {},
+    async summary(sc) {
+      summaryCalls += 1;
+      return makeSnap(sc, sc === scopeA ? 111 : sc === scopeB ? 222 : 333);
+    },
+    async getAccounts(sc) {
+      return [
+        { id: 'all', name: 'All', active: sc === 'all' },
+        { id: scopeA, name: 'A', email: 'switch-a@example.test', primary: true, active: sc === scopeA },
+        { id: scopeB, name: 'B', email: 'switch-b@example.test', primary: false, active: sc === scopeB },
+      ];
+    },
+    async getActiveLocalAccount() {
+      return scopeA;
+    },
+  };
+  const fakeUsage = {
+    get viewScope() {
+      return currentScope;
+    },
+    set viewScope(v) {
+      currentScope = v;
+    },
+    async switchAccount(input) {
+      const next = typeof input === 'string' ? input : input?.account || 'all';
+      currentScope = next;
+      return { success: true, active: next, activeAccount: scopeA };
+    },
+    dispose() {},
+  };
+
+  const localBackend = createPulseMcpBackend({
+    paths,
+    ledger: fakeLedger,
+    usage: fakeUsage,
+    readTheme: async () => ({ mode: 'dark' }),
+    readPrivacy: async () => ({ hideAccountInfo: false }),
+    idleDisposeMs: 0,
+  });
+  t.after(() => localBackend.dispose());
+
+  // Without includeSnapshot: preserves legacy compact shape & skips summary()
+  const swPlain = await localBackend.callTool('pulse_usage_action', {
+    action: 'switch_account',
+    payload: { account: scopeA },
+  });
+  assert.notEqual(swPlain.isError, true);
+  assert.equal(swPlain.structuredContent?.data?.active, scopeA);
+  assert.equal(swPlain.structuredContent?.data?.usage, undefined);
+  assert.equal(summaryCalls, 0);
+
+  // With includeSnapshot: true: single call returns target usage snapshot directly
+  const swWithSnap = await localBackend.callTool('pulse_usage_action', {
+    action: 'switch_account',
+    payload: { account: scopeB, includeSnapshot: true },
+  });
+  assert.notEqual(swWithSnap.isError, true);
+  assert.equal(swWithSnap.structuredContent?.data?.active, scopeB);
+  assert.equal(swWithSnap.structuredContent?.data?.usage?.viewScope, scopeB);
+  assert.equal(swWithSnap.structuredContent?.data?.usage?.totalTokens, 222);
+  assert.equal(summaryCalls, 1);
+
+  // 2. SidecarProxy Keep-Alive + rawBytes + single-trip switchAccount
+  const ipcCalls = [];
+  const ipcServer = new PulseIpcServer({
+    token: 'tok-switch-keepalive',
+    handlers: {
+      getMetrics: async () => ({ connection: 'live', error: null, serverTime: '', groups: [], speed: null }),
+      getUsageSnapshot: async () => ({
+        usage: makeSnap('all', 333),
+        preferences: { language: 'zh-CN', revision: 1 },
+        theme: { mode: 'dark' },
+        privacy: { hideAccountInfo: false },
+      }),
+      getAccounts: async () => ({ active: 'all', activeAccount: 'all', accounts: [] }),
+      switchAccount: async (input) => {
+        ipcCalls.push(input);
+        const next = typeof input === 'string' ? input : input?.account || 'all';
+        const includeSnapshot = typeof input === 'object' && input !== null && input.includeSnapshot === true;
+        return {
+          success: true,
+          active: next,
+          activeAccount: scopeA,
+          ...(includeSnapshot ? { usage: makeSnap(next, next === scopeB ? 222 : 111) } : {}),
+        };
+      },
+      getRecordingAccount: async () => ({}),
+      setRecordingAccount: async () => ({}),
+      addAccount: async () => ({}),
+      reassignConversation: async () => ({}),
+      addManualUsage: async () => ({}),
+      deleteManualUsage: async () => false,
+      getProjectOverview: async () => ({}),
+      getProjectDetail: async () => ({}),
+      getPreferences: async () => ({ language: 'zh-CN', revision: 1 }),
+      setPreferences: async () => ({}),
+      getHostState: async () => ({ theme: { mode: 'dark' }, privacy: { hideAccountInfo: false } }),
+    },
+  });
+  const port = await ipcServer.start();
+  t.after(() => ipcServer.close());
+
+  const proxy = createSidecarProxy({
+    getDataDir: async () => paths.data,
+    readRecord: async () => ({ pid: process.pid, token: 'tok-switch-keepalive', ipcPort: port, startedAt: Date.now() }),
+  });
+  t.after(() => proxy.reset());
+
+  const snapRes = await proxy.getUsageSnapshot({});
+  assert.equal(snapRes.ok, true);
+  assert.ok(typeof snapRes.rawBytes === 'number' && snapRes.rawBytes > 50, 'SidecarProxy must report rawBytes');
+
+  const swRes = await proxy.switchAccount({ account: scopeB, includeSnapshot: true });
+  assert.equal(swRes.ok, true);
+  assert.equal(swRes.data.active, scopeB);
+  assert.equal(swRes.data.usage?.totalTokens, 222);
+  assert.equal(ipcCalls.length, 1);
+  assert.equal(ipcCalls[0]?.includeSnapshot, true);
+
+  // Subsequent calls succeed after reset() destroys keep-alive agent sockets
+  proxy.reset();
+  const swAfterReset = await proxy.switchAccount({ account: scopeA, includeSnapshot: true });
+  assert.equal(swAfterReset.ok, true);
+  assert.equal(swAfterReset.data.usage?.totalTokens, 111);
+  proxy.reset();
 });

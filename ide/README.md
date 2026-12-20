@@ -19,16 +19,22 @@ implemented. The desktop App and CLI retain their separate installers.
 - New conversations show `—` until a sample exists; account quota is independent.
   Missing private conversation state shows unavailable rather than another chat.
 - Unchanged polling does not rebuild labels or reset a scrolled card.
-- Open the cache icon and **View token usage** for the redesigned Activity Overview
-  (KPI Bento cards with SVG sparklines & fair elapsed-period deltas, Cost Estimation / Top Models /
-  Cache Efficiency insights, and Tokens/Cost heatmaps), day/week/month/custom-range stacked bars
-  with Y-axis **Tokens ⇄ Cost** switching, single-bar drilldown, **By Model / By User / Project Stats**
+- Open the cache icon and **View token usage** for the B-v3 open-canvas Activity Overview
+  (Row 1 Master-Detail Spotlight with `Today / Week / Month / All / Cache` WAAPI swaps &
+  trend-linked Cache Efficiency, Row 2 Token-first Usage Trend with adaptive `All` bucketing,
+  and Row 3 frameless Top Models + cross-year 16-week / 365-day & 4×13 weekly heatmaps isolated
+  from Details filters), day/week/month/custom-range stacked bars with non-clipping Y-axis
+  **Tokens ⇄ Cost** switching, single-bar drilldown, **By Model / By User / Project Stats**
   (with per-conversation drilldown, global cross-fork `record.id` deduplication, worktree grouping,
-  expandable subagent rows, sortable `Est. cost` columns, and synced SVG donut), direct click-to-toggle
-  **Simple / Detailed** variant grouping, interactive 24-hour spline trend charts, customizable `$ USD` /
-  `¥ CNY` API pricing, **Spectrum / Native** dual theme styles, multi-account switching
-  (`All Accounts (Aggregated)` across all dimensions), independent `Aa` font-scale settings (`80%`–`150%`),
-  and manual remote-project usage logging. Chart colors adapt to light/dark IDE themes.
+  canonical `real projects → cli → conversations` ordering, expandable subagent rows, sortable
+  `Est. cost` columns, and synced SVG donut), direct click-to-toggle **Simple / Detailed** variant
+  grouping with share bars, collapsible 24-hour spline trend charts with per-hour model & cost
+  breakdowns and Cost-mode Y-axis, consolidated `⚙` settings popover (**Ambient / Native** WCAG AA
+  themes, `ZH / EN`, `$ USD | ¥ CNY` API pricing, independent `80%`–`150%` `Aa` font scales, and
+  manual remote-project usage logging), and a glassmorphic top-layer multi-account switcher
+  (canonical ordering + preserved time windows across fast lightweight switches). The desktop-only
+  **Open sidebar** button is automatically hidden in standalone IDE mode (`data-scope="ide"`).
+  Chart colors adapt to light/dark IDE themes.
 - Usage is backfilled from available IDE conversations with incremental `fileIndex`
   and optional native binary caches (`ledger-compact-v1.bin`, `project-ledger-v1.bin`,
   `project-meta-v1.json`) plus batched checkpoints, deduplicated per account, and stored
@@ -38,7 +44,7 @@ implemented. The desktop App and CLI retain their separate installers.
 
 ## Install a downloaded VSIX
 
-Download `antigrative-dashboard-ide-0.12.10.vsix` and its `.vsix.sha256` from the
+Download `antigrative-dashboard-ide-0.13.0.vsix` and its `.vsix.sha256` from the
 [releases](https://github.com/ShZbz/antigravity-dashboard/releases).
 In Antigravity IDE, open Extensions, choose **Install from VSIX…** from the
 Extensions menu and select the file. No desktop App installation is required.
@@ -64,13 +70,13 @@ The debugger binds to localhost only; do not expose it to the network.
 
 ## Install / launch / uninstall from the source ZIP
 
-Download and extract `antigrative-dashboard-0.12.10.zip`, and download the VSIX to a
+Download and extract `antigrative-dashboard-0.13.0.zip`, and download the VSIX to a
 known location. You can run the helper with Node.js 20+ (`node ide/manage.mjs`) or
 Python 3.10+ (`python ide/manage.py`); it uses the IDE's bundled runtime and needs
 no third-party packages:
 
 ```powershell
-node ide/manage.mjs install --exe 'D:\Antigravity IDE\Antigravity IDE.exe' --vsix 'C:\Downloads\antigrative-dashboard-ide-0.12.10.vsix'
+node ide/manage.mjs install --exe 'D:\Antigravity IDE\Antigravity IDE.exe' --vsix 'C:\Downloads\antigrative-dashboard-ide-0.13.0.vsix'
 node ide/manage.mjs launch --exe 'D:\Antigravity IDE\Antigravity IDE.exe'
 node ide/manage.mjs uninstall --exe 'D:\Antigravity IDE\Antigravity IDE.exe'
 ```
@@ -120,6 +126,6 @@ signed-in IDE GUI acceptance remains outstanding.
 
 ## 中文快速说明
 
-从发布页下载 `antigrative-dashboard-ide-0.12.10.vsix`，在反重力独立 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。完全退出 IDE 后，用带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数的快捷方式启动。
+从发布页下载 `antigrative-dashboard-ide-0.13.0.vsix`，在反重力独立 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。完全退出 IDE 后，用带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数的快捷方式启动。
 
-窄栏显示三个图标，拉宽后显示数值；支持多模型占比环、24 小时趋势图、按模型/按用户/项目统计（含项目会话下钻与按账号隔离）、简易/详细变体归并、多账号切换、独立 `Aa` 字体缩放及远程项目手动录入。数据保存在 `User/globalStorage/shzbz.antigrative-dashboard-ide/`。若从原上游 `you-should-know-me.antigrative-dashboard-ide` 迁移，请先完整退出 IDE，将旧目录下的 `history-v1/`、`usage-v1/` 与 `preferences.json` 复制到新目录并卸载旧版扩展。
+窄栏显示三个图标，拉宽后显示数值（独立 IDE 模式下自动隐藏桌面端专属「打开侧边栏」入口）；支持 B-v3 开放画布活动概览与 **微光蓝紫 / 素雅单色** 主题、多模型占比环、含分模型成本估算与成本纵轴的折叠 24 小时趋势图、按模型/按用户/项目统计（含项目会话下钻与按账号隔离）、简易/详细变体归并、切账号保留时间窗口、统一 `⚙` 偏好与 `Aa` 字体缩放及远程项目手动录入。数据保存在 `User/globalStorage/shzbz.antigrative-dashboard-ide/`。若从原上游 `you-should-know-me.antigrative-dashboard-ide` 迁移，请先完整退出 IDE，将旧目录下的 `history-v1/`、`usage-v1/` 与 `preferences.json` 复制到新目录并卸载旧版扩展。

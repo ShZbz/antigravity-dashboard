@@ -42,7 +42,7 @@ async function loadHostAdapterModules(t) {
   return { reduxSidebar, reactFiber, preactVnode };
 }
 
-function withDomGlobals(t, { search = '', rootFiber = null } = {}) {
+function withDomGlobals(t, { search = '', rootFiber = null, querySelector = () => null } = {}) {
   const keys = ['window', 'document', 'location', 'HTMLElement', 'MouseEvent'];
   const saved = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   t.after(() => {
@@ -67,9 +67,7 @@ function withDomGlobals(t, { search = '', rootFiber = null } = {}) {
     removeEventListener() {},
   };
   const fakeDocument = {
-    querySelector() {
-      return null;
-    },
+    querySelector,
     querySelectorAll() {
       return [];
     },
@@ -102,61 +100,93 @@ function withDomGlobals(t, { search = '', rootFiber = null } = {}) {
   });
 }
 
-function createHostFiber({ redesignEnabled, state = { sidePanelV2: {}, sidePanel: {} } } = {}) {
-  const dispatched = [];
-  const navCalls = [];
-  const services = {
-    extensibility: {
-      resolveSidecarUrl(baseUrl, path) {
-        return `${baseUrl}${path}`;
-      },
-      provider: {
-        getState() {
-          return [
-            {
-              sidecarId: 'antigravity-pulse/panel',
-              baseUrl: 'http://127.0.0.1:4321',
-              config: {
-                uiConfig: {
-                  displayName: 'Antigrative Dashboard',
-                  views: [
-                    {
-                      entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
-                      path: '/',
-                      title: 'Antigrative Dashboard',
-                    },
-                  ],
-                },
-              },
-            },
-          ];
-        },
+function defaultSidecarRecord(overrides = {}) {
+  return {
+    sidecarId: 'antigravity-pulse/panel',
+    baseUrl: 'http://127.0.0.1:4321',
+    config: {
+      uiConfig: {
+        displayName: 'Antigrative Dashboard',
+        views: [
+          {
+            entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
+            path: '/',
+            title: 'Antigrative Dashboard',
+          },
+        ],
       },
     },
+    ...overrides,
+  };
+}
+
+// Mirrors Antigravity's ES6 class FeatureManager (`qpa.prototype.get`) where detaching
+// `value.get` throws TypeError because `this.getCache` is undefined in strict mode.
+class MockFeatureContainer {
+  constructor(serviceMap, storeObj, routerObj) {
+    this.getCache = new Map(Object.entries(serviceMap));
+    this.store = storeObj;
+    this.router = routerObj;
+  }
+
+  get(name) {
+    return this.getCache.get(name) ?? null;
+  }
+}
+
+function createHostFiber({
+  redesignEnabled,
+  state = { sidePanelV2: {}, sidePanel: {} },
+  sidecars = [defaultSidecarRecord()],
+  scopedSidecars = null,
+  onEnsureStarted = null,
+} = {}) {
+  const dispatched = [];
+  const navCalls = [];
+  const extensibility = {
+    resolveSidecarUrl(baseUrl, path) {
+      return `${baseUrl}${path}`;
+    },
+    provider: {
+      getState() {
+        return sidecars;
+      },
+    },
+    ...(scopedSidecars
+      ? {
+          hasSidecarsProvider: (convId) => Object.hasOwn(scopedSidecars, convId),
+          getSidecarsProvider: (convId) => ({
+            getState: () => scopedSidecars[convId] ?? [],
+          }),
+        }
+      : {}),
+    ...(onEnsureStarted ? { ensureSidecarStarted: onEnsureStarted } : {}),
+  };
+  const services = {
+    extensibility,
     ...(typeof redesignEnabled === 'boolean'
       ? { auxPaneComponent: { redesignEnabled } }
       : {}),
   };
 
+  const storeObj = {
+    getState: () => state,
+    dispatch: (action) => {
+      dispatched.push(action);
+      return action;
+    },
+  };
+  const routerObj = {
+    state: { location: { pathname: '/' } },
+    navigate(opts) {
+      navCalls.push(opts);
+      return Promise.resolve();
+    },
+  };
+
   const diFiber = {
     memoizedProps: {
-      value: {
-        store: {
-          getState: () => state,
-          dispatch: (action) => {
-            dispatched.push(action);
-            return action;
-          },
-        },
-        get: (name) => services[name] ?? null,
-        router: {
-          state: { location: { pathname: '/' } },
-          navigate(opts) {
-            navCalls.push(opts);
-            return Promise.resolve();
-          },
-        },
-      },
+      value: new MockFeatureContainer(services, storeObj, routerObj),
     },
     return: null,
     child: null,
@@ -225,11 +255,14 @@ test('openSidebarPanel respects auxPaneComponent.redesignEnabled === false and f
   assert.deepEqual(navCalls[0].search({}), { tab: 'sidecar__antigravity-pulse/panel__/' });
 });
 
-test('openSidebarPanel uses newConversation scope when project query param is present', async (t) => {
+test('openSidebarPanel uses newConversation scope when project query param is present on legacy host', async (t) => {
   const mods = await loadHostAdapterModules(t);
   if (!mods) return;
   const { reduxSidebar } = mods;
-  const { rootFiber, dispatched } = createHostFiber({ redesignEnabled: true });
+  const { rootFiber, dispatched } = createHostFiber({
+    redesignEnabled: true,
+    state: { sidePanelV2: { homePane: {}, newConversationPanes: {} }, sidePanel: {} },
+  });
   withDomGlobals(t, { search: '?project=demo-ws', rootFiber });
 
   const method = reduxSidebar.openSidebarPanel();
@@ -242,6 +275,149 @@ test('openSidebarPanel uses newConversation scope when project query param is pr
     kind: 'newConversation',
     projectId: 'demo-ws',
   });
+});
+
+test('openSidebarPanel succeeds on cold start without any DOM sidecar slot using class-bound container.get()', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { reduxSidebar } = mods;
+  const cascadeId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  let domSlotQueries = 0;
+  const { rootFiber, dispatched } = createHostFiber({
+    state: { sidePanelV2: { conversationPanes: {}, customViewPanes: {} }, sidePanel: { conversationPanes: {}, customViewPanes: {} } },
+  });
+  withDomGlobals(t, {
+    search: `?cascadeId=${cascadeId}`,
+    rootFiber,
+    querySelector(selector) {
+      if (selector.includes('data-sidecar-url')) domSlotQueries++;
+      return null;
+    },
+  });
+
+  const method = reduxSidebar.openSidebarPanel();
+  assert.equal(method, 'redux');
+  assert.equal(domSlotQueries, 0, 'Should resolve URL from extensibility without needing a pre-opened DOM slot');
+  assert.equal(dispatched[0].type, 'sidePanelV2/setContent');
+  assert.equal(dispatched[0].payload.content.sidecarView.url, 'http://127.0.0.1:4321/');
+  assert.equal(dispatched[1].type, 'sidePanel/setSidePanelOpen');
+});
+
+test('openSidebarPanel resolves existing AGY 2.40 draftCascadeIds on Home without dispatching ensureDraftCascadeId', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { reduxSidebar } = mods;
+  const draftId = '22222222-2222-4222-8222-222222222222';
+  const { rootFiber, dispatched } = createHostFiber({
+    state: {
+      sidePanelV2: { conversationPanes: {}, customViewPanes: {}, draftCascadeIds: { __home__: draftId } },
+      sidePanel: { conversationPanes: {}, customViewPanes: {}, draftCascadeIds: { __home__: draftId } },
+    },
+  });
+  withDomGlobals(t, { search: '', rootFiber });
+
+  const method = reduxSidebar.openSidebarPanel();
+  assert.equal(method, 'redux');
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[0].type, 'sidePanelV2/setContent');
+  assert.deepEqual(dispatched[0].payload.panelScope, { kind: 'draft', cascadeId: draftId });
+  assert.equal(dispatched[1].type, 'sidePanel/setSidePanelOpen');
+  assert.deepEqual(dispatched[1].payload.panelScope, { kind: 'draft', cascadeId: draftId });
+});
+
+test('openSidebarPanel dispatches ensureDraftCascadeId on cold AGY 2.40 New Conversation schema', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { reduxSidebar } = mods;
+  const { rootFiber, dispatched } = createHostFiber({
+    state: {
+      sidePanelV2: { conversationPanes: {}, customViewPanes: {} },
+      sidePanel: { conversationPanes: {}, customViewPanes: {} },
+    },
+  });
+  withDomGlobals(t, { search: '?project=proj-alpha', rootFiber });
+
+  const method = reduxSidebar.openSidebarPanel();
+  assert.equal(method, 'redux');
+  assert.equal(dispatched.length, 3);
+  assert.equal(dispatched[0].type, 'sidePanelV2/ensureDraftCascadeId');
+  assert.equal(dispatched[0].payload.projectId, 'proj-alpha');
+  const draftId = dispatched[0].payload.cascadeId;
+  assert.match(draftId, /^[0-9a-f-]{36}$/i);
+  assert.equal(dispatched[1].type, 'sidePanelV2/setContent');
+  assert.deepEqual(dispatched[1].payload.panelScope, {
+    kind: 'draft',
+    cascadeId: draftId,
+    projectId: 'proj-alpha',
+  });
+  assert.equal(dispatched[2].type, 'sidePanel/setSidePanelOpen');
+  assert.deepEqual(dispatched[2].payload.panelScope, {
+    kind: 'draft',
+    cascadeId: draftId,
+    projectId: 'proj-alpha',
+  });
+});
+
+test('openSidebarPanel prefers conversation-scoped getSidecarsProvider and triggers ensureSidecarStarted when lazy', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { reduxSidebar } = mods;
+  const cascadeId = '33333333-3333-4333-8333-333333333333';
+  const { rootFiber, dispatched } = createHostFiber({
+    sidecars: [],
+    scopedSidecars: {
+      [cascadeId]: [defaultSidecarRecord({ baseUrl: 'http://127.0.0.1:5678' })],
+    },
+  });
+  withDomGlobals(t, { search: `?cascadeId=${cascadeId}`, rootFiber });
+
+  const method = reduxSidebar.openSidebarPanel();
+  assert.equal(method, 'redux');
+  assert.equal(dispatched[0].payload.content.sidecarView.url, 'http://127.0.0.1:5678/');
+
+  // When baseUrl is missing, ensureSidecarStarted is invoked safely without throwing.
+  const startCalls = [];
+  const lazyHost = createHostFiber({
+    sidecars: [defaultSidecarRecord({ baseUrl: '' })],
+    onEnsureStarted: (id, convId) => {
+      startCalls.push([id, convId]);
+      return Promise.reject(new Error('already starting'));
+    },
+  });
+  withDomGlobals(t, { search: `?cascadeId=${cascadeId}`, rootFiber: lazyHost.rootFiber });
+  const lazyMethod = reduxSidebar.openSidebarPanel();
+  assert.equal(lazyMethod, 'link');
+  assert.deepEqual(startCalls, [['antigravity-pulse/panel', cascadeId]]);
+});
+
+test('openSidebarPanel strips stale conversationId query param from DOM data-sidecar-url fallback', async (t) => {
+  const mods = await loadHostAdapterModules(t);
+  if (!mods) return;
+  const { reduxSidebar } = mods;
+  const cascadeId = '44444444-4444-4444-8444-444444444444';
+  const { rootFiber, dispatched } = createHostFiber({ sidecars: [] });
+  withDomGlobals(t, {
+    search: `?cascadeId=${cascadeId}`,
+    rootFiber,
+    querySelector(selector) {
+      if (selector.includes('data-sidecar-url')) {
+        return {
+          getAttribute: (attr) =>
+            attr === 'data-sidecar-url'
+              ? 'plugin://antigravity-pulse--panel-4321/?conversationId=old-conv&view=compact'
+              : null,
+        };
+      }
+      return null;
+    },
+  });
+
+  const method = reduxSidebar.openSidebarPanel();
+  assert.equal(method, 'redux');
+  assert.equal(
+    dispatched[0].payload.content.sidecarView.url,
+    'plugin://antigravity-pulse--panel-4321/?view=compact',
+  );
 });
 
 test('readDesktopConversationId reads ?cascadeId=<guid> and ignores invalid IDs', async (t) => {

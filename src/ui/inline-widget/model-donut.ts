@@ -1,6 +1,6 @@
 import type { ModelUsageBucket, QuotaGroup, QuotaWindow } from '../../contracts/index.ts';
 import { setAttr, setStyle, setText } from '../../shared/dom.ts';
-import { compact, percent } from '../../shared/format.ts';
+import { compact, count, percent } from '../../shared/format.ts';
 import {
   INLINE_MIX_PALETTE,
   SVG_NS,
@@ -12,7 +12,7 @@ import {
 import { toggleHidden } from './cards.ts';
 import type { ComposerMatch, WidgetLanguage, WidgetMetricsSnapshot } from './types.ts';
 
-const DONUT_RADIUS = 13;
+const DONUT_RADIUS = 14;
 const DONUT_CIRC = 2 * Math.PI * DONUT_RADIUS;
 
 export function formatGroupLabel(group: QuotaGroup | null | undefined, language: WidgetLanguage): string {
@@ -60,6 +60,7 @@ export function renderModelDonut(
     otherLabel: language.t('modelMixOther'),
     otherColor: 'var(--pulse-muted)',
     palette: INLINE_MIX_PALETTE,
+    useRoleColors: false,
   });
 
   const mixSig = `${language.language}|${models.length}|${items.map((it) => `${it.id}:${it.name}:${it.value}:${it.color}`).join(';')}`;
@@ -113,7 +114,8 @@ export function renderModelDonut(
       const val = document.createElement('span');
       val.className = 'model-mix-val';
       const share = totalMix > 0 ? Math.round((it.value / totalMix) * 100) : 0;
-      val.textContent = `${share}% (${compact(it.value)})`;
+      val.textContent = `${share}% · ${compact(it.value)}`;
+      val.title = `${count(it.value)} tok`;
       row.append(left, val);
       return row;
     }),

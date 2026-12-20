@@ -9,14 +9,18 @@ import type {
   WidgetThemeFactory,
 } from './types.ts';
 
-type IconName = 'speed' | 'cache' | 'five' | 'week' | 'context';
+type IconName = 'speed' | 'bolt' | 'cache' | 'branch' | 'five' | 'week' | 'context';
 
 function iconPath(name: IconName): string {
   switch (name) {
     case 'speed':
-      return '<path d="M3 12a6 6 0 1 1 10 0M8 9l3-4"/>';
+      return '<path d="M2.5 10.5a6 6 0 1 1 11 0"/><path d="M8 8.5l2.5-2.5"/><circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"/>';
+    case 'bolt':
+      return '<path d="M8.5 2 4 9h4l-.5 5L12 7H8l.5-5Z"/>';
     case 'cache':
-      return '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 2 10 2 10 0V4M3 8c0 2 10 2 10 0"/>';
+      return '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v4c0 1.1 2.24 2 5 2s5-.9 5-2V4M3 8v4c0 1.1 2.24 2 5 2s5-.9 5-2V8"/>';
+    case 'branch':
+      return '<circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><path d="M4 5v7.5h6.5M4 8h6.5"/>';
     case 'five':
       return '<circle cx="8" cy="8" r="5.6"/><path d="M8 4.7v3.6l2.3 1.4"/>';
     case 'week':
@@ -36,30 +40,6 @@ export function buildWidgetShellMarkup(
   language: WidgetLanguage,
 ): string {
   const t = language.t;
-  const speedRows = [
-    ['modelTime', 'model-time'],
-    ['toolTime', 'tool-time'],
-    ['ttft', 'ttft'],
-    ['sessionTps', 'session-rate'],
-    ['latest', 'latest-rate'],
-    ['tokens', 'tokens'],
-  ]
-    .map(([key, id]) => `<div><dt data-i18n="${key}">${t(key)}</dt><dd id="${id}">—</dd></div>`)
-    .join('');
-
-  const cacheRows = [
-    ['cacheRate', 'cache-detail-rate'],
-    ['cacheMiss', 'cache-miss'],
-    ['cacheRead', 'cache-read'],
-    ['cacheOutput', 'cache-output'],
-    ['cacheWrite', 'cache-write'],
-  ]
-    .map(
-      ([key, id]) =>
-        `<div ${id === 'cache-write' ? 'id="cache-write-row" hidden' : ''}><dt data-i18n="${key}">${t(key)}</dt><dd id="${id}">—</dd></div>`,
-    )
-    .join('');
-
   const quotaSections = (['five', 'week'] as const)
     .map(
       (name) =>
@@ -69,15 +49,69 @@ export function buildWidgetShellMarkup(
 
   return `<style>${themeShadowCss}\n${inlineCss}</style><div class="bar" data-i18n-aria="strip" aria-label="Dashboard statistics">
       <span class="dot" id="dot" title="Connecting"></span>
-      <button class="chip" data-card="speed" data-i18n-aria="session" hidden aria-controls="speed-card" aria-expanded="false">${svg('speed')}<span class="rounds dim" id="rounds"></span><strong id="tps">—</strong><span>tok/s</span></button>
-      <button class="chip" data-card="cache" data-i18n-aria="cacheTitle" hidden aria-controls="cache-card" aria-expanded="false">${svg('cache')}<span class="cache-total" id="cache-total">— tok</span><span class="dim">·</span><span data-i18n="cache">Cache hit</span><strong id="cache-rate">—</strong></button>
-      <button class="chip" data-card="context" data-i18n-aria="context" hidden aria-controls="context-card" aria-expanded="false"><span class="context-ring" id="context-ring" aria-hidden="true"></span><span class="context-label" data-i18n="contextShort">Ctx</span><strong id="context-percent">—</strong></button>
-    </div><section class="card" id="speed-card" role="region" data-i18n-aria="session" aria-label="Session statistics" hidden>
-      <div class="heading"><span>${svg('speed')}<span data-i18n="session">Session statistics</span></span><span class="tag" id="samples">—</span></div>
-      <dl>${speedRows}</dl><p class="footnote" id="rate-note" hidden>${t('responseBasis')}</p><div id="sidebar-entry"><button type="button" id="open-sidebar"><span id="sidebar-open-label"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button></div>
-    </section><section class="card" id="cache-card" role="region" data-i18n-aria="cacheTitle" aria-label="Token cache" hidden>
-      <div class="heading"><span>${svg('cache')}<span data-i18n="cacheTitle">Token cache</span></span><span class="tag" id="cache-coverage">—</span></div>
-      <dl>${cacheRows}<div id="task-tokens-row" hidden><dt data-i18n="taskTotalTokens">${t('taskTotalTokens')}</dt><dd id="task-total-tokens">—</dd></div><div id="subagent-tokens-row" hidden><dt id="subagent-tokens-label" data-i18n="taskTokensSubagents">${t('taskTokensSubagents')}</dt><dd id="subagent-tokens">—</dd></div></dl><div id="model-mix-compact" class="model-mix-compact" data-signature="hidden" hidden><div class="model-mix-head"><span data-i18n="modelMixTitle">${t('modelMixTitle')}</span><span class="tag" id="model-mix-count"></span></div><div class="model-mix-body"><svg class="model-mix-svg" id="model-mix-svg" viewBox="0 0 36 36" aria-hidden="true"><circle class="model-mix-track" cx="18" cy="18" r="13"></circle></svg><div class="model-mix-legend" id="model-mix-legend"></div></div></div><p class="footnote" id="cache-note" hidden></p>
+      <div class="capsule">
+        <button class="chip" data-card="speed" data-i18n-aria="session" hidden aria-controls="speed-card" aria-expanded="false">${svg('bolt')}<span class="rounds dim" id="rounds"></span><strong id="tps">—</strong><span class="chip-unit">tok/s</span></button>
+        <button class="chip" data-card="cache" data-i18n-aria="cacheTitle" hidden aria-controls="cache-card" aria-expanded="false">${svg('cache')}<span class="cache-total" id="cache-total">—</span><span class="chip-sep dim" aria-hidden="true">·</span><strong class="cache-hit-val" id="cache-rate">—</strong></button>
+        <button class="chip" data-card="context" data-i18n-aria="context" hidden aria-controls="context-card" aria-expanded="false"><span class="context-ring" id="context-ring" aria-hidden="true"></span><span class="context-label" data-i18n="contextShort">Ctx</span><strong id="context-percent">—</strong></button>
+      </div>
+    </div><section class="card precision-card" id="speed-card" role="region" data-i18n-aria="session" aria-label="Session statistics" hidden>
+      <div class="heading"><span class="heading-title heading-title--accent">${svg('speed')}<span data-i18n="session">${t('session')}</span></span><span class="tag" id="samples">—</span></div>
+      <div class="hero-row">
+        <div class="hero-primary">
+          <div class="hero-value-line"><strong class="hero-number" id="session-rate">—</strong><span class="hero-unit hero-unit--accent" id="session-rate-unit">tok/s</span></div>
+          <span class="hero-caption" data-i18n="sessionAvgSpeed">${t('sessionAvgSpeed')}</span>
+        </div>
+        <div class="hero-stats">
+          <div class="hero-stat-row"><span class="hero-stat-label" data-i18n="latestRequest">${t('latestRequest')}</span><strong class="hero-stat-value" id="latest-rate">—</strong></div>
+          <div class="hero-stat-row"><span class="hero-stat-label" data-i18n="ttftShort">${t('ttftShort')}</span><strong class="hero-stat-value" id="ttft">—</strong></div>
+        </div>
+      </div>
+      <div class="split-block" id="time-split-block">
+        <div class="split-head"><span class="split-title" data-i18n="timeSplit">${t('timeSplit')}</span><span class="split-total" id="time-total">—</span></div>
+        <div class="split-bar" aria-hidden="true"><span class="split-seg split-seg--accent" id="time-bar-model" data-nonzero="false" style="width:0%"></span><span class="split-seg split-seg--secondary" id="time-bar-tool" data-nonzero="false" style="width:0%"></span></div>
+        <div class="split-legend split-legend--2">
+          <div class="split-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--accent" aria-hidden="true"></i><span data-i18n="modelTimeShort">${t('modelTimeShort')}</span></span><span class="split-legend-val" id="model-time">—</span></div>
+          <div class="split-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--secondary" aria-hidden="true"></i><span data-i18n="toolTimeShort">${t('toolTimeShort')}</span></span><span class="split-legend-val" id="tool-time">—</span></div>
+        </div>
+      </div>
+      <div class="split-block" id="output-split-block">
+        <div class="split-head"><span class="split-title" data-i18n="outputSplit">${t('outputSplit')}</span><span class="split-total" id="tokens">—</span></div>
+        <div class="split-bar" aria-hidden="true"><span class="split-seg split-seg--accent" id="output-bar-response" data-nonzero="false" style="width:0%"></span><span class="split-seg split-seg--secondary" id="output-bar-thinking" data-nonzero="false" style="width:0%"></span></div>
+        <div class="split-legend split-legend--2">
+          <div class="split-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--accent" aria-hidden="true"></i><span data-i18n="responseOutputShort">${t('responseOutputShort')}</span></span><span class="split-legend-val" id="response-output-val">—</span></div>
+          <div class="split-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--secondary" aria-hidden="true"></i><span data-i18n="thinkingOutputShort">${t('thinkingOutputShort')}</span></span><span class="split-legend-val" id="thinking-output-val">—</span></div>
+        </div>
+      </div>
+      <p class="footnote" id="rate-note" hidden>${t('responseBasis')}</p>
+      <div id="sidebar-entry"><button type="button" id="open-sidebar" class="card-footer-btn"><span id="sidebar-open-label" data-i18n="openSidebar">${t('openSidebar')}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button></div>
+    </section><section class="card precision-card" id="cache-card" role="region" data-i18n-aria="cacheTitle" aria-label="Token usage" hidden>
+      <div class="heading"><span class="heading-title heading-title--mint">${svg('cache')}<span data-i18n="cacheTitle">${t('cacheTitle')}</span></span><span class="tag" id="cache-coverage" data-i18n="currentSession">${t('currentSession')}</span></div>
+      <div class="hero-row hero-row--tokens">
+        <div class="hero-primary">
+          <div class="hero-value-line"><strong class="hero-number" id="cache-hero-total">—</strong><span class="hero-unit">tok</span></div>
+          <span class="hero-caption" data-i18n="sessionTotal">${t('sessionTotal')}</span>
+        </div>
+        <div class="hero-cost">
+          <strong class="hero-cost-value" id="session-cost">—</strong>
+          <span class="hero-caption" data-i18n="estimatedCost">${t('estimatedCost')}</span>
+        </div>
+      </div>
+      <div class="split-block" id="token-split-block">
+        <div class="split-head"><span class="split-title" data-i18n="tokenMix">${t('tokenMix')}</span><span class="split-hit" id="cache-detail-rate">—</span></div>
+        <div class="split-bar" id="token-split-bar" aria-hidden="true"><span class="split-seg split-seg--mint" id="token-bar-read" data-nonzero="false" style="width:0%"></span><span class="split-seg split-seg--accent" id="token-bar-miss" data-nonzero="false" style="width:0%"></span><span class="split-seg split-seg--amber" id="token-bar-write" data-nonzero="false" hidden style="width:0%"></span><span class="split-seg split-seg--purple" id="token-bar-output" data-nonzero="false" style="width:0%"></span></div>
+        <div class="token-legend" id="token-legend" data-cols="3">
+          <div class="token-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--mint" aria-hidden="true"></i><span data-i18n="cacheRead">${t('cacheRead')}</span></span><strong class="token-legend-val" id="cache-read">—</strong></div>
+          <div class="token-legend-item"><span class="split-legend-label"><i class="legend-dot legend-dot--accent" aria-hidden="true"></i><span data-i18n="cacheMissShort">${t('cacheMissShort')}</span></span><strong class="token-legend-val" id="cache-miss">—</strong></div>
+          <div class="token-legend-item" id="cache-write-row" hidden><span class="split-legend-label"><i class="legend-dot legend-dot--amber" aria-hidden="true"></i><span data-i18n="cacheWrite">${t('cacheWrite')}</span></span><strong class="token-legend-val" id="cache-write">—</strong></div>
+          <div class="token-legend-item token-legend-item--end"><span class="split-legend-label"><i class="legend-dot legend-dot--purple" aria-hidden="true"></i><span data-i18n="cacheOutput">${t('cacheOutput')}</span></span><strong class="token-legend-val" id="cache-output">—</strong></div>
+        </div>
+      </div>
+      <div class="subagent-strip" id="subagent-rollup-strip" hidden>
+        <div class="subagent-strip-left">${svg('branch')}<span id="subagent-rollup-text">—</span></div>
+        <div class="subagent-strip-right"><span class="subagent-strip-label" data-i18n="taskTotalShort">${t('taskTotalShort')}</span><strong class="subagent-strip-cost" id="task-total-cost">—</strong></div>
+      </div>
+      <div id="model-mix-compact" class="model-mix-compact" data-signature="hidden" hidden><div class="model-mix-head"><span data-i18n="modelMixCompactTitle">${t('modelMixCompactTitle')}</span><span class="tag" id="model-mix-count"></span></div><div class="model-mix-body"><svg class="model-mix-svg" id="model-mix-svg" viewBox="0 0 36 36" aria-hidden="true"><circle class="model-mix-track" cx="18" cy="18" r="14"></circle></svg><div class="model-mix-legend" id="model-mix-legend"></div></div></div>
+      <p class="footnote" id="cache-note" hidden></p>
     </section><section class="card context-card" id="context-card" role="region" data-i18n-aria="context" hidden>
       <div class="heading"><span>${svg('context')}<span data-i18n="context">Context window</span></span></div>
       <strong id="context-summary">—</strong><p id="context-tokens">—</p>
@@ -137,7 +171,7 @@ export function positionCardPopover(root: ShadowRoot | null, cardName: string | 
   const card = root.getElementById(`${cardName}-card`) as HTMLElement | null;
   if (!button || !card) return;
   const rect = button.getBoundingClientRect();
-  const width = Math.min(310, window.innerWidth - 24);
+  const width = Math.min(324, window.innerWidth - 24);
   setStyle(card, 'width', `${width}px`);
   const roomAbove = rect.top - 21;
   const roomBelow = window.innerHeight - rect.bottom - 21;
@@ -186,11 +220,10 @@ export function localizeWidgetTree(
     setAttr(button, 'title', preferences.error ? t('languageSaveFailed') : button.textContent);
   }
   setText(root.getElementById('language-save-note'), preferences.error ? t('languageSaveFailed') : '');
-  const zh = language.language === 'zh-CN';
-  setText(root.getElementById('usage-today-label'), zh ? '今日用量' : 'Today');
-  setText(root.getElementById('usage-month-label'), zh ? '本月用量' : 'This month');
-  setText(root.getElementById('usage-open-label'), zh ? '查看用量统计' : 'View token usage');
-  setText(root.getElementById('sidebar-open-label'), zh ? '打开侧边栏' : 'Open sidebar');
+  setText(root.getElementById('usage-today-label'), t('usageToday'));
+  setText(root.getElementById('usage-month-label'), t('usageMonth'));
+  setText(root.getElementById('usage-open-label'), t('viewUsageStats'));
+  setText(root.getElementById('sidebar-open-label'), t('openSidebar'));
   updateMenu?.localize();
   updateGuide();
 }

@@ -19,7 +19,8 @@ export type UsageActionName =
   | 'get_project_overview'
   | 'get_project_detail'
   | 'get_preferences'
-  | 'set_preferences';
+  | 'set_preferences'
+  | 'get_host_state';
 
 export const PULSE_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
@@ -136,6 +137,7 @@ export const PULSE_MCP_TOOLS: readonly McpToolDefinition[] = [
             'get_project_detail',
             'get_preferences',
             'set_preferences',
+            'get_host_state',
           ],
           description: 'UI action identifier.',
         },

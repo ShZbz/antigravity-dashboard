@@ -132,21 +132,21 @@ test('provider reference and unknown threshold survive numeric history round tri
  assert.equal(restored.usedFraction,.5);assert.equal(restored.maxTokens,256000);assert.equal(restored.providerMaxTokens,1048576);assert.equal(restored.compressionLimit,null);
  const saved=JSON.parse(await readFile(history.file(scope,id),'utf8'));assert.equal(saved.metrics.context.providerCapacitySource,'https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash');
 });
-test('orchestrator, flash worker, and gemini 4/claude 5.5 host placeholders format cleanly',()=>{
+test('orchestrator, flash worker, and gemini element/claude 5.5 host placeholders format cleanly',()=>{
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M668'),'Orchestrator (Argon)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M669'),'Gemini Flash');
  assert.equal(formatModelName('gemini-pro-orchestrator-g1-pro'),'Orchestrator (Argon)');
  assert.equal(formatModelName('gemini-flash-worker-agy'),'Gemini Flash');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M417'),'Gemini 4 Argon (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M525'),'Gemini 4 Hydrogen (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M528'),'Gemini 4 Hydrogen (XHigh)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M530'),'Gemini 4 Hydrogen (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M532'),'Gemini 4 Neon (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M535'),'Gemini 4 Neon (XHigh)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M437'),'Gemini 4 Carbon (Medium)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M417'),'Gemini Argon (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M525'),'Gemini Hydrogen (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M528'),'Gemini Hydrogen (XHigh)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M530'),'Gemini Hydrogen (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M532'),'Gemini Neon (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M535'),'Gemini Neon (XHigh)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M437'),'Gemini Carbon (Medium)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M402'),'Claude Opus 5.5 (High)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M405'),'Claude Sonnet 5.5 (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M670'),'Gemini 4 Carbon');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M670'),'Gemini Carbon');
  assert.equal(normalizeModelId('MODEL_PLACEHOLDER_M668'),'orchestrator-argon');
  assert.equal(normalizeModelId('Orchestrator (Argon)'),'orchestrator-argon');
  assert.equal(normalizeModelId('MODEL_PLACEHOLDER_M669'),'gemini-flash');
@@ -177,7 +177,7 @@ test('context breakdown strictly whitelists numeric categories and survives hist
  payload.trajectory.generatorMetadata[0].chatModel.modelDisplayName='MODEL_PLACEHOLDER_M535';
  payload.trajectory.generatorMetadata[0].chatModel.chatStartMetadata.contextWindowMetadata.breakdown=dirtyBreakdown;
  const metrics=trajectoryMetrics(payload);
- assert.equal(metrics.context.model,'Gemini 4 Neon (XHigh)');
+ assert.equal(metrics.context.model,'Gemini Neon (XHigh)');
  assert.equal(metrics.context.breakdown.instructionsAndToolsTokens,31000);
  assert.equal(metrics.context.breakdown.conversationTokens,215567);
  assert.equal(metrics.context.breakdown.overheadSections.length,3);
@@ -233,9 +233,9 @@ test('context sampledAt falls back to associated step timestamp preferring PLANN
  }});
  assert.equal(absentCtx.context,null);
 });
-test('m299, m427, gemini-3.7-flash, orchestrator-neon, and gemini-4 host suffixes format cleanly',()=>{
+test('m299, m427, gemini-3.7-flash, orchestrator variants, helium, and element host suffixes format cleanly',()=>{
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M299'),'Gemini 3.7 Flash (Medium)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M427'),'Gemini 4 Carbon (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M427'),'Gemini Carbon (High)');
  assert.equal(formatModelName('gemini-3.7-flash'),'Gemini 3.7 Flash');
  assert.equal(formatModelName('gemini-3-7-flash'),'Gemini 3.7 Flash');
  assert.equal(formatModelName('gemini-3.7-flash-high'),'Gemini 3.7 Flash (High)');
@@ -243,19 +243,47 @@ test('m299, m427, gemini-3.7-flash, orchestrator-neon, and gemini-4 host suffixe
  assert.equal(modelContextReference('MODEL_PLACEHOLDER_M299'),null);
  assert.equal(formatModelName('orchestrator-neon'),'Orchestrator (Neon)');
  assert.equal(formatModelName('gemini-pro-orchestrator-neon'),'Orchestrator (Neon)');
+ assert.equal(formatModelName('Orchestrator (Helium)'),'Orchestrator (Helium)');
+ assert.equal(formatModelName('gemini-pro-orchestrator-helium'),'Orchestrator (Helium)');
+ assert.equal(formatModelName('gemini-pro-orchestrator-carbon'),'Orchestrator (Carbon)');
+ assert.equal(formatModelName('gemini-pro-orchestrator-hydrogen'),'Orchestrator (Hydrogen)');
+ assert.equal(formatModelName('gemini-pro-orchestrator'),'Orchestrator');
  assert.equal(normalizeModelId('gemini-pro-orchestrator-neon'),'orchestrator-neon');
+ assert.equal(normalizeModelId('gemini-pro-orchestrator-helium'),'orchestrator-helium');
  assert.equal(isOrchestratorModel('orchestrator-neon'),true);
  assert.equal(isOrchestratorModel('gemini-pro-orchestrator-neon'),true);
- assert.equal(formatModelName('gemini-4-neon-s'),'Gemini 4 Neon');
- assert.equal(formatModelName('gemini-4-hydrogen-tiered-high'),'Gemini 4 Hydrogen (High)');
- assert.equal(formatModelName('gemini-4-argon-c'),'Gemini 4 Argon');
- assert.equal(formatModelName('gemini-4-argon-trial'),'Gemini 4 Argon');
+ assert.equal(isOrchestratorModel('gemini-pro-orchestrator-helium'),true);
+ assert.equal(isOrchestratorModel('gemini-pro-orchestrator'),true);
+ assert.equal(formatModelName('gemini-4-neon-s'),'Gemini Neon');
+ assert.equal(formatModelName('gemini-neon-s'),'Gemini Neon');
+ assert.equal(formatModelName('gemini-neon-extra'),'Gemini Neon (Extra)');
+ assert.equal(formatModelName('gemini-helium-minimal'),'Gemini Helium (Minimal)');
+ assert.equal(formatModelName('Gemini Helium (Minimal)'),'Gemini Helium (Minimal)');
+ assert.equal(formatModelName('gemini-helium-c'),'Gemini Helium');
+ assert.equal(formatModelName('gemini-4-hydrogen-tiered-high'),'Gemini Hydrogen (High)');
+ assert.equal(formatModelName('gemini-4-argon-c'),'Gemini Argon');
+ assert.equal(formatModelName('gemini-4-argon-trial'),'Gemini Argon');
  assert.equal(formatModelName('gemini-4-neon-custom'),'gemini-4-neon-custom');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M461'),'Gemini 4 Hydrogen (High)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M463'),'Gemini 4 Hydrogen (Low)');
- assert.equal(formatModelName('MODEL_PLACEHOLDER_M533'),'Gemini 4 Neon (Medium)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M461'),'Gemini Hydrogen (High)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M463'),'Gemini Hydrogen (Low)');
+ assert.equal(formatModelName('MODEL_PLACEHOLDER_M533'),'Gemini Neon (Medium)');
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M537'),'Orchestrator (Neon)');
  assert.equal(isOrchestratorModel('MODEL_PLACEHOLDER_M537'),true);
+ for(const [sample,expectedKey] of [
+  ['Gemini Carbon (High)','gemini-carbon'],
+  ['Gemini 4 Carbon (High)','gemini-carbon'],
+  ['Gemini Argon (High)','gemini-argon'],
+  ['Gemini Neon (Extra)','gemini-neon'],
+  ['Gemini Helium (Minimal)','gemini-helium'],
+  ['Gemini Hydrogen (High)','gemini-hydrogen'],
+ ]){
+  const ref=modelContextReference(sample);
+  assert.equal(ref?.tokens,1048576,sample);
+  assert.equal(ref?.label,'1,048,576',sample);
+  assert.equal(ref?.kind,'provider-input-limit',sample);
+  assert.equal(ref?.checkedAt,'2026-12-21',sample);
+  assert.equal(ref?.source,`https://ai.google.dev/gemini-api/docs/models/${expectedKey}`,sample);
+ }
  assert.equal(formatModelName('MODEL_PLACEHOLDER_M322'),'Gemini 3.8 Flash');
  assert.equal(formatModelName('gemini-3.8-flash-tiered'),'Gemini 3.8 Flash');
  assert.equal(formatModelName('gemini-3.8-flash-tiered-high'),'Gemini 3.8 Flash (High)');

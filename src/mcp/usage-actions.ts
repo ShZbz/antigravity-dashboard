@@ -3,6 +3,7 @@ import type {
   AddAccountRequest,
   AddManualUsageRequest,
   DeleteManualUsageRequest,
+  HostPrivacyConfig,
   HostThemeConfig,
   ManualUsageInput,
   PreferencesSnapshot,
@@ -25,7 +26,7 @@ export type LedgerModule = typeof import('../telemetry/ledger/index.ts');
 export interface UsageActionContext {
   tryProxy: <T>(
     invoke: (proxy: SidecarProxyClient) => Promise<SidecarProxyResult<T>>,
-  ) => Promise<{ hit: true; data: T } | { hit: false }>;
+  ) => Promise<{ hit: true; data: T; rawBytes?: number } | { hit: false }>;
   getUsage: () => Promise<DesktopUsage>;
   getLedger: () => Promise<UsageLedger>;
   getPrefs: () => Promise<PreferencesStore>;
@@ -33,10 +34,16 @@ export interface UsageActionContext {
   getStoreCache: () => MetricsStore | null;
   loadLedgerModule: () => Promise<LedgerModule>;
   currentViewScope: () => string;
+  buildUsageSnapshot: (force?: boolean) => Promise<UsageSummarySnapshot | null>;
   buildFullSnapshot: (force?: boolean) => Promise<{
     usage: UsageSummarySnapshot | null;
     preferences: PreferencesSnapshot;
     theme: HostThemeConfig;
+    privacy: HostPrivacyConfig;
+  }>;
+  getHostState: () => Promise<{
+    theme: HostThemeConfig;
+    privacy: HostPrivacyConfig;
   }>;
   resolveScopeForWrite: (rawScope: unknown) => Promise<string>;
 }
@@ -79,6 +86,10 @@ export async function dispatchUsageAction(
         }
         const usage = await ctx.getUsage();
         const data = await usage.switchAccount(payload as SwitchAccountRequest);
+        if (payload.includeSnapshot === true) {
+          const snap = await ctx.buildUsageSnapshot(false);
+          return okAction(`Switched view scope to ${data.active}.`, { ...data, usage: snap });
+        }
         return okAction(`Switched view scope to ${data.active}.`, data);
       }
       case 'get_recording_account': {
@@ -257,6 +268,11 @@ export async function dispatchUsageAction(
         const saved = await prefs.set(payload as PreferencesUpdateInput);
         ctx.getStoreCache()?.setModelTimelineEnabled(saved.modelTimelineEnabled === true);
         return okAction('Saved preferences.', saved);
+      }
+      case 'get_host_state': {
+        const proxied = await ctx.tryProxy((proxy) => proxy.getHostState());
+        const data = proxied.hit ? proxied.data : await ctx.getHostState();
+        return okAction('Loaded host state.', data);
       }
       default:
         throw new Error(`Unknown pulse_usage_action: ${action || '(empty)'}`);

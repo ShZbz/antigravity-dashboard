@@ -404,3 +404,51 @@ test('loadKnownAccounts loads valid entries from a temp JSON file and returns {}
   });
 });
 
+test('createUsageBridge.switchAccount returns lightweight usage snapshot when includeSnapshot=true without store.snapshot or sync', async t => {
+  const { createUsageBridge } = await import('../../../src/telemetry/runtime/instance-factory.ts');
+  const ledger = await fixture(t);
+  await ledger.ingest(primaryAccount, id1, raw({ responseId: 'bridge-p', inputTokens: 120, outputTokens: 30 }));
+  await ledger.ingest(secondaryAccount, id2, raw({ responseId: 'bridge-s', inputTokens: 240, outputTokens: 60 }));
+
+  let storeSnapshotCalls = 0;
+  let syncCalls = 0;
+  const store = {
+    identity: primaryAccount,
+    epoch: 1,
+    usagePersistenceError: false,
+    localFallbackActive: false,
+    listConversations: async () => [],
+    snapshot: async () => {
+      storeSnapshotCalls += 1;
+      throw new Error('store.snapshot must not be called by lightweight switchAccount');
+    },
+  };
+  const usage = new DesktopUsage(store, ledger, { owns: () => false });
+  usage.sync = () => {
+    syncCalls += 1;
+    return Promise.resolve();
+  };
+
+  const bridge = createUsageBridge({
+    usage,
+    store,
+    conversationsDir: join(tmpdir(), 'ag-bridge-conv-unused'),
+  });
+
+  // Backward compatible: without includeSnapshot -> no usage property
+  const plain = await bridge.switchAccount({ account: primaryAccount });
+  assert.equal(plain.success, true);
+  assert.equal(plain.active, primaryAccount);
+  assert.equal('usage' in plain, false);
+
+  // Single-trip fast path: includeSnapshot: true -> returns lightweight snapshot directly
+  const fast = await bridge.switchAccount({ account: secondaryAccount, includeSnapshot: true });
+  assert.equal(fast.success, true);
+  assert.equal(fast.active, secondaryAccount);
+  assert.equal(fast.usage?.viewScope, secondaryAccount);
+  assert.equal(fast.usage?.totalTokens, 300);
+  assert.ok(Array.isArray(fast.usage?.accounts) && fast.usage.accounts.some((a) => a.id === secondaryAccount && a.active));
+  assert.equal(storeSnapshotCalls, 0);
+  assert.equal(syncCalls, 0);
+});
+

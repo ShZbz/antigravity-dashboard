@@ -41,6 +41,7 @@ export function createPanelController(
     updateCountdowns: () => void;
     isUsageOpen?: () => boolean;
     onTheme?: (theme: PanelMetricsSnapshot['theme']) => void;
+    onPrivacy?: (privacy: PanelMetricsSnapshot['privacy']) => void;
     onThemeStyle?: (style: ThemeStyle) => void;
     onUsage?: (usage: PanelMetricsSnapshot['usage']) => void;
   },
@@ -57,8 +58,20 @@ export function createPanelController(
   let queuedForceRequest: Promise<void> | null = null;
   let queuedForceIncludesUsage = false;
   let refreshSeq = 0;
-  let lastAppliedFontScale: number | null = resolveFontScale(ctx.localGet('ag-pulse-sidebar-font-scale'));
-  let lastAppliedThemeStyle: ThemeStyle = resolveThemeStyle(ctx.localGet('ag-pulse-theme-style'), DEFAULT_THEME_STYLE);
+  let usageSwitchSeq = 0;
+  const bootFontScaleRaw =
+    document.documentElement.style.getPropertyValue('--pulse-sidebar-font-scale').trim() ||
+    ctx.localGet('ag-pulse-sidebar-font-scale');
+  let lastAppliedFontScale: number | null = resolveFontScale(
+    bootFontScaleRaw ? Number(bootFontScaleRaw) : undefined,
+  );
+  const bootThemeStyle = document.documentElement.dataset.pulseStyle;
+  let lastAppliedThemeStyle: ThemeStyle = resolveThemeStyle(
+    bootThemeStyle === 'spectrum' || bootThemeStyle === 'native'
+      ? bootThemeStyle
+      : ctx.localGet('ag-pulse-theme-style'),
+    DEFAULT_THEME_STYLE,
+  );
   let lastCachedInlineCardsSig: string | null = parseInitialInlineCardsSig(ctx.localGet('ag-pulse-inline-cards'));
   let lastCachedHeaderQuota: string | null = ctx.localGet('ag-pulse-header-quota');
   let hasConnectedPrefsOnce = false;
@@ -252,6 +265,7 @@ export function createPanelController(
       state.timer = null;
     }
     const reqSeq = ++refreshSeq;
+    const startSwitchSeq = usageSwitchSeq;
     state.pending = true;
     pendingForce = force;
     pendingIncludesUsage = wantUsage;
@@ -274,7 +288,7 @@ export function createPanelController(
         if (reqSeq !== refreshSeq) return;
 
         const prevSnapshot = state.snapshot;
-        if (value.usage === undefined && prevSnapshot?.usage !== undefined) {
+        if ((value.usage === undefined || usageSwitchSeq !== startSwitchSeq) && prevSnapshot?.usage !== undefined) {
           value.usage = prevSnapshot.usage;
         }
         if (reqTimelineEpoch !== state.timelineEpoch && value.speed && prevSnapshot?.speed) {
@@ -289,6 +303,10 @@ export function createPanelController(
             ctx.themeController.setHostTheme(value.theme ?? undefined);
             handlers.onTheme?.(value.theme ?? undefined);
           }
+        }
+        if (Object.hasOwn(value, 'privacy')) {
+          ctx.settingsPopover?.syncPrivacy(value.privacy ?? null);
+          handlers.onPrivacy?.(value.privacy ?? undefined);
         }
         if (value.preferences) {
           if (reqTimelineEpoch === state.timelineEpoch && 'modelTimelineEnabled' in value.preferences) {
@@ -535,6 +553,12 @@ export function createPanelController(
     },
     syncThemeStyleCache: (style: ThemeStyle) => {
       lastAppliedThemeStyle = resolveThemeStyle(style, DEFAULT_THEME_STYLE);
+    },
+    applySwitchedUsage: (usage: NonNullable<PanelMetricsSnapshot['usage']>) => {
+      usageSwitchSeq++;
+      if (state.snapshot) {
+        state.snapshot.usage = usage;
+      }
     },
   };
 }

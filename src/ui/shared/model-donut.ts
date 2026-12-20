@@ -4,24 +4,24 @@ export const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export const ROLE_COLORS: Record<string, string> = {
   plan: 'var(--pulse-accent)',
-  worker: 'var(--pulse-success)',
-  subagent: 'var(--pulse-warning)',
+  worker: 'var(--pulse-accent-3, var(--pulse-success))',
+  subagent: 'var(--pulse-accent-2, var(--pulse-warning))',
 };
 
 export const PANEL_MIX_PALETTE = [
-  'var(--pulse-g-blue, var(--pulse-accent))',
-  'var(--pulse-g-green, var(--pulse-success))',
-  'var(--pulse-g-yellow, var(--pulse-warning))',
-  'var(--pulse-g-red, #fb7185)',
-  'var(--pulse-g-cyan, #38bdf8)',
-  'var(--pulse-g-purple, #c084fc)',
+  'var(--pulse-accent)',
+  'var(--pulse-accent-2, #a394fa)',
+  'var(--pulse-accent-3, #67c2d9)',
+  'var(--pulse-accent-4, #52839e)',
+  'var(--pulse-amber, var(--pulse-warning))',
+  'var(--pulse-accent-5, #64748b)',
 ] as const;
 
 export const INLINE_MIX_PALETTE = [
   'var(--pulse-accent)',
-  'var(--pulse-success)',
-  'var(--pulse-warning)',
-  'var(--pulse-danger)',
+  'var(--pulse-g-purple, var(--pulse-muted))',
+  'var(--pulse-mint, var(--pulse-success))',
+  'var(--pulse-amber, var(--pulse-warning))',
 ] as const;
 
 export type MixMetricKind = 'total' | 'output' | 'calls';
@@ -51,6 +51,7 @@ export interface PartitionModelOptions {
   otherLabel: string;
   otherColor?: string;
   palette?: readonly string[];
+  useRoleColors?: boolean;
 }
 
 export interface DonutSegmentOptions {
@@ -81,6 +82,7 @@ export function metricValueOf(
 export function assignModelColors(
   models: ReadonlyArray<string | ModelColorInput>,
   palette: readonly string[] = PANEL_MIX_PALETTE,
+  useRoleColors = true,
 ): Map<string, string> {
   const used = new Set<string>();
   const map = new Map<string, string>();
@@ -88,7 +90,7 @@ export function assignModelColors(
     const key = typeof entry === 'string' ? entry : entry.name || entry.id;
     if (!key || map.has(key)) return;
     const role = typeof entry === 'string' ? null : entry.role ?? null;
-    const preferred = role ? ROLE_COLORS[role] : undefined;
+    const preferred = useRoleColors && role ? ROLE_COLORS[role] : undefined;
     let chosen: string;
     if (preferred && !used.has(preferred)) {
       chosen = preferred;
@@ -131,7 +133,7 @@ export function partitionModelSlices(
       : sorted;
 
   const palette = options.palette ?? PANEL_MIX_PALETTE;
-  const colorMap = assignModelColors(capped, palette);
+  const colorMap = assignModelColors(capped, palette, options.useRoleColors ?? true);
   const totalMetric = capped.reduce((sum, m) => sum + Math.max(0, metricValueOf(m, metric)), 0);
 
   return capped.map((m, idx) => {

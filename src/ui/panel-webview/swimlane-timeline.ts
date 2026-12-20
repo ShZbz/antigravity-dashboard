@@ -1,7 +1,7 @@
 import type { TimelineSwimlaneItem } from '../../contracts/index.ts';
 import { setAttr, setHidden, setStyle, setText } from '../../shared/dom.ts';
 import { assignModelColors, PANEL_MIX_PALETTE } from '../shared/model-donut.ts';
-import { setExpandedState, syncPinBottom } from './dom-motion.ts';
+import { animateDockLayout, setExpandedState, syncPinBottom } from './dom-motion.ts';
 import {
   formatDurationMs,
   registerSwimlaneSegments,
@@ -31,6 +31,8 @@ interface TimelineDomCache {
   rootNodes: Map<string, HTMLElement>;
   activeTreeRow: HTMLElement | null;
   renderGen: number;
+  hasRendered: boolean;
+  lastEnabled: boolean;
 }
 
 const timelineCaches = new WeakMap<PanelState, TimelineDomCache>();
@@ -38,7 +40,14 @@ const timelineCaches = new WeakMap<PanelState, TimelineDomCache>();
 function getTimelineCache(state: PanelState): TimelineDomCache {
   let cache = timelineCaches.get(state);
   if (!cache) {
-    cache = { lanes: new Map(), rootNodes: new Map(), activeTreeRow: null, renderGen: 0 };
+    cache = {
+      lanes: new Map(),
+      rootNodes: new Map(),
+      activeTreeRow: null,
+      renderGen: 0,
+      hasRendered: false,
+      lastEnabled: false,
+    };
     timelineCaches.set(state, cache);
   }
   return cache;
@@ -63,25 +72,41 @@ export function renderTimeline(ctx: PanelDomContext, speed: PanelSpeedMetrics | 
       setAttr(btn, 'aria-busy', state.timelineBusy ? 'true' : null);
     }
   }
+  const shouldAnimateDock = cache.hasRendered && cache.lastEnabled !== state.timelineEnabled;
+  cache.hasRendered = true;
+  cache.lastEnabled = state.timelineEnabled;
+
   renderTimelineStatus(ctx);
   if (!state.timelineEnabled) {
     cache.renderGen++;
-    setHidden(offBar, false);
-    setHidden(panel, true);
-    if (swimEl.children.length) swimEl.textContent = '';
-    if (treeEl.children.length) treeEl.textContent = '';
+    animateDockLayout(
+      ctx,
+      () => {
+        setHidden(offBar, false);
+        setHidden(panel, true);
+        if (swimEl.children.length) swimEl.textContent = '';
+        if (treeEl.children.length) treeEl.textContent = '';
+        syncPinBottom(ctx, false);
+      },
+      shouldAnimateDock,
+    );
     cache.lanes.clear();
     cache.rootNodes.clear();
     cache.activeTreeRow = null;
     resetSwimlaneTipState(state);
     state.lastTimelineRender = [];
     state.lastTimelineSig = null;
-    syncPinBottom(ctx);
     return;
   }
-  setHidden(offBar, true);
-  setHidden(panel, false);
-  syncPinBottom(ctx);
+  animateDockLayout(
+    ctx,
+    () => {
+      setHidden(offBar, true);
+      setHidden(panel, false);
+      syncPinBottom(ctx, false);
+    },
+    shouldAnimateDock,
+  );
   const tl = speed?.modelTimeline || null;
   const nodes = Array.isArray(tl?.nodes) ? tl.nodes : [];
   const swimlanes = Array.isArray(tl?.swimlanes) ? tl.swimlanes : [];

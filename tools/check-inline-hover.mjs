@@ -35,7 +35,7 @@ async function check(name,run,{realTimers=false}={}){
   try{
     // Install before the widget registers timers/rAF callbacks. Replacing the
     // clock after mount can strand a native layout callback on macOS Chromium.
-    if(!realTimers){await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+100));}
+    if(!realTimers){const now=Date.now();await page.clock.install({time:now});await page.clock.pauseAt(now+60000);}
     await page.goto(`http://127.0.0.1:${server.address().port}/fixture`);
     await chip(page,'speed').waitFor();
     if(!realTimers)await page.clock.runFor(32);

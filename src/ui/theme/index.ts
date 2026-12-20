@@ -24,6 +24,7 @@ export interface AgPulseThemeAttachment {
   update: () => ThemeMode | undefined;
   setHostTheme: (value: unknown) => ThemeMode | undefined;
   setStyle: (style: ThemeStyle) => ThemeMode | undefined;
+  setBatch?: (next: { hostTheme?: unknown; style?: ThemeStyle }) => ThemeMode | undefined;
   dispose: () => void;
 }
 
@@ -399,6 +400,15 @@ export function attachAgPulseTheme(
           return target.dataset.pulseTheme === 'light' ? 'light' : 'dark';
         }
         activeStyle = normalized;
+        return update();
+      },
+      setBatch(next: { hostTheme?: unknown; style?: ThemeStyle }): ThemeMode | undefined {
+        if ('hostTheme' in next) {
+          hostTheme = normalizeHostTheme(next.hostTheme);
+        }
+        if ('style' in next && next.style !== undefined) {
+          activeStyle = next.style === 'spectrum' ? 'spectrum' : 'native';
+        }
         return update();
       },
       dispose(): void {

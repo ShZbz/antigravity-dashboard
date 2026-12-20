@@ -113,6 +113,8 @@ export interface UsageDayBucket {
   users: Record<string, UsageUserBucket>;
   hours: number[];
   hourRequests?: number[];
+  /** Per-hour per-model token breakdown keyed by hour `"0"`..`"23"` (sparse: only active hours). */
+  hourModels?: Record<string, Record<string, UsageBucketCounts>>;
   legacyTokens: number;
 }
 
@@ -140,6 +142,8 @@ export interface UsageSummarySnapshot {
   today: string;
   todayHours: number[];
   todayHourRequests?: number[];
+  /** Per-hour per-model token breakdown for `today` keyed by hour `"0"`..`"23"`. */
+  todayHourModels?: Record<string, Record<string, UsageBucketCounts>>;
   days: UsageDayBucket[];
   models: string[];
   users: string[];

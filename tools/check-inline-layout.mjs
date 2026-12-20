@@ -118,7 +118,7 @@ try{
       // An actually painted external overlay must still trigger protection.
       await page.evaluate(()=>{
         const r=document.getElementById('ag-pulse-status-bar').getBoundingClientRect();const b=document.createElement('button');b.id='floating-host-action';
-        b.style.cssText=`position:fixed;left:${r.left}px;top:${r.top}px;width:80px;height:28px;z-index:5`;b.textContent='Floating action';document.body.append(b);
+        b.style.cssText=`position:fixed;left:${r.left}px;top:${r.top}px;width:${Math.ceil(r.width)}px;height:28px;z-index:5`;b.textContent='Floating action';document.body.append(b);
       });
       await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='blocked');
       await page.locator('#floating-host-action').click();
@@ -126,7 +126,7 @@ try{
       await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='ready');
       // New absolutely positioned host controls must dismiss a currently open card.
       await strip.locator('[data-card=context]').hover();await strip.locator('#context-card').waitFor({state:'visible'});
-      await page.evaluate(()=>{const controls=document.querySelector('.controls'),strip=document.getElementById('ag-pulse-status-bar');const r=strip.getBoundingClientRect(),row=strip.parentElement.getBoundingClientRect();controls.style.cssText=`position:absolute;left:${r.x-row.x+8}px;top:0`;});
+      await page.evaluate(()=>{const controls=document.querySelector('.controls'),strip=document.getElementById('ag-pulse-status-bar');const r=strip.getBoundingClientRect(),row=strip.parentElement.getBoundingClientRect();controls.style.cssText=`position:absolute;left:${r.x-row.x}px;right:0;top:0;justify-content:space-between`;});
       await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='blocked');
       assert.equal(await strip.locator('#context-card').isVisible(),false);await clickable(page);
       await page.evaluate(()=>document.querySelector('.controls').removeAttribute('style'));
@@ -142,7 +142,16 @@ try{
       assert.equal(await strip.locator('[data-card=speed]').isVisible(),true);
       assert.equal(await strip.locator('[data-card=cache]').isVisible(),true);
       assert.equal(await strip.locator('.chip:visible').count(),2);
-      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:false,inlineShowCache:false,inlineShowContext:false,revision:4}));
+      // No redundant "Cache hit" / "缓存命中" text in the bottom capsule
+      assert.doesNotMatch(await strip.locator('[data-card=cache]').textContent()||'',/cache\s*hit|缓存命中/i,'Bottom bar cache chip omits redundant hit text');
+      // 1-chip visibility (for each chip individually) must never show a dangling hairline divider
+      for(const only of ['speed','cache','context']){
+        await page.evaluate(o=>window.__agPulseSyncPreferences({inlineShowSpeed:o==='speed',inlineShowCache:o==='cache',inlineShowContext:o==='context',revision:4+(['speed','cache','context'].indexOf(o))}),only);
+        assert.equal(await strip.locator('.chip:visible').count(),1,`Single-chip mode (${only}) shows exactly 1 chip`);
+        const dividerLeft=await strip.locator(`[data-card=${only}]`).evaluate(el=>getComputedStyle(el).borderLeftWidth);
+        assert.equal(dividerLeft,'0px',`Single-chip mode (${only}) has no dangling left divider`);
+      }
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:false,inlineShowCache:false,inlineShowContext:false,revision:9}));
       assert.equal(await strip.getAttribute('data-layout'),'hidden','Disabling all 3 cards hides bottom bar cleanly');
       const hiddenBox=await strip.evaluate(e=>{const r=e.getBoundingClientRect();return {w:r.width,h:r.height,inert:e.inert,cls:e.classList.contains('cards-all-hidden')};});
       assert.equal(hiddenBox.cls,true);
@@ -153,7 +162,7 @@ try{
       await strip.locator('#usage-dashboard:popover-open').waitFor({state:'visible'});
       await strip.locator('#usage-dashboard #close').click();
       await strip.locator('#usage-dashboard').waitFor({state:'hidden'});
-      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,revision:5}));
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowSpeed:true,inlineShowCache:true,inlineShowContext:true,revision:10}));
       await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.dataset.layout==='ready');
       assert.equal(await strip.locator('.chip:visible').count(),3,'Re-enabling cards restores all 3 chips');
       // Reparent into a header, then recover in a valid composer without duplicates.
@@ -199,11 +208,11 @@ try{
       await page.evaluate(()=>{document.getElementById('slot-own').style.display='none';});
       await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='false');
       // Independent preference toggle hides/shows header quota without affecting bottom bar
-      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:false,revision:10}));
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:false,revision:11}));
       await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='true');
       assert.equal(await hq.getAttribute('data-hidden-reason'),'preference');
       assert.equal(await page.locator('#ag-pulse-status-bar').getAttribute('data-layout'),'ready','Hiding header quota keeps bottom bar intact');
-      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:true,revision:11}));
+      await page.evaluate(()=>window.__agPulseSyncPreferences({inlineShowHeaderQuota:true,revision:12}));
       await page.waitForFunction(()=>document.getElementById('ag-pulse-header-quota')?.getAttribute('data-hidden')==='false');
       await page.evaluate(()=>window.__agPulseDispose());
       assert.equal(await hq.count(),0,'Dispose removes header quota cleanly');
