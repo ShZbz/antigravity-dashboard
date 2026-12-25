@@ -3,11 +3,12 @@ import type { UsageAccountInfo, UsageRecord } from '../../contracts/usage.ts';
 import { sortAccounts } from '../../shared/account-order.ts';
 import { formatStatStamp } from '../../shared/atomic-fs.ts';
 import { isErrno, sha256, validRow } from './helpers.ts';
-import type { LedgerStorage } from './storage.ts';
+import type { AccountsMetaCache, LedgerStorage } from './storage.ts';
 import {
   GUID_RE,
   HASH_RE,
   LEDGER_FILE_RE,
+  MAX_LEDGER_JSON_BYTES,
   MAX_RECORD_FILE_BYTES,
   type KnownAccountInfo,
   type LedgerDocument,
@@ -15,38 +16,96 @@ import {
   type UsageAccountsResult,
 } from './types.ts';
 
-async function readRawActiveLocalAccount(storage: LedgerStorage): Promise<string | null> {
+function extractAccountsMeta(parsed: Record<string, unknown>): {
+  value: Record<string, KnownAccountInfo>;
+  activeLocalAccount: string | null;
+} {
+  const raw =
+    parsed.accounts && typeof parsed.accounts === 'object' && !Array.isArray(parsed.accounts)
+      ? (parsed.accounts as Record<string, unknown>)
+      : parsed;
+  const value = Object.fromEntries(
+    Object.entries(raw).filter(
+      ([k, v]) => HASH_RE.test(k) && Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+    ),
+  ) as Record<string, KnownAccountInfo>;
+  const rawActive = parsed.activeLocalAccount;
+  const activeLocalAccount =
+    typeof rawActive === 'string' && HASH_RE.test(rawActive) ? rawActive : null;
+  return { value, activeLocalAccount };
+}
+
+function sameAccountRecord(
+  persisted: KnownAccountInfo | undefined,
+  next: KnownAccountInfo,
+): boolean {
+  if (!persisted) return false;
+  const recA = persisted as Record<string, unknown>;
+  const recB = next as Record<string, unknown>;
+  for (const key of Object.keys(recA)) {
+    const valA = recA[key];
+    const valB = recB[key];
+    if (valA === undefined && valB === undefined) continue;
+    if (!Object.is(valA, valB)) return false;
+  }
+  for (const key of Object.keys(recB)) {
+    const valB = recB[key];
+    if (valB === undefined) continue;
+    if (!Object.hasOwn(recA, key) || !Object.is(recA[key], valB)) return false;
+  }
+  return true;
+}
+
+async function loadAccountsMetaState(storage: LedgerStorage): Promise<AccountsMetaCache> {
+  const ver = storage.metaVersion;
+  if (storage.metaPending && storage.metaPending.version === ver) {
+    return await storage.metaPending.promise;
+  }
+  const file = storage.accountsFile();
+  const promise = (async (): Promise<AccountsMetaCache> => {
+    const st = await storage._stat(file);
+    const stamp = formatStatStamp(st) ?? 'ENOENT';
+    const cached = storage.metaCache;
+    if (cached && cached.stamp === stamp) {
+      return cached;
+    }
+    let value: Record<string, KnownAccountInfo> = {};
+    let activeLocalAccount: string | null = null;
+    if (st) {
+      try {
+        const content = await storage.fs.readFile(file, 'utf8');
+        if (content.length <= MAX_LEDGER_JSON_BYTES) {
+          const parsed = JSON.parse(content) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            ({ value, activeLocalAccount } = extractAccountsMeta(parsed as Record<string, unknown>));
+          }
+        }
+      } catch (error) {
+        if (!isErrno(error, 'ENOENT') && !(error instanceof SyntaxError)) throw error;
+      }
+    }
+    const entry: AccountsMetaCache = { stamp, value, activeLocalAccount };
+    if (storage.metaVersion === ver) {
+      storage.metaCache = entry;
+    }
+    return entry;
+  })();
+
+  storage.metaPending = { version: ver, promise };
   try {
-    const raw = await storage.fs.readFile(storage.accountsFile(), 'utf8');
-    if (raw.length > 2 * 1024 * 1024) return null;
-    const parsed = JSON.parse(raw) as { activeLocalAccount?: unknown } | null;
-    const value = parsed && typeof parsed === 'object' ? parsed.activeLocalAccount : null;
-    return typeof value === 'string' && HASH_RE.test(value) ? value : null;
-  } catch {
-    return null;
+    return await promise;
+  } finally {
+    if (storage.metaPending?.promise === promise) {
+      storage.metaPending = null;
+    }
   }
 }
 
 export async function loadAccountsMetaHelper(
   storage: LedgerStorage,
 ): Promise<{ stamp: string; value: Record<string, KnownAccountInfo> }> {
-  return await storage._loadStampCachedJson(
-    storage.accountsFile(),
-    () => storage.metaCache,
-    (next) => {
-      storage.metaCache = next;
-    },
-    () => storage.metaVersion,
-    (val) => {
-      const raw =
-        val.accounts && typeof val.accounts === 'object' && !Array.isArray(val.accounts)
-          ? (val.accounts as Record<string, unknown>)
-          : val;
-      return Object.fromEntries(
-        Object.entries(raw).filter(([k, v]) => HASH_RE.test(k) && Boolean(v) && typeof v === 'object'),
-      ) as Record<string, KnownAccountInfo>;
-    },
-  );
+  const entry = await loadAccountsMetaState(storage);
+  return { stamp: entry.stamp, value: { ...entry.value } };
 }
 
 export async function writeAccountsMetaHelper(
@@ -60,23 +119,31 @@ export async function writeAccountsMetaHelper(
     ? typeof options.activeLocalAccount === 'string' && HASH_RE.test(options.activeLocalAccount)
       ? options.activeLocalAccount
       : null
-    : await readRawActiveLocalAccount(storage);
+    : await getActiveLocalAccountHelper(storage);
   storage.metaVersion++;
+  storage.metaPending = null;
   const payload: Record<string, unknown> = { schema: 1, accounts: entries };
   if (activeLocalAccount) payload.activeLocalAccount = activeLocalAccount;
   await storage._atomicWrite(storage.directory, file, JSON.stringify(payload, null, 2));
   const st = await storage._stat(file).catch(() => null);
   const normalized = Object.fromEntries(
-    Object.entries(entries || {}).filter(([k, v]) => HASH_RE.test(k) && Boolean(v) && typeof v === 'object'),
+    Object.entries(entries || {}).filter(
+      ([k, v]) => HASH_RE.test(k) && Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+    ),
   );
   const stamp = formatStatStamp(st);
-  storage.metaCache = stamp ? { stamp, value: normalized } : null;
+  storage.metaCache = stamp ? { stamp, value: normalized, activeLocalAccount } : null;
   storage.revision++;
   storage.cache = null;
 }
 
 export async function getActiveLocalAccountHelper(storage: LedgerStorage): Promise<string | null> {
-  return await readRawActiveLocalAccount(storage);
+  try {
+    const entry = await loadAccountsMetaState(storage);
+    return entry.activeLocalAccount;
+  } catch {
+    return null;
+  }
 }
 
 export function setActiveLocalAccountHelper(
@@ -265,11 +332,14 @@ export function registerAccountHelper(storage: LedgerStorage, scope: string, met
   if (!scope || !HASH_RE.test(scope)) return Promise.resolve();
   return storage.enqueueWrite(async () => {
     const { value: current } = await loadAccountsMetaHelper(storage);
-    const existing = current[scope] || storage.knownAccounts[scope] || {};
+    const persisted = current[scope];
+    const existing = persisted || storage.knownAccounts[scope] || {};
     const email = meta.email || existing.email || null;
     const name = meta.name || existing.name || email || `Account (${scope.slice(0, 8)})`;
     const primary = meta.primary !== undefined ? meta.primary : existing.primary !== undefined ? existing.primary : false;
-    current[scope] = { ...existing, ...meta, email, name, primary };
+    const nextRecord: KnownAccountInfo = { ...existing, ...meta, email, name, primary };
+    if (sameAccountRecord(persisted, nextRecord)) return;
+    current[scope] = nextRecord;
     await writeAccountsMetaHelper(storage, current);
   });
 }

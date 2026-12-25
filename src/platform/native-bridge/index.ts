@@ -30,6 +30,8 @@ export {
   readSqliteConversationMeta,
   readSqliteConversationSummaries,
   readSqliteTrajectory,
+  readSqliteTrajectoryWithBytes,
+  type ReadSqliteTrajectoryWithBytesResult,
 } from './sqlite.ts';
 export {
   queryUsageLedgerSummary,

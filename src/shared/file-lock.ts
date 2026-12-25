@@ -116,7 +116,7 @@ export async function acquireFileLock(
 /**
  * Releases a previously acquired file lock only if its stored token still matches.
  */
-export function releaseFileLockSync(handle: FileLockHandle): void {
+function releaseFileLockSync(handle: FileLockHandle): void {
   try {
     const record = JSON.parse(readFileSync(handle.lockPath, 'utf8')) as Partial<FileLockRecord>;
     if (record?.token === handle.token) {
@@ -132,7 +132,7 @@ export function releaseFileLockSync(handle: FileLockHandle): void {
 /**
  * Async wrapper around {@link releaseFileLockSync}.
  */
-export async function releaseFileLock(handle: FileLockHandle): Promise<void> {
+async function releaseFileLock(handle: FileLockHandle): Promise<void> {
   releaseFileLockSync(handle);
 }
 
@@ -156,7 +156,7 @@ export async function withFileLock<T>(
 /**
  * Synchronous variant of {@link acquireFileLock}.
  */
-export function acquireFileLockSync(
+function acquireFileLockSync(
   lockPath: string,
   options: FileLockOptions = {},
 ): FileLockHandle {

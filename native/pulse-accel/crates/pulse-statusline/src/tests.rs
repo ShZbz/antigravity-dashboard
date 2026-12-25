@@ -338,12 +338,31 @@ fn snapshot_reader_reads_sqlite_cache_and_health() {
     .unwrap();
     drop(conn);
 
-    // Legacy user_version < 2 cache must be rejected.
+    // Legacy user_version = 1 (< SHARED_CACHE_MIN_SNAPSHOT_USER_VERSION) cache must be rejected.
     assert!(read_sqlite_latest_usage(&db_path, false).is_none());
 
-    // Upgrade user_version to 2 -> cache row is served.
+    // Pre-existing user_version = 2 cache must remain readable before a v3 sidecar write occurs.
     let conn = Connection::open(&db_path).unwrap();
-    conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {};",
+        pulse_core::shared_cache::SHARED_CACHE_MIN_SNAPSHOT_USER_VERSION
+    ))
+    .unwrap();
+    drop(conn);
+
+    let v2_rec = read_sqlite_latest_usage(&db_path, false).expect("v2 cache row must be accepted");
+    assert_eq!(v2_rec.model.as_deref(), Some("Claude Sonnet 4.6"));
+    assert_eq!(v2_rec.input_tokens, 100);
+    assert_eq!(v2_rec.cache_read_tokens, 900);
+    assert_eq!(v2_rec.output_tokens, 50);
+
+    // Upgrade user_version to 3 (SHARED_CACHE_USER_VERSION) -> cache row continues to be served.
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {};",
+        pulse_core::shared_cache::SHARED_CACHE_USER_VERSION
+    ))
+    .unwrap();
     drop(conn);
 
     let snap = read_snapshot_for_data_dir(&data_dir, Some(15), 1776429010000).unwrap();
@@ -425,11 +444,12 @@ fn vertex_shell_env_resolves_pro_vertex_and_all_freshest() {
         .join("vertex-conv.db");
 
     let conn = Connection::open(&shared_db).unwrap();
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "CREATE TABLE usage_cache (db_path TEXT PRIMARY KEY, db_mtime_ms INTEGER NOT NULL, db_size_bytes INTEGER NOT NULL, wal_mtime_ms INTEGER NOT NULL, wal_size_bytes INTEGER NOT NULL, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
          CREATE INDEX idx_usage_cache_updated_at ON usage_cache(updated_at_ms DESC, db_path);
-         PRAGMA user_version = 2;",
-    )
+         PRAGMA user_version = {};",
+        pulse_core::shared_cache::SHARED_CACHE_USER_VERSION
+    ))
     .unwrap();
     conn.execute(
         "INSERT INTO usage_cache VALUES (?1, 1000, 2048, 0, 0, ?2, ?3)",
@@ -492,11 +512,12 @@ fn vertex_row_not_starved_behind_over_32_newer_pro_rows() {
     fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("shared-usage-cache-v1.db");
     let conn = Connection::open(&db_path).unwrap();
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "CREATE TABLE usage_cache (db_path TEXT PRIMARY KEY, db_mtime_ms INTEGER NOT NULL, db_size_bytes INTEGER NOT NULL, wal_mtime_ms INTEGER NOT NULL, wal_size_bytes INTEGER NOT NULL, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
          CREATE INDEX idx_usage_cache_updated_at ON usage_cache(updated_at_ms DESC, db_path);
-         PRAGMA user_version = 2;",
-    )
+         PRAGMA user_version = {};",
+        pulse_core::shared_cache::SHARED_CACHE_USER_VERSION
+    ))
     .unwrap();
     conn.execute(
         "INSERT INTO usage_cache VALUES (?1, 1, 1, 0, 0, ?2, ?3)",

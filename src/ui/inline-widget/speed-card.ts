@@ -16,6 +16,7 @@ import { setAttr, setStyle, setText } from '../../shared/dom.ts';
 import { compact } from '../../shared/format.ts';
 import {
   calculateModelsMapCost,
+  customModelPricesSignature,
   formatCurrency,
   type PricingTokenCounts,
 } from '../../shared/pricing.ts';
@@ -59,21 +60,7 @@ export function resolveEffectiveCostPreferences(
   return createDefaultCostPreferences();
 }
 
-export function customModelPricesSignature(
-  prices: CostPreferences['customModelPrices'] | null | undefined,
-): string {
-  if (!prices) return '';
-  const keys = Object.keys(prices).sort();
-  if (!keys.length) return '';
-  let out = '';
-  for (const k of keys) {
-    const r = prices[k];
-    if (!r) continue;
-    if (out) out += '|';
-    out += `${k}:${r.input},${r.cacheRead},${r.cacheWrite},${r.output}`;
-  }
-  return out;
-}
+export { customModelPricesSignature };
 
 function safeNonNeg(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;

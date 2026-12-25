@@ -17,6 +17,7 @@ import { errorMessage, sha256Hex } from '../../shared/runtime-utils.ts';
 import { AntigravityClient, isNoLocalCredentialsError } from '../client/index.ts';
 import { DelegatedUsage, type DelegatedClientLike } from '../delegation/delegated-usage.ts';
 import {
+  clearLocalSummariesCache,
   readLocalConversationSummaries,
   resolveLocalAntigravityDir,
 } from '../reader/local-summaries.ts';
@@ -594,6 +595,7 @@ export class MetricsStore {
     this.lastActiveConversationId = null;
     this.delegated?.dispose?.();
     this.transcripts?.dispose?.();
+    clearLocalSummariesCache();
     this.client.resetTrajectories?.();
     (this.history as { writeCache?: Map<unknown, unknown> } | null)?.writeCache?.clear?.();
     this.sessions.clear();

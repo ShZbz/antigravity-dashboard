@@ -6,7 +6,7 @@
 
 Unofficial plugin and sidecar for Google Antigravity that displays token throughput, cache hit rate, context occupancy, and five-hour / weekly quotas beside the composer, in the side panel, in a full-page Token Usage dashboard, in the standalone IDE, and in the CLI status line.
 
-[![Version 0.13.0](https://img.shields.io/badge/version-0.13.0-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.13.1](https://img.shields.io/badge/version-0.13.1-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.21.1 - 2.40.0](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.40.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)

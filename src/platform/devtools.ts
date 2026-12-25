@@ -69,7 +69,7 @@ export interface DevToolsDiscoveryResult {
 /**
  * Checks whether a parsed URL hostname is a permitted loopback address.
  */
-export function isLoopbackHost(hostname: string): boolean {
+function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(hostname);
 }
 
@@ -108,7 +108,7 @@ export function isValidDevToolsTarget(
 /**
  * Reads and validates the DevTools debugging port from `<profile>/DevToolsActivePort`.
  */
-export async function readDevToolsPort(
+async function readDevToolsPort(
   profile: string,
   options: ReadDevToolsPortOptions = {},
 ): Promise<number> {
@@ -127,7 +127,7 @@ export async function readDevToolsPort(
 /**
  * Fetches and parses the DevTools `/json/list` payload from `127.0.0.1:<port>`.
  */
-export function fetchDevToolsTargets(
+function fetchDevToolsTargets(
   port: number,
   options: FetchDevToolsTargetsOptions = {},
 ): Promise<DevToolsTarget[]> {

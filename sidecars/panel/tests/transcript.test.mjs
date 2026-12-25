@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,appendFile,rm,rename,symlink,utimes} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {TranscriptReader,safeTranscriptStats,transcriptBrainRoot} from '../transcript.mjs';
+import {TranscriptReader,encodeKnownRanges,safeTranscriptStats,transcriptBrainRoot} from '../transcript.mjs';
 import {TrajectoryJson} from '../trajectory-json.mjs';
 import {MetricsStore} from '../store.mjs';
 import {safeMetrics,reconcileMetrics,SessionHistory} from '../history.mjs';
@@ -290,5 +290,66 @@ test('multiple entries continue fairly to EOF and row-limit stops continuation',
  assert.equal(limited.reason,'row-limit');
  assert.equal(limited.complete,false);
  assert.equal(reader.nextImmediate,null);
+});
+test('OPT-12: encodeKnownRanges compresses contiguous indices and nativeScan uses compact knownRanges with anchor/fallback safety',async t=>{
+ assert.deepEqual(encodeKnownRanges([]),[]);
+ assert.deepEqual(encodeKnownRanges([5,2,3,2,0,9,10]),[[0,0],[2,3],[5,5],[9,10]]);
+ assert.deepEqual(encodeKnownRanges(Array.from({length:8192},(_,i)=>i)),[[0,8191]]);
+
+ const seenPayloads=[];
+ const {reader,file}=await fixture(t,{
+  bytesPerPass:65536,
+  passMs:1000,
+  maxRows:10,
+  nativeScan:(inputJson)=>{
+   const parsed=JSON.parse(inputJson);
+   seenPayloads.push(parsed);
+   return null; // fall back cleanly to pure-TS chunk parser after verifying payload contract
+  },
+ });
+ const rows=[
+  row(0,'USER_INPUT','x'.repeat(40000)),
+  row(1,'PLANNER_RESPONSE','y'.repeat(40000)),
+  row(2,'GENERIC','abcd'),
+ ];
+ await writeFile(file,jsonl(rows));
+ const prevDisable=process.env.PULSE_DISABLE_NATIVE_ACCEL;
+ delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+ t.after(()=>{
+  if(prevDisable===undefined) delete process.env.PULSE_DISABLE_NATIVE_ACCEL;
+  else process.env.PULSE_DISABLE_NATIVE_ACCEL=prevDisable;
+ });
+
+ reader.request(scope,id,raw(rows));
+ await reader.drain();
+ const stats=reader.peek(scope,id);
+ assert.equal(stats.status,'ready');
+ assert.equal(stats.complete,true);
+ assert.equal(stats.matchedSteps,3);
+ assert.ok(seenPayloads.length>=1);
+ assert.equal(seenPayloads[0].knownIndices,undefined,'must not serialize bloated knownIndices array');
+ assert.equal(seenPayloads[0].knownRanges,undefined,'initial scan has no known rows');
+
+ // Append a fourth row and verify changed-file anchor verification + compact knownRanges [[0,2]]
+ const row3=row(3,'SYSTEM_MESSAGE','abcdefgh');
+ await appendFile(file,jsonl([row3]));
+ reader.request(scope,id,raw([...rows,row3]));
+ await reader.drain();
+ const afterAppend=reader.peek(scope,id);
+ assert.equal(afterAppend.status,'ready');
+ assert.equal(afterAppend.matchedSteps,4);
+ const lastPayload=seenPayloads[seenPayloads.length-1];
+ assert.equal(lastPayload.knownIndices,undefined);
+ assert.deepEqual(lastPayload.knownRanges,[[0,2]]);
+
+ // Rewrite file to verify SHA-256 anchor check still resets state cleanly even with deferred-open optimization
+ const rewritten=[row(0,'USER_INPUT','abcdefgh')];
+ await writeFile(file,jsonl(rewritten));
+ await utimes(file,new Date(),new Date(Date.now()+2000));
+ reader.request(scope,id,raw(rewritten));
+ await reader.drain();
+ const afterRewrite=reader.peek(scope,id);
+ assert.equal(afterRewrite.status,'ready');
+ assert.equal(afterRewrite.totalTokens,2);
 });
 function emptyStats(){return safeTranscriptStats({status:'ready',complete:true,userTokens:0,assistantTokens:0,toolTokens:0,systemTokens:0,matchedSteps:0,compactionMarkers:0,imageSteps:0});}

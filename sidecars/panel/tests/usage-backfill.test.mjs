@@ -187,3 +187,32 @@ test('runSync persists backfill state at most once per slice instead of once per
  assert.equal(flushed[key(ids[0])].signature.length,64);
  assert.equal(flushed[key(ids[1])].signature.length,64);
 });
+
+test('DesktopUsage clears lastPersistedRawSummaries on trimIdle, dispose, and scope/epoch change',async t=>{
+ const {ledger}=await setup(t);
+ const rawSummariesA={[id]:{summary:'Session A',workspaces:[]}};
+ const rawSummariesB={[id]:{summary:'Session B',workspaces:[]}};
+ const store={...baseStore(),rawSummaries:rawSummariesA};
+ const usage=tracker(t,store,ledger,{discoverLocal:async()=>({conversations:[],errors:0})});
+
+ await usage.sync();
+ assert.equal(usage.lastPersistedRawSummaries,rawSummariesA);
+
+ usage.trimIdle();
+ assert.equal(usage.lastPersistedRawSummaries,null,'trimIdle must release lastPersistedRawSummaries reference');
+
+ await usage.sync();
+ assert.equal(usage.lastPersistedRawSummaries,rawSummariesA);
+
+ store.epoch++;
+ store.rawSummaries=null;
+ await usage.sync();
+ assert.equal(usage.lastPersistedRawSummaries,null,'scope/epoch change in runSync must release lastPersistedRawSummaries');
+
+ store.rawSummaries=rawSummariesB;
+ await usage.sync();
+ assert.equal(usage.lastPersistedRawSummaries,rawSummariesB);
+
+ usage.dispose();
+ assert.equal(usage.lastPersistedRawSummaries,null,'dispose must release lastPersistedRawSummaries reference');
+});

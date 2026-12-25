@@ -21,21 +21,6 @@ export interface PricingDialogDomRefs {
   saveBtn: HTMLButtonElement;
 }
 
-export function clonePrices(src: Record<string, ModelPriceRate> | null | undefined): Record<string, ModelPriceRate> {
-  const out: Record<string, ModelPriceRate> = {};
-  if (!src) return out;
-  for (const [k, v] of Object.entries(src)) {
-    if (!v) continue;
-    out[k] = {
-      input: Number(v.input) || 0,
-      cacheRead: Number(v.cacheRead) || 0,
-      cacheWrite: Number(v.cacheWrite) || 0,
-      output: Number(v.output) || 0,
-    };
-  }
-  return out;
-}
-
 export function ratesEqual(a: ModelPriceRate, b: ModelPriceRate | null): boolean {
   if (!b) return false;
   return (

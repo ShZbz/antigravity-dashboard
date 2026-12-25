@@ -7,25 +7,71 @@ import type {
   TrajectorySummaryMeta,
 } from './types.ts';
 
+const lowercaseSummaryIndex = new WeakMap<
+  Record<string, RawSummaryRecord>,
+  Map<string, RawSummaryRecord>
+>();
+
+function hasTrajectoryMeta(record: RawSummaryRecord | undefined): boolean {
+  return Boolean(record?.trajectoryMetadata && typeof record.trajectoryMetadata === 'object');
+}
+
+function getLowercaseSummaryIndex(
+  map: Record<string, RawSummaryRecord>,
+): Map<string, RawSummaryRecord> {
+  let index = lowercaseSummaryIndex.get(map);
+  if (!index) {
+    index = new Map<string, RawSummaryRecord>();
+    for (const key in map) {
+      if (!Object.hasOwn(map, key)) continue;
+      const val = map[key];
+      const lower = key.toLowerCase();
+      if (!hasTrajectoryMeta(index.get(lower))) {
+        index.set(lower, val);
+      }
+    }
+    lowercaseSummaryIndex.set(map, index);
+  }
+  return index;
+}
+
+function lookupSummaryMeta(
+  map: Record<string, RawSummaryRecord> | null | undefined,
+  id: string,
+  norm: string | null,
+): TrajectorySummaryMeta | null {
+  if (!map || typeof map !== 'object') return null;
+  const hasExact = Object.hasOwn(map, id);
+  const hasNorm = Boolean(norm && norm !== id && Object.hasOwn(map, norm));
+  if (hasExact || hasNorm) {
+    const exact = hasExact ? map[id] : undefined;
+    if (hasTrajectoryMeta(exact)) {
+      return exact!.trajectoryMetadata as TrajectorySummaryMeta;
+    }
+    const lower = hasNorm ? map[norm!] : undefined;
+    if (hasTrajectoryMeta(lower)) {
+      return lower!.trajectoryMetadata as TrajectorySummaryMeta;
+    }
+    return null;
+  }
+  if (!norm) return null;
+  const hit = getLowercaseSummaryIndex(map).get(norm);
+  if (hasTrajectoryMeta(hit)) {
+    return hit!.trajectoryMetadata as TrajectorySummaryMeta;
+  }
+  return null;
+}
+
 export function summaryMetaFrom(
   rawSummaries: Record<string, RawSummaryRecord> | null | undefined,
   readerSummaries: Record<string, RawSummaryRecord> | null | undefined,
   id: string,
 ): TrajectorySummaryMeta | null {
   const norm = normalizeConversationId(id);
-  for (const map of [rawSummaries, readerSummaries]) {
-    if (!map || typeof map !== 'object') continue;
-    const direct = map[id] || (norm ? map[norm] : undefined);
-    if (direct?.trajectoryMetadata && typeof direct.trajectoryMetadata === 'object') {
-      return direct.trajectoryMetadata as TrajectorySummaryMeta;
-    }
-    if (norm) {
-      for (const [k, v] of Object.entries(map)) {
-        if (k.toLowerCase() === norm && v?.trajectoryMetadata && typeof v.trajectoryMetadata === 'object') {
-          return v.trajectoryMetadata as TrajectorySummaryMeta;
-        }
-      }
-    }
+  const fromRaw = lookupSummaryMeta(rawSummaries, id, norm);
+  if (fromRaw) return fromRaw;
+  if (readerSummaries && readerSummaries !== rawSummaries) {
+    return lookupSummaryMeta(readerSummaries, id, norm);
   }
   return null;
 }

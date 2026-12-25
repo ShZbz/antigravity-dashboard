@@ -809,3 +809,80 @@ test('Swarm workers resolve real role names from agent_name, worker subagentSpec
   collector.dispose();
   store.dispose();
 });
+
+test('OPT-12: clearLocalSummariesCache() evicts cached summaries and is called by MetricsStore.dispose() and housekeeping idle soft-release', async (t) => {
+  const { clearLocalSummariesCache, readLocalConversationSummaries } = await import(
+    '../../../src/telemetry/reader/local-summaries.ts'
+  );
+  const { MetricsStore: SrcMetricsStore } = await import(
+    '../../../src/telemetry/store/metrics-store.ts'
+  );
+  const { startHousekeepingLoop } = await import(
+    '../../../src/telemetry/runtime/housekeeping.ts'
+  );
+
+  const root = await mkdtemp(join(tmpdir(), 'ag-opt12-summaries-cache-'));
+  t.after(() => {
+    clearLocalSummariesCache();
+    return rm(root, { recursive: true, force: true });
+  });
+
+  const dbPath = join(root, 'conversation_summaries.db');
+  createSummariesDb(dbPath, [
+    { id: CID_ROOT, title: 'Cached Summary', mtime: 1795241900000, parentId: '' },
+  ]);
+
+  clearLocalSummariesCache();
+  const first = await readLocalConversationSummaries(root);
+  assert.equal(first.summaries.length, 1);
+  assert.equal(first.summaries[0].id, CID_ROOT);
+
+  // Explicit clear evicts the populated entry.
+  assert.equal(clearLocalSummariesCache(), 1);
+  assert.equal(clearLocalSummariesCache(), 0);
+
+  // MetricsStore.dispose() clears module-level summaryCache.
+  await readLocalConversationSummaries(root);
+  const store = new SrcMetricsStore(
+    {
+      discover: async () => { throw new Error('unused'); },
+      call: async () => ({}),
+      trajectory: async () => ({}),
+      resetTrajectories: () => {},
+    },
+    {
+      history: { load: async () => null, save: async () => null },
+      timelineStore: null,
+      transcripts: null,
+    },
+  );
+  store.dispose();
+  assert.equal(clearLocalSummariesCache(), 0, 'MetricsStore.dispose() must clear summaryCache');
+
+  // Housekeeping idle soft-release window (>= 120s idle) clears summaryCache.
+  await readLocalConversationSummaries(root);
+  const loop = startHousekeepingLoop({
+    store,
+    usage: { trimIdle: () => {} },
+    proLedger: {
+      trimCaches: () => {},
+      lastUsageActivityAt: Date.now() - 180_000,
+      lastNativeReadAt: 0,
+    },
+    vertexController: {
+      getStore: () => null,
+      getUsage: () => null,
+    },
+    intervalMs: 60_000,
+  });
+  try {
+    loop.runNow();
+    assert.equal(
+      clearLocalSummariesCache(),
+      0,
+      'housekeeping idle soft-release window must clear summaryCache',
+    );
+  } finally {
+    loop.stop();
+  }
+});

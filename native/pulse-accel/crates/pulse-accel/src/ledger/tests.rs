@@ -14,12 +14,14 @@ use sha2::{Digest, Sha256};
 
 use crate::ledger::parser::{parse_ledger_doc_bytes, LedgerParseMode};
 use crate::ledger::project_cache::{
-    decode_project_binary_payload, release_project_mem_cache, PROJECT_CACHE_FILE,
-    PROJECT_CACHE_MAGIC, PROJECT_CACHE_VERSION, PROJECT_DEDUP_VERSION, PROJECT_MEM_CACHE,
+    decode_project_binary_payload, release_project_mem_cache, MAX_DIR_SLOTS as PROJECT_MAX_DIR_SLOTS,
+    PROJECT_CACHE_FILE, PROJECT_CACHE_MAGIC, PROJECT_CACHE_VERSION, PROJECT_DEDUP_VERSION,
+    PROJECT_MEM_CACHE,
 };
 use crate::ledger::project_query::read_ledger_shared_project_summaries_json;
 use crate::ledger::summary_cache::{
-    release_ledger_mem_cache, LEDGER_CACHE_FILE, LEDGER_CACHE_MAGIC, LEDGER_MEM_CACHE,
+    join_background_persist, release_ledger_mem_cache, ASYNC_PERSIST_MIN_ENTRIES, LEDGER_CACHE_FILE,
+    LEDGER_CACHE_MAGIC, LEDGER_MEM_CACHE, MAX_DIR_SLOTS,
 };
 use crate::ledger::summary_query::{query_usage_ledger_summary_json, LedgerSummaryQuery};
 use crate::ledger::types::{
@@ -758,9 +760,10 @@ fn test_release_ledger_mem_cache_soft_snapshot_hit_reload_and_full() {
             .unwrap();
     assert_eq!(out1["totalTokens"], 350);
 
+    let dir_str = dir.to_string_lossy().to_string();
     {
         let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let c = guard.as_ref().unwrap();
+        let c = guard.iter().find(|c| c.directory == dir_str).unwrap();
         assert!(!c.soft_released);
         assert!(!c.entries.is_empty());
         assert_eq!(c.model_pool, vec!["Gemini 3.8".to_string()]);
@@ -773,7 +776,7 @@ fn test_release_ledger_mem_cache_soft_snapshot_hit_reload_and_full() {
 
     {
         let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let c = guard.as_ref().unwrap();
+        let c = guard.iter().find(|c| c.directory == dir_str).unwrap();
         assert!(c.soft_released);
         assert!(c.entries.is_empty());
         assert!(c.model_pool.is_empty());
@@ -794,7 +797,7 @@ fn test_release_ledger_mem_cache_soft_snapshot_hit_reload_and_full() {
 
     {
         let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let c = guard.as_ref().unwrap();
+        let c = guard.iter().find(|c| c.directory == dir_str).unwrap();
         assert!(c.soft_released, "unchanged disk must stay soft-released on snapshot hit");
         assert!(c.entries.is_empty());
     }
@@ -808,7 +811,7 @@ fn test_release_ledger_mem_cache_soft_snapshot_hit_reload_and_full() {
     assert_eq!(out_reloaded_bin["todayTokens"], 0);
     {
         let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let c = guard.as_ref().unwrap();
+        let c = guard.iter().find(|c| c.directory == dir_str).unwrap();
         assert!(!c.soft_released);
         assert!(!c.entries.is_empty());
     }
@@ -872,7 +875,7 @@ fn test_release_ledger_mem_cache_soft_snapshot_hit_reload_and_full() {
     assert!(LEDGER_MEM_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .is_none());
+        .is_empty());
 
     let out_after_full: Value =
         serde_json::from_str(&query_usage_ledger_summary_json(&query.to_string()).unwrap())
@@ -1849,5 +1852,449 @@ fn test_fork_dedup_cross_scope_additivity_and_v1_cache_upgrade() {
     let ver = u32::from_le_bytes(bin_after[8..12].try_into().unwrap());
     assert_eq!(ver, PROJECT_CACHE_VERSION);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_multi_dir_dual_instance_cache_lru_and_release_all_slots() {
+    let _lock = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    release_ledger_mem_cache("full");
+    release_project_mem_cache();
+
+    let scope = hex64('a');
+    let dir_pro = temp_dir("dual-pro");
+    let dir_vertex = temp_dir("dual-vertex");
+
+    write_ledger_doc(
+        &dir_pro,
+        &scope,
+        &hex64('1'),
+        serde_json::json!([{
+            "id": hex64('2'),
+            "at": 1791684000000i64,
+            "model": "Gemini Pro",
+            "uncached": 100,
+            "cacheRead": 50,
+            "cacheWrite": 0,
+            "output": 25,
+            "partial": false
+        }]),
+        None,
+    );
+    write_ledger_doc(
+        &dir_vertex,
+        &scope,
+        &hex64('3'),
+        serde_json::json!([{
+            "id": hex64('4'),
+            "at": 1791684000000i64,
+            "model": "Gemini Vertex",
+            "uncached": 300,
+            "cacheRead": 100,
+            "cacheWrite": 0,
+            "output": 50,
+            "partial": false
+        }]),
+        None,
+    );
+
+    let make_summary_query = |dir: &Path, now_ms: i64| {
+        serde_json::json!({
+            "directory": dir.to_string_lossy(),
+            "scope": scope,
+            "nowMs": now_ms,
+            "today": "2026-10-11",
+            "timeZone": "Asia/Shanghai",
+            "source": "desktop-local",
+            "knownAccounts": {},
+            "fixedOffsetSecs": 28800,
+            "dirtyRelPaths": []
+        })
+        .to_string()
+    };
+    let make_project_query = |dir: &Path| {
+        serde_json::json!({
+            "directory": dir.to_string_lossy(),
+            "scope": scope,
+            "timeZone": "Asia/Shanghai",
+            "fixedOffsetSecs": 28800,
+            "zeroAtDate": "1970-01-01",
+            "knownAccounts": {},
+            "includeAll": true,
+            "dirtyRelPaths": []
+        })
+        .to_string()
+    };
+
+    // Alternating Pro & Vertex queries populate 2 distinct slots without eviction.
+    let out_pro_1: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_summary_query(&dir_pro, 1791684000000)).unwrap(),
+    )
+    .unwrap();
+    let out_vtx_1: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_summary_query(&dir_vertex, 1791684000000)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out_pro_1["totalTokens"], 175);
+    assert_eq!(out_vtx_1["totalTokens"], 450);
+
+    let pro_str = dir_pro.to_string_lossy().to_string();
+    let vtx_str = dir_vertex.to_string_lossy().to_string();
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.len(), 2);
+        assert_eq!(guard[0].directory, pro_str);
+        assert_eq!(guard[1].directory, vtx_str);
+        assert!(guard[0].last_snapshot.is_some());
+        assert!(guard[1].last_snapshot.is_some());
+    }
+
+    // Re-querying Pro hits memory cache and promotes Pro to MRU (back).
+    let out_pro_2: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_summary_query(&dir_pro, 1791687600000)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out_pro_2["totalTokens"], 175);
+    assert_eq!(out_pro_2["updatedAt"], "2026-10-11T03:00:00.000Z");
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.len(), 2);
+        assert_eq!(guard[0].directory, vtx_str);
+        assert_eq!(guard[1].directory, pro_str);
+    }
+
+    // Soft release clears raw entries/pools in ALL slots while keeping snapshots & file stamps.
+    assert!(release_ledger_mem_cache("soft"));
+    assert!(!release_ledger_mem_cache("soft"));
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.len(), 2);
+        for slot in guard.iter() {
+            assert!(slot.soft_released);
+            assert!(slot.entries.is_empty());
+            assert!(slot.model_pool.is_empty());
+            assert!(slot.scope_pool.is_empty());
+            assert!(slot.last_snapshot.is_some());
+        }
+    }
+
+    // Both soft-released slots still serve hot snapshot hits with updated timestamps!
+    let out_vtx_soft: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_summary_query(&dir_vertex, 1791691200000)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out_vtx_soft["totalTokens"], 450);
+    assert_eq!(out_vtx_soft["updatedAt"], "2026-10-11T04:00:00.000Z");
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(guard.iter().all(|s| s.soft_released));
+    }
+
+    // Project single_scope cache also holds both Pro & Vertex directories simultaneously.
+    let proj_pro: Value = serde_json::from_str(
+        &read_ledger_shared_project_summaries_json(&make_project_query(&dir_pro)).unwrap(),
+    )
+    .unwrap();
+    let proj_vtx: Value = serde_json::from_str(
+        &read_ledger_shared_project_summaries_json(&make_project_query(&dir_vertex)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(proj_pro["files"].as_array().unwrap().len(), 1);
+    assert_eq!(proj_vtx["files"].as_array().unwrap().len(), 1);
+    {
+        let guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.single_scope.len(), 2);
+        assert_eq!(guard.single_scope[0].directory, pro_str);
+        assert_eq!(guard.single_scope[1].directory, vtx_str);
+    }
+
+    // Exceeding MAX_DIR_SLOTS evicts LRU front while keeping MRU entries.
+    let mut extra_dirs = Vec::new();
+    for i in 0..MAX_DIR_SLOTS {
+        let d = temp_dir(&format!("lru-extra-{i}"));
+        write_ledger_doc(
+            &d,
+            &scope,
+            &format!("{:064x}", i + 50),
+            serde_json::json!([{
+                "id": format!("{:064x}", i + 90),
+                "at": 1791684000000i64,
+                "model": "m",
+                "uncached": 10,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "output": 5,
+                "partial": false
+            }]),
+            None,
+        );
+        let _ = query_usage_ledger_summary_json(&make_summary_query(&d, 1791684000000)).unwrap();
+        let _ = read_ledger_shared_project_summaries_json(&make_project_query(&d)).unwrap();
+        extra_dirs.push(d);
+    }
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.len(), MAX_DIR_SLOTS);
+        assert!(!guard.iter().any(|c| c.directory == pro_str));
+        assert!(!guard.iter().any(|c| c.directory == vtx_str));
+    }
+    {
+        let guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.single_scope.len(), PROJECT_MAX_DIR_SLOTS);
+    }
+
+    // Full release clears ALL slots in both caches.
+    assert!(release_ledger_mem_cache("full"));
+    assert!(!release_ledger_mem_cache("full"));
+    assert!(LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+    assert!(release_project_mem_cache());
+    assert!(!release_project_mem_cache());
+    {
+        let guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(guard.single_scope.is_empty());
+        assert!(guard.shared.is_empty());
+    }
+
+    let _ = fs::remove_dir_all(&dir_pro);
+    let _ = fs::remove_dir_all(&dir_vertex);
+    for d in extra_dirs {
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn test_concurrent_async_persist_two_directories_no_clobber() {
+    let _lock = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    release_ledger_mem_cache("full");
+
+    let scope = hex64('a');
+    let dir_a = temp_dir("async-dir-a");
+    let dir_b = temp_dir("async-dir-b");
+
+    // Seed >= ASYNC_PERSIST_MIN_ENTRIES files in both directories so subsequent dirty writes
+    // take the background async persist path (cache_dirty && had_valid_bin && total >= 32).
+    let count = ASYNC_PERSIST_MIN_ENTRIES + 4;
+    for i in 0..count {
+        let fh_a = format!("{:064x}", i + 1);
+        let rid_a = format!("{:064x}", i + 1000);
+        write_ledger_doc(
+            &dir_a,
+            &scope,
+            &fh_a,
+            serde_json::json!([{
+                "id": rid_a,
+                "at": 1791684000000i64,
+                "model": "Gemini Pro",
+                "uncached": 10,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "output": 5,
+                "partial": false
+            }]),
+            None,
+        );
+        let fh_b = format!("{:064x}", i + 500);
+        let rid_b = format!("{:064x}", i + 2000);
+        write_ledger_doc(
+            &dir_b,
+            &scope,
+            &fh_b,
+            serde_json::json!([{
+                "id": rid_b,
+                "at": 1791684000000i64,
+                "model": "Gemini Vertex",
+                "uncached": 20,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "output": 10,
+                "partial": false
+            }]),
+            None,
+        );
+    }
+
+    let make_q = |dir: &Path, dirty: Vec<String>| {
+        serde_json::json!({
+            "directory": dir.to_string_lossy(),
+            "scope": scope,
+            "nowMs": 1791684000000i64,
+            "today": "2026-10-11",
+            "timeZone": "Asia/Shanghai",
+            "source": "desktop-local",
+            "knownAccounts": {},
+            "fixedOffsetSecs": 28800,
+            "dirtyRelPaths": dirty
+        })
+        .to_string()
+    };
+
+    // Initial cold queries write binary caches synchronously for both directories.
+    let init_a: Value =
+        serde_json::from_str(&query_usage_ledger_summary_json(&make_q(&dir_a, vec![])).unwrap())
+            .unwrap();
+    let init_b: Value =
+        serde_json::from_str(&query_usage_ledger_summary_json(&make_q(&dir_b, vec![])).unwrap())
+            .unwrap();
+    assert_eq!(init_a["totalTokens"], (count as i64) * 15);
+    assert_eq!(init_b["totalTokens"], (count as i64) * 30);
+
+    // Dirty one file in dir_a and one file in dir_b back-to-back to trigger concurrent async persists.
+    let fh_a0 = format!("{:064x}", 1usize);
+    let fh_b0 = format!("{:064x}", 500usize);
+    write_ledger_doc(
+        &dir_a,
+        &scope,
+        &fh_a0,
+        serde_json::json!([{
+            "id": format!("{:064x}", 1000usize),
+            "at": 1791684000000i64,
+            "model": "Gemini Pro",
+            "uncached": 110,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 5,
+            "partial": false
+        }]),
+        None,
+    );
+    write_ledger_doc(
+        &dir_b,
+        &scope,
+        &fh_b0,
+        serde_json::json!([{
+            "id": format!("{:064x}", 2000usize),
+            "at": 1791684000000i64,
+            "model": "Gemini Vertex",
+            "uncached": 220,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 10,
+            "partial": false
+        }]),
+        None,
+    );
+
+    let upd_a: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_q(&dir_a, vec![format!("{scope}/{fh_a0}.json")]))
+            .unwrap(),
+    )
+    .unwrap();
+    let upd_b: Value = serde_json::from_str(
+        &query_usage_ledger_summary_json(&make_q(&dir_b, vec![format!("{scope}/{fh_b0}.json")]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(upd_a["totalTokens"], (count as i64) * 15 + 100);
+    assert_eq!(upd_b["totalTokens"], (count as i64) * 30 + 200);
+
+    join_background_persist();
+
+    let dir_a_str = dir_a.to_string_lossy().to_string();
+    let dir_b_str = dir_b.to_string_lossy().to_string();
+    {
+        let guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(guard.len(), 2);
+        let slot_a = guard.iter().find(|c| c.directory == dir_a_str).unwrap();
+        let slot_b = guard.iter().find(|c| c.directory == dir_b_str).unwrap();
+        assert!(!slot_a.persist_pending, "dir_a persist_pending must be cleared");
+        assert!(!slot_b.persist_pending, "dir_b persist_pending must be cleared");
+        assert_eq!(
+            (slot_a.bin_mtime_ns, slot_a.bin_size),
+            read_cache_file_stamp(&dir_a.join(LEDGER_CACHE_FILE))
+        );
+        assert_eq!(
+            (slot_b.bin_mtime_ns, slot_b.bin_size),
+            read_cache_file_stamp(&dir_b.join(LEDGER_CACHE_FILE))
+        );
+    }
+
+    // After full memory cache release, reloading from disk binary caches reflects BOTH async persists.
+    release_ledger_mem_cache("full");
+    let reload_a: Value =
+        serde_json::from_str(&query_usage_ledger_summary_json(&make_q(&dir_a, vec![])).unwrap())
+            .unwrap();
+    let reload_b: Value =
+        serde_json::from_str(&query_usage_ledger_summary_json(&make_q(&dir_b, vec![])).unwrap())
+            .unwrap();
+    assert_eq!(reload_a["totalTokens"], (count as i64) * 15 + 100);
+    assert_eq!(reload_b["totalTokens"], (count as i64) * 30 + 200);
+
+    release_ledger_mem_cache("full");
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn test_preserialized_hot_hit_matches_fresh_serialization() {
+    let _lock = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    release_ledger_mem_cache("full");
+
+    let dir = temp_dir("preserialized-hot");
+    let scope = hex64('a');
+    let man_hash = hex64('f');
+    // Include a decoy `"updatedAt"` inside manual entry note and escaped quotes in `source`
+    // to prove updated_at_range anchors to the true top-level field.
+    write_ledger_doc(
+        &dir,
+        &scope,
+        &man_hash,
+        serde_json::json!([{
+            "id": man_hash,
+            "at": 1791684000000i64,
+            "model": "Gemini 3.8",
+            "uncached": 120,
+            "cacheRead": 80,
+            "cacheWrite": 10,
+            "output": 40,
+            "partial": false
+        }]),
+        Some((
+            "metadata",
+            serde_json::json!({
+                "source": "remote-manual",
+                "timestamp": 1791684000000i64,
+                "model": "Gemini 3.8",
+                "tokens": { "prompt": 120, "candidates": 40, "total": 160 },
+                "projectName": "Decoy",
+                "note": "decoy,\"updatedAt\":\"2026-10-11T02:00:00.000Z\",\"source\":\"fake\""
+            }),
+        )),
+    );
+
+    let make_q = |now_ms: i64| {
+        serde_json::json!({
+            "directory": dir.to_string_lossy(),
+            "scope": scope,
+            "nowMs": now_ms,
+            "today": "2026-10-11",
+            "timeZone": "Asia/Shanghai",
+            "source": "desktop-\"quoted\"\\local",
+            "knownAccounts": {},
+            "fixedOffsetSecs": 28800,
+            "dirtyRelPaths": []
+        })
+        .to_string()
+    };
+
+    let t1 = 1791684000000i64;
+    let t2 = 1791691234567i64;
+    let cold_t1 = query_usage_ledger_summary_json(&make_q(t1)).unwrap();
+    let hot_t2 = query_usage_ledger_summary_json(&make_q(t2)).unwrap();
+
+    // Clear mem cache and compute a fresh serialization at t2; must be byte-for-byte identical.
+    release_ledger_mem_cache("full");
+    let fresh_t2 = query_usage_ledger_summary_json(&make_q(t2)).unwrap();
+    assert_ne!(cold_t1, hot_t2);
+    assert_eq!(hot_t2, fresh_t2);
+
+    let parsed: Value = serde_json::from_str(&hot_t2).unwrap();
+    assert_eq!(parsed["updatedAt"], "2026-10-11T04:00:34.567Z");
+    assert_eq!(
+        parsed["manualEntries"][0]["note"],
+        "decoy,\"updatedAt\":\"2026-10-11T02:00:00.000Z\",\"source\":\"fake\""
+    );
+
+    release_ledger_mem_cache("full");
     let _ = fs::remove_dir_all(&dir);
 }

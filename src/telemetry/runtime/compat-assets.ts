@@ -35,8 +35,13 @@ export function lazyAsset(loader: () => string): () => string {
   };
 }
 
+export interface CompatAssetsOptions {
+  ttlMs?: number;
+}
+
 export interface CompatAssets {
   readonly compatCache: Map<string, string>;
+  getCached: (key: string, loader: () => string, cache?: Map<string, string> | null) => string;
   readCompat: (name: string, cache?: Map<string, string> | null) => string;
   buildExtras: (cache?: Map<string, string> | null) => string;
   buildRendererSource: (
@@ -48,13 +53,21 @@ export interface CompatAssets {
   inlineSource: (cache?: Map<string, string> | null) => string;
   i18nModule: (cache?: Map<string, string> | null) => string;
   themeModule: (cache?: Map<string, string> | null) => string;
-  themeCss: () => string;
+  themeCss: (cache?: Map<string, string> | null) => string;
   clearCache: () => void;
   dispose: () => void;
 }
 
-export function createCompatAssets(here: string): CompatAssets {
+const DEFAULT_ASSET_CACHE_TTL_MS = 30_000;
+const USAGE_UI_CACHE_KEY = '__derived__:usage-ui.js';
+const THEME_CSS_CACHE_KEY = '__derived__:theme.css';
+
+export function createCompatAssets(here: string, options: CompatAssetsOptions = {}): CompatAssets {
   const compatDir = join(here, '..', '..', 'compat');
+  const ttlMs =
+    typeof options.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? options.ttlMs
+      : DEFAULT_ASSET_CACHE_TTL_MS;
   const compatCache = new Map<string, string>();
   let compatCacheTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,19 +76,26 @@ export function createCompatAssets(here: string): CompatAssets {
     compatCacheTimer = setTimeout(() => {
       compatCache.clear();
       compatCacheTimer = null;
-    }, 30_000);
+    }, ttlMs);
     (compatCacheTimer as unknown as { unref?: () => void }).unref?.();
   };
 
-  const readCompat = (name: string, cache: Map<string, string> | null = compatCache): string => {
-    if (cache?.has(name)) return cache.get(name)!;
-    const text = readFileSync(join(compatDir, name), 'utf8');
+  const getCached = (
+    key: string,
+    loader: () => string,
+    cache: Map<string, string> | null = compatCache,
+  ): string => {
+    if (cache?.has(key)) return cache.get(key)!;
+    const text = loader();
     if (cache) {
-      cache.set(name, text);
+      cache.set(key, text);
       if (cache === compatCache) scheduleCompatCacheClear();
     }
     return text;
   };
+
+  const readCompat = (name: string, cache: Map<string, string> | null = compatCache): string =>
+    getCached(name, () => readFileSync(join(compatDir, name), 'utf8'), cache);
 
   const buildExtras = (cache: Map<string, string> | null = compatCache): string =>
     bindWindowFactory('__agPulseUpdateFactory', readCompat('update-ui.cjs', cache), 'update-ui');
@@ -95,7 +115,11 @@ export function createCompatAssets(here: string): CompatAssets {
     );
 
   const usageUiModule = (cache: Map<string, string> | null = compatCache): string =>
-    bindWindowFactory('__agPulseUsageFactory', readCompat('usage-ui.cjs', cache), 'usage-ui');
+    getCached(
+      USAGE_UI_CACHE_KEY,
+      () => bindWindowFactory('__agPulseUsageFactory', readCompat('usage-ui.cjs', null), 'usage-ui'),
+      cache,
+    );
 
   const inlineSource = (cache: Map<string, string> | null = null): string => {
     const file = readCompat('inline-widget.cjs', cache);
@@ -116,16 +140,25 @@ export function createCompatAssets(here: string): CompatAssets {
   const themeModule = (cache: Map<string, string> | null = null): string =>
     makeEsmExportFromCjs('createTheme', readCompat('theme.cjs', cache), 'theme');
 
-  const createTheme = createRequire(import.meta.url)(join(compatDir, 'theme.cjs')) as () => {
-    css(selector: string): string;
-  };
-  const themeCss = (): string => createTheme().css(':root');
+  const themeCss = (cache: Map<string, string> | null = compatCache): string =>
+    getCached(
+      THEME_CSS_CACHE_KEY,
+      () => {
+        const req = createRequire(import.meta.url) as ReturnType<typeof createRequire> & {
+          cache?: Record<string, unknown>;
+        };
+        const resolved = req.resolve(join(compatDir, 'theme.cjs'));
+        try {
+          const createTheme = req(resolved) as () => { css(selector: string): string };
+          return createTheme().css(':root');
+        } finally {
+          if (req.cache) delete req.cache[resolved];
+        }
+      },
+      cache,
+    );
 
   const clearCache = (): void => {
-    compatCache.clear();
-  };
-
-  const dispose = (): void => {
     if (compatCacheTimer !== null) {
       clearTimeout(compatCacheTimer);
       compatCacheTimer = null;
@@ -133,8 +166,13 @@ export function createCompatAssets(here: string): CompatAssets {
     compatCache.clear();
   };
 
+  const dispose = (): void => {
+    clearCache();
+  };
+
   return {
     compatCache,
+    getCached,
     readCompat,
     buildExtras,
     buildRendererSource,

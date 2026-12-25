@@ -45,13 +45,6 @@ export function sha256Hex(value: string | Uint8Array): string {
 }
 
 /**
- * Normalizes a strict 36-character UUID to lowercase, returning `null` for non-matching inputs.
- */
-export function normalizeStrictGuid(value: unknown): string | null {
-  return typeof value === 'string' && STRICT_GUID_RE.test(value) ? value.toLowerCase() : null;
-}
-
-/**
  * Checks whether a process with `pid` is currently alive using `process.kill(pid, 0)`.
  * Treats `EPERM` as alive and non-positive / non-safe-integer PIDs as dead.
  */

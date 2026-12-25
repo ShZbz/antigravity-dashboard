@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolveHostAppVersion } from '../../platform/host-version.ts';
 import { appAsarCandidates, platformPaths, type PlatformPathOptions } from '../../platform/paths.ts';
-import { readAsarEntryFromFile } from '../asar-recovery.ts';
 import { readJsonObjectSync, writeJsonObjectSync } from '../fs-helpers.ts';
 import {
   appendDebugFlags,
@@ -35,6 +35,7 @@ export {
   DEBUG_LAUNCH_FLAGS,
   DEBUG_PORT_FLAG,
   hasDebugFlags,
+  resolveHostAppVersion,
   stripDebugFlags,
   tokenizeArgs,
   type AsyncWindowsShortcutDriver,
@@ -128,20 +129,6 @@ function readDebugState(file: string): DebugLaunchState {
 
 function writeDebugState(file: string, state: DebugLaunchState): void {
   writeJsonObjectSync(file, state);
-}
-
-/**
- * Reads the host application's `package.json` version directly from `app.asar` header/entry.
- */
-export function resolveHostAppVersion(appAsarPath: string): string | null {
-  const pkgBuf = readAsarEntryFromFile(appAsarPath, ['package.json'], 1048576);
-  if (!pkgBuf) return null;
-  try {
-    const pkg = JSON.parse(pkgBuf.toString('utf8')) as { version?: unknown };
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
-  } catch {
-    return null;
-  }
 }
 
 function resolveDesktopExecutableUncached(options: DebugLaunchOptions): string | null {

@@ -18,18 +18,13 @@ import type {
   UpdatePluginRequest,
 } from '../../contracts/index.ts';
 import {
-  PREFERENCE_KEYS,
   formatPreferenceError,
-  validateCostPreferencesInput,
-  validateFontScaleInput,
-  validateHeaderQuotaInput,
-  validateInlineCardInput,
+  validatePreferencesUpdateInput,
 } from '../../contracts/preferences.ts';
 import { platformPaths } from '../../platform/paths.ts';
 import { GUID_RE, validatedInput } from './renderer-bridge.ts';
 import type { RuntimeSessionConnection, RuntimeUiOptions } from './types.ts';
 
-const ALLOWED_PREFERENCE_KEYS = new Set<string>(PREFERENCE_KEYS);
 const DIAGNOSTIC_STAGES = new Set<DiagnosticStage>(['boot', 'mounted', 'mount-error']);
 const USAGE_OPERATIONS = new Set([
   'addManualUsage',
@@ -107,31 +102,7 @@ export async function dispatchBindingCall(
     if (!(await host.enabled())) throw Error('Plugin disabled');
     result = await host.updater.request(input.input as UpdatePluginRequest);
   } else if (input.type === 'preferences' && host.preferences) {
-    const value = input.input as Record<string, unknown> | null | undefined;
-    if (
-      !value ||
-      typeof value !== 'object' ||
-      Array.isArray(value) ||
-      Object.keys(value).some((key) => !ALLOWED_PREFERENCE_KEYS.has(key))
-    ) {
-      throw new Error('Invalid preferences request');
-    }
-    if (
-      Object.hasOwn(value, 'modelTimelineEnabled') &&
-      typeof value.modelTimelineEnabled !== 'boolean'
-    ) {
-      throw new Error('Invalid timeline preference');
-    }
-    if (
-      Object.hasOwn(value, 'debugLaunchEnabled') &&
-      typeof value.debugLaunchEnabled !== 'boolean'
-    ) {
-      throw new Error('Invalid debug launch preference');
-    }
-    validateFontScaleInput(value);
-    validateInlineCardInput(value);
-    validateHeaderQuotaInput(value);
-    validateCostPreferencesInput(value);
+    const value = validatePreferencesUpdateInput(input.input, { allowEmpty: true });
     result = Object.keys(value).length
       ? await host.preferences.set(value as PreferencesUpdateInput)
       : await host.preferences.get();

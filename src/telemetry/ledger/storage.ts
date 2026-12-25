@@ -4,9 +4,11 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UsageRecord } from '../../contracts/usage.ts';
 import { atomicWriteFile, formatStatStamp, type FileStatLike } from '../../shared/atomic-fs.ts';
-import { isNativeAccelAvailable } from '../../platform/native-bridge.ts';
+import { isNativeAccelAvailable, releaseNativeCaches } from '../../platform/native-bridge.ts';
 import { platformPaths } from '../../platform/paths.ts';
 import { isErrno, recordSum, sha256, uniqueRecordIds, validRow } from './helpers.ts';
+import { trimProjectStatsCache } from './project/cache.ts';
+import type { UsageLedger } from './summary.ts';
 import {
   GUID_RE,
   HASH_RE,
@@ -51,6 +53,42 @@ export function loadKnownAccounts(
 
 export const KNOWN_ACCOUNTS: Record<string, KnownAccountInfo> = loadKnownAccounts();
 
+function sameUsageRecord(a: UsageRecord, b: UsageRecord): boolean {
+  if (
+    a.id !== b.id ||
+    a.model !== b.model ||
+    a.at !== b.at ||
+    a.timeBasis !== b.timeBasis ||
+    a.partial !== b.partial ||
+    a.isLegacy !== b.isLegacy
+  ) {
+    return false;
+  }
+  for (const key of RECORD_KEYS) {
+    if (a[key] !== b[key]) return false;
+  }
+  const recA = a as unknown as Record<string, unknown>;
+  const recB = b as unknown as Record<string, unknown>;
+  for (const key in recA) {
+    if (recA[key] !== recB[key]) return false;
+  }
+  for (const key in recB) {
+    if (recB[key] !== recA[key]) return false;
+  }
+  return true;
+}
+
+function isSortedById(records: readonly UsageRecord[]): boolean {
+  for (let i = 1; i < records.length; i++) {
+    if (records[i - 1].id.localeCompare(records[i].id) > 0) return false;
+  }
+  return true;
+}
+
+export interface AccountsMetaCache extends StampCache<Record<string, KnownAccountInfo>> {
+  activeLocalAccount: string | null;
+}
+
 export class LedgerStorage {
   readonly directory: string;
   timeZone: string;
@@ -69,7 +107,8 @@ export class LedgerStorage {
   dirtyRelPaths = new Set<string>();
   projectDirtyRelPaths = new Set<string>();
   keyVersions = new Map<string, number>();
-  metaCache: StampCache<Record<string, KnownAccountInfo>> | null = null;
+  metaCache: AccountsMetaCache | null = null;
+  metaPending: { version: number; promise: Promise<AccountsMetaCache> } | null = null;
   metaVersion = 0;
   ownershipCache: StampCache<Record<string, string>> | null = null;
   ownershipVersion = 0;
@@ -115,6 +154,7 @@ export class LedgerStorage {
     this.cache = null;
     this.fileIndex.clear();
     this.metaCache = null;
+    this.metaPending = null;
     this.ownershipCache = null;
     this.dirtyRelPaths.clear();
     this.projectDirtyRelPaths.clear();
@@ -122,16 +162,19 @@ export class LedgerStorage {
   }
 
   /**
-   * Bounds long-lived cache maps during periodic housekeeping without dropping pending dirty paths.
+   * Bounds long-lived cache maps during periodic housekeeping without dropping pending dirty paths
+   * unless `projectDirtyRelPaths` exceeds `maxProjectDirtyPaths`.
    */
   trimCaches({
     maxKeyVersions = 256,
     maxFileIndexEntries = 128,
+    maxProjectDirtyPaths = 512,
     idleCacheMs = 120_000,
     now = Date.now(),
   }: {
     maxKeyVersions?: number;
     maxFileIndexEntries?: number;
+    maxProjectDirtyPaths?: number;
     idleCacheMs?: number;
     now?: number;
   } = {}): void {
@@ -140,6 +183,17 @@ export class LedgerStorage {
       for (const key of this.keyVersions.keys()) {
         this.keyVersions.delete(key);
         if (--toDrop <= 0) break;
+      }
+    }
+    if (this.projectDirtyRelPaths.size > Math.max(0, maxProjectDirtyPaths)) {
+      this.projectDirtyRelPaths.clear();
+      trimProjectStatsCache(this as unknown as UsageLedger);
+      if (!this.hasCustomFs && isNativeAccelAvailable()) {
+        try {
+          releaseNativeCaches('soft');
+        } catch {
+          // Best-effort native project cache invalidation.
+        }
       }
     }
     if (!this.hasCustomFs && isNativeAccelAvailable()) {
@@ -342,6 +396,7 @@ export class LedgerStorage {
         throw Error('Invalid usage ledger');
       }
       const merged = new Map<string, UsageRecord>((previous?.records || []).map((r) => [r.id, r]));
+      let changed = !previous;
       for (const row of rows) {
         const old = merged.get(row.id);
         const preferIncoming = !old || recordSum(row) >= recordSum(old);
@@ -362,10 +417,28 @@ export class LedgerStorage {
         record.partial =
           RECORD_KEYS.some((key) => record[key] === null) ||
           !(row.partial === false || old?.partial === false);
-        merged.set(row.id, record);
+        if (!old) {
+          changed = true;
+          merged.set(row.id, record);
+        } else if (!sameUsageRecord(old, record)) {
+          changed = true;
+          merged.set(row.id, record);
+        }
+      }
+      if (previous && merged.size === previous.records.length) {
+        if (!changed) {
+          if (isSortedById(previous.records)) return;
+        } else if (
+          isSortedById(previous.records) &&
+          previous.records.every((prevRec) => {
+            const cur = merged.get(prevRec.id);
+            return cur !== undefined && sameUsageRecord(prevRec, cur);
+          })
+        ) {
+          return;
+        }
       }
       const records = [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
-      if (previous && JSON.stringify(previous.records) === JSON.stringify(records)) return;
       const nextDoc: LedgerDocument = { ...previous, schema: 1, account: scope, records };
       this._markDirtyRelPath(scope, fileName);
       await this._atomicWrite(join(this.directory, scope), file, JSON.stringify(nextDoc));

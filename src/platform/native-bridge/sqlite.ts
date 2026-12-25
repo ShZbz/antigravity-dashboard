@@ -26,21 +26,28 @@ export function extractSqliteUsageRecords<T = unknown>(
   }
 }
 
+export interface ReadSqliteTrajectoryWithBytesResult<T = unknown> {
+  value: T;
+  bytes: number;
+}
+
 /**
- * Reads and projects a `TrajectoryResult` directly from a local Antigravity `.db` SQLite file.
+ * Reads and projects a `TrajectoryResult` directly from a local Antigravity `.db` SQLite file,
+ * returning both the parsed value and the UTF-8 byte length of the raw N-API JSON payload.
  * Returns `null` if the native addon is unavailable, disabled, or the file cannot be read.
  */
-export function readSqliteTrajectory<T = unknown>(
+export function readSqliteTrajectoryWithBytes<T = unknown>(
   dbPath: string,
   conversationId: string,
   options?: { modelTimelineEnabled?: boolean; maxOutputBytes?: number },
-): T | null {
+): ReadSqliteTrajectoryWithBytesResult<T> | null {
   if (!dbPath || !conversationId) return null;
   const addon = getAddon();
   if (!addon) return null;
+  let json: string | null;
   let parsed: unknown;
   try {
-    const json = addon.readSqliteTrajectoryJson(
+    json = addon.readSqliteTrajectoryJson(
       dbPath,
       conversationId,
       options?.modelTimelineEnabled === true,
@@ -59,7 +66,24 @@ export function readSqliteTrajectory<T = unknown>(
   ) {
     throw new Error('会话统计数据超过内存预算');
   }
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return {
+    value: parsed as T,
+    bytes: Buffer.byteLength(json, 'utf8'),
+  };
+}
+
+/**
+ * Reads and projects a `TrajectoryResult` directly from a local Antigravity `.db` SQLite file.
+ * Returns `null` if the native addon is unavailable, disabled, or the file cannot be read.
+ */
+export function readSqliteTrajectory<T = unknown>(
+  dbPath: string,
+  conversationId: string,
+  options?: { modelTimelineEnabled?: boolean; maxOutputBytes?: number },
+): T | null {
+  const res = readSqliteTrajectoryWithBytes<T>(dbPath, conversationId, options);
+  return res ? res.value : null;
 }
 
 /**

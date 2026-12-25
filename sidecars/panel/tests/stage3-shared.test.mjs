@@ -359,3 +359,112 @@ test('src/shared/atomic-fs.ts and src/shared/file-lock.ts handle atomic writes, 
     { message: 'Timed out' },
   );
 });
+
+test('atomicWriteFile and atomicWriteFileSync skip unlink after successful rename and clean up temp files on failure', async (t) => {
+  const esbuild = await loadEsbuild();
+  if (!esbuild) {
+    t.skip('esbuild is absent in zero-dependency release environment');
+    return;
+  }
+  const { atomicWriteFile, atomicWriteFileSync } = await compileTsModule(t, 'src/shared/atomic-fs.ts');
+  const { readdir, rename, unlink } = await import('node:fs/promises');
+  const { renameSync, unlinkSync, writeFileSync } = await import('node:fs');
+
+  const dir = await mkdtemp(join(tmpdir(), 'ag-atomic-unlink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  // 1. Async happy path: rename succeeds -> zero unlink/rm calls.
+  const asyncTarget = join(dir, 'async-ok.json');
+  let asyncUnlinks = 0;
+  let asyncRms = 0;
+  let asyncRenames = 0;
+  await atomicWriteFile(asyncTarget, '{"ok":true}', {
+    fs: {
+      rename: async (src, dst) => {
+        asyncRenames += 1;
+        return await rename(src, dst);
+      },
+      unlink: async (p) => {
+        asyncUnlinks += 1;
+        return await unlink(p);
+      },
+      rm: async (p, opts) => {
+        asyncRms += 1;
+        return await rm(p, opts);
+      },
+    },
+  });
+  assert.equal(asyncRenames, 1);
+  assert.equal(asyncUnlinks, 0, 'successful atomicWriteFile must not call unlink');
+  assert.equal(asyncRms, 0, 'successful atomicWriteFile must not call rm');
+  assert.equal(await readFile(asyncTarget, 'utf8'), '{"ok":true}');
+
+  // 2. Async failure path: rename fails -> temp file is cleaned up via unlink.
+  const asyncFailTarget = join(dir, 'async-fail.json');
+  let failUnlinks = 0;
+  await assert.rejects(
+    atomicWriteFile(asyncFailTarget, '{"fail":true}', {
+      fs: {
+        rename: async () => {
+          const err = new Error('permission denied');
+          err.code = 'EACCES';
+          throw err;
+        },
+        unlink: async (p) => {
+          failUnlinks += 1;
+          return await unlink(p);
+        },
+      },
+    }),
+    /permission denied/,
+  );
+  assert.equal(failUnlinks, 1, 'failed atomicWriteFile must clean up temp file');
+  const afterAsyncFail = await readdir(dir);
+  assert.equal(afterAsyncFail.some((name) => name.endsWith('.tmp')), false, 'no orphan async .tmp files');
+
+  // 3. Sync happy path: renameSync succeeds -> zero unlinkSync calls.
+  const syncTarget = join(dir, 'sync-ok.json');
+  let syncRenames = 0;
+  let syncUnlinks = 0;
+  atomicWriteFileSync(syncTarget, '{"sync":true}', {
+    fs: {
+      writeFileSync,
+      renameSync: (src, dst) => {
+        syncRenames += 1;
+        return renameSync(src, dst);
+      },
+      unlinkSync: (p) => {
+        syncUnlinks += 1;
+        return unlinkSync(p);
+      },
+    },
+  });
+  assert.equal(syncRenames, 1);
+  assert.equal(syncUnlinks, 0, 'successful atomicWriteFileSync must not call unlinkSync');
+  assert.equal(await readFile(syncTarget, 'utf8'), '{"sync":true}');
+
+  // 4. Sync failure path: renameSync fails -> temp file is cleaned up via unlinkSync.
+  const syncFailTarget = join(dir, 'sync-fail.json');
+  let syncFailUnlinks = 0;
+  assert.throws(
+    () =>
+      atomicWriteFileSync(syncFailTarget, '{"syncFail":true}', {
+        fs: {
+          writeFileSync,
+          renameSync: () => {
+            const err = new Error('rename failed');
+            err.code = 'EACCES';
+            throw err;
+          },
+          unlinkSync: (p) => {
+            syncFailUnlinks += 1;
+            return unlinkSync(p);
+          },
+        },
+      }),
+    /rename failed/,
+  );
+  assert.equal(syncFailUnlinks, 1, 'failed atomicWriteFileSync must clean up temp file');
+  const afterSyncFail = await readdir(dir);
+  assert.equal(afterSyncFail.some((name) => name.endsWith('.tmp')), false, 'no orphan sync .tmp files');
+});

@@ -1,4 +1,7 @@
 import { open, readFile, stat } from 'node:fs/promises';
+import { isPidAlive } from '../../shared/runtime-utils.ts';
+
+export { isPidAlive };
 
 export interface ServerEndpoint {
   port: number;
@@ -64,19 +67,6 @@ export function isNoLocalCredentialsError(error: unknown): error is LocalCredent
 export const PORT_LOG_LINE = /listening on random port at (\d+) for HTTP(?:\s|$)/;
 export const PORT_LOG_GLOBAL = /listening on random port at (\d+) for HTTP(?:\s|$)/g;
 const LOG_TAIL_BYTES = 256 * 1024;
-
-/**
- * Check whether `pid` currently corresponds to a live OS process.
- */
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException | null | undefined)?.code === 'EPERM';
-  }
-}
 
 /**
  * Read a bounded UTF-8 slice `[start, end)` from `file`.

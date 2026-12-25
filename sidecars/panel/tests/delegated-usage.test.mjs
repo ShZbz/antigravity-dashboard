@@ -417,3 +417,76 @@ test('MetricsStore synchronous owns, leaf session taskUsage inheritance without 
  assert.equal(rootPreferred.speed.taskUsage.subagents,2);
  assert.equal(rootPreferred.speed.taskUsage.tokens.totalTokens,unitTokens*2+500);
 });
+
+test('summaryMetaFrom avoids Object.entries scan on root conversations and resolves mixed-case IDs accurately',async t=>{
+ const {summaryMetaFrom,resolveRootIdFrom,selectRootConversationFrom}=await import('../../../src/telemetry/store/session-state.ts');
+ const mixedChild='AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+ const lowerChild=mixedChild.toLowerCase();
+ const mixedRoot='99999999-8888-4777-8666-55555555AAAA';
+ const lowerRoot=mixedRoot.toLowerCase();
+
+ const rawSummaries={
+  [parent]:{summary:'Root without metadata',lastModifiedTime:'2026-10-24T08:01:00Z'},
+  [mixedChild]:{
+   summary:'Mixed-case subagent',
+   lastModifiedTime:'2026-10-24T08:02:00Z',
+   trajectoryMetadata:{parentConversationId:mixedRoot,rootConversationId:mixedRoot},
+  },
+  [mixedRoot]:{summary:'Mixed-case root without metadata',lastModifiedTime:'2026-10-24T08:00:00Z'},
+ };
+ for(let i=10;i<110;i++){
+  rawSummaries[`11111111-1111-4111-8111-${String(i).padStart(12,'0')}`]={summary:`Root ${i}`};
+ }
+ const readerSummaries={
+  [parent]:{summary:'Reader root with fallback metadata',trajectoryMetadata:{parentConversationId:sibling}},
+ };
+
+ let entriesCalls=0;
+ const origEntries=Object.entries;
+ Object.entries=function(...args){entriesCalls++;return origEntries.apply(this,args);};
+ try{
+  // Direct hit on root conversation without trajectoryMetadata must NOT fall back to Object.entries() scan.
+  assert.equal(summaryMetaFrom(rawSummaries,null,parent),null);
+  assert.equal(summaryMetaFrom(rawSummaries,null,parent.toUpperCase()),null);
+  assert.equal(entriesCalls,0,'root lookup must not call Object.entries');
+
+  // When rawSummaries has root entry without metadata, lookup still checks readerSummaries without scanning.
+  assert.deepEqual(summaryMetaFrom(rawSummaries,readerSummaries,parent),{parentConversationId:sibling});
+  assert.equal(entriesCalls,0,'readerSummaries fallback must not call Object.entries');
+
+  // Prototype keys are ignored safely.
+  assert.equal(summaryMetaFrom(rawSummaries,null,'toString'),null);
+  assert.equal(summaryMetaFrom(rawSummaries,null,'constructor'),null);
+
+  // Mixed-case miss resolves accurately via lazy WeakMap lowercase index without Object.entries().
+  const childMeta=summaryMetaFrom(rawSummaries,null,lowerChild);
+  assert.deepEqual(childMeta,{parentConversationId:mixedRoot,rootConversationId:mixedRoot});
+  assert.deepEqual(
+   summaryMetaFrom(rawSummaries,null,'aAaAaAaA-BbBb-4CcC-8DdD-EeEeEeEeEeEe'),
+   {parentConversationId:mixedRoot,rootConversationId:mixedRoot},
+  );
+  assert.equal(summaryMetaFrom(rawSummaries,null,lowerRoot),null);
+  assert.equal(entriesCalls,0,'mixed-case fallback should use WeakMap index instead of Object.entries');
+
+  // End-to-end root resolution with mixed-case IDs.
+  assert.equal(resolveRootIdFrom(rawSummaries,null,lowerChild),lowerRoot);
+  assert.equal(
+   selectRootConversationFrom(rawSummaries,null,[{id:lowerChild,title:'Child'},{id:mixedRoot,title:'Root'}]),
+   mixedRoot,
+  );
+
+  // Integration check through MetricsStore methods.
+  const fixture=storeFixture(t,{summaries:rawSummaries});
+  fixture.store.rawSummaries=rawSummaries;
+  assert.equal(fixture.store.summaryMeta(parent),null);
+  assert.deepEqual(fixture.store.summaryMeta(lowerChild),{parentConversationId:mixedRoot,rootConversationId:mixedRoot});
+  assert.equal(fixture.store.resolveRootId(lowerChild),lowerRoot);
+  assert.equal(
+   fixture.store.selectRootConversation([{id:lowerChild,title:'Child'},{id:mixedRoot,title:'Root'}]),
+   mixedRoot,
+  );
+  assert.equal(entriesCalls,0);
+ }finally{
+  Object.entries=origEntries;
+ }
+});

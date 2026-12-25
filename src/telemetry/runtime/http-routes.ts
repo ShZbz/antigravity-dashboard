@@ -11,7 +11,6 @@ import type {
   SwitchAccountRequest,
 } from '../../contracts/index.ts';
 import { formatPreferenceError } from '../../contracts/preferences.ts';
-import { applyDebugLaunchAsync } from '../../lifecycle/debug-launch.ts';
 import type { PlatformPaths } from '../../platform/paths.ts';
 import type { SidecarOwner } from '../../platform/sidecar-owner.ts';
 import { errorMessage, SCOPED_GUID_RE, SHA256_HEX_RE } from '../../shared/runtime-utils.ts';
@@ -23,13 +22,13 @@ import { injectPanelPagePreferences, panelAppSource, panelPageSource } from '../
 import type { SidecarSdkModule } from '../sdk.ts';
 import type { MetricsStore } from '../store/index.ts';
 import {
-  lazyAsset,
   STATIC_FILES,
   staticCacheControl,
   type CompatAssets,
 } from './compat-assets.ts';
 import {
   buildLightweightUsageSnapshot,
+  loadDebugLaunchModule,
   type DebugLaunchCache,
   type PanelMetricsRequestInput,
   type ProInstance,
@@ -49,6 +48,8 @@ export interface SidecarRoutesContext {
   livePreferences: Required<RuntimePreferencesBridge>;
   hostVersion: string | null;
   debugLaunchCache: DebugLaunchCache;
+  readPanelPage?: () => string;
+  readPanelApp?: () => string;
 }
 
 export function registerSidecarRoutes(
@@ -67,14 +68,19 @@ export function registerSidecarRoutes(
     livePreferences,
     hostVersion,
     debugLaunchCache,
+    readPanelPage = panelPageSource,
+    readPanelApp = panelAppSource,
   } = ctx;
 
-  const getPage = lazyAsset(() => panelPageSource());
-  const getApp = lazyAsset(() => panelAppSource());
-  const getUsageUi = lazyAsset(() => assets.usageUiModule(assets.compatCache));
-  const getI18n = lazyAsset(() => assets.i18nModule(assets.compatCache));
-  const getTheme = lazyAsset(() => assets.themeModule(assets.compatCache));
-  const getCss = lazyAsset(() => assets.themeCss());
+  const cachedRouteAsset = (key: string, loader: () => string): (() => string) =>
+    () => assets.getCached(key, loader);
+
+  const getPage = cachedRouteAsset('__route__:/', () => readPanelPage());
+  const getApp = cachedRouteAsset('__route__:/app.js', () => readPanelApp());
+  const getUsageUi = (): string => assets.usageUiModule(assets.compatCache);
+  const getI18n = cachedRouteAsset('__route__:/i18n.js', () => assets.i18nModule(assets.compatCache));
+  const getTheme = cachedRouteAsset('__route__:/theme.js', () => assets.themeModule(assets.compatCache));
+  const getCss = (): string => assets.themeCss();
 
   for (const [path, [file, type]] of Object.entries(STATIC_FILES)) {
     if (path === '/') {
@@ -91,7 +97,7 @@ export function registerSidecarRoutes(
       );
       continue;
     }
-    const getContent = lazyAsset(() => readFileSync(join(here, file), 'utf8'));
+    const getContent = cachedRouteAsset(`__route__:${path}`, () => readFileSync(join(here, file), 'utf8'));
     app.api(
       path,
       (data) =>
@@ -187,21 +193,27 @@ export function registerSidecarRoutes(
   );
   app.api(
     '/api/integration',
-    () => ({
-      ...pro.integration.health,
-      hostVersion,
-      activePortPresent: existsSync(join(paths.profile, 'DevToolsActivePort')),
-      debugLaunchConfigured: debugLaunchCache.get().configured,
-    }),
+    async () => {
+      const debugStatus = await debugLaunchCache.get();
+      return {
+        ...pro.integration.health,
+        hostVersion,
+        activePortPresent: existsSync(join(paths.profile, 'DevToolsActivePort')),
+        debugLaunchConfigured: debugStatus.configured,
+      };
+    },
     'GET',
   );
   app.api(
     '/api/debug-launch',
-    () => ({
-      ...debugLaunchCache.get(),
-      hostVersion,
-      activePortPresent: existsSync(join(paths.profile, 'DevToolsActivePort')),
-    }),
+    async () => {
+      const debugStatus = await debugLaunchCache.get();
+      return {
+        ...debugStatus,
+        hostVersion,
+        activePortPresent: existsSync(join(paths.profile, 'DevToolsActivePort')),
+      };
+    },
     'GET',
   );
   app.api(
@@ -210,6 +222,7 @@ export function registerSidecarRoutes(
       try {
         const enabled = (data as { enabled?: unknown } | null)?.enabled;
         if (typeof enabled !== 'boolean') throw new Error('Invalid debug launch preference');
+        const { applyDebugLaunchAsync } = await loadDebugLaunchModule();
         const outcome = await applyDebugLaunchAsync(enabled);
         debugLaunchCache.invalidate();
         const saved = await livePreferences.set({ debugLaunchEnabled: enabled });

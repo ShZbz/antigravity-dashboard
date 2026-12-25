@@ -1,7 +1,7 @@
 // Optional local text estimates. Never substitute these for host context or
 // request usage. The cache contains numeric summaries, not transcript bodies.
 import type { Stats } from 'node:fs';
-import { open, realpath, stat } from 'node:fs/promises';
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
@@ -109,6 +109,40 @@ function nativeRowToTranscriptRow(raw: unknown): TranscriptRow | null {
     image,
     unknown: r.unknown === true,
   };
+}
+
+/**
+ * Compresses non-negative integer row indices into sorted disjoint closed `[start, end]` intervals.
+ */
+export function encodeKnownRanges(indices: Iterable<number>): [number, number][] {
+  const sorted: number[] = [];
+  for (const idx of indices) {
+    if (isNonNegInt(idx)) sorted.push(idx);
+  }
+  if (sorted.length === 0) return [];
+  let alreadySorted = true;
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] < sorted[i - 1]) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (!alreadySorted) sorted.sort((a, b) => a - b);
+  const ranges: [number, number][] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur <= end + 1) {
+      if (cur > end) end = cur;
+    } else {
+      ranges.push([start, end]);
+      start = cur;
+      end = cur;
+    }
+  }
+  ranges.push([start, end]);
+  return ranges;
 }
 
 const projection: ProjectionNode = { step_index: 'scalar', type: 'scalar', source: 'scalar', created_at: 'scalar', content: 'textEstimate', thinking: 'textEstimate' };
@@ -375,29 +409,53 @@ export class TranscriptReader {
       return;
     }
     markStateMutated();
-    const handle = await open(file, 'r');
+    const tryScan =
+      process.env.PULSE_DISABLE_NATIVE_ACCEL === '1'
+        ? null
+        : (this.nativeScan ?? tryScanTranscriptFileJson);
+    const canDeferOpen = Boolean(
+      tryScan && !changed && s.anchors.length === 0 && !s.lineStarted && !s.badLine,
+    );
+    let handle: FileHandle | null = null;
+    const closeHandle = async (): Promise<void> => {
+      if (!handle) return;
+      const toClose = handle;
+      handle = null;
+      await toClose.close();
+    };
+    const openVerifiedHandle = async (): Promise<FileHandle | null> => {
+      const openedHandle = await open(file, 'r');
+      handle = openedHandle;
+      const opened = await openedHandle.stat();
+      if (!current()) return null;
+      if (opened.dev !== info.dev || opened.ino !== info.ino) {
+        entry.error = 'io-error';
+        return null;
+      }
+      return openedHandle;
+    };
     try {
-      const opened = await handle.stat();
-      if (!current()) return;
-      if (opened.dev !== info.dev || opened.ino !== info.ino) { entry.error = 'io-error'; return; }
-      if (changed) {
-        for (const anchor of s.anchors) {
-          const bytes = Buffer.alloc(anchor.length);
-          const read = await handle.read(bytes, 0, bytes.length, anchor.offset);
-          if (!current()) return;
-          if (read.bytesRead !== bytes.length || sha256Hex(bytes) !== anchor.hash) { s = entry.state = newState(identity, info); break; }
+      if (!canDeferOpen) {
+        const verified = await openVerifiedHandle();
+        if (!verified) return;
+        if (changed) {
+          for (const anchor of s.anchors) {
+            const bytes = Buffer.alloc(anchor.length);
+            const read = await verified.read(bytes, 0, bytes.length, anchor.offset);
+            if (!current()) return;
+            if (read.bytesRead !== bytes.length || sha256Hex(bytes) !== anchor.hash) { s = entry.state = newState(identity, info); break; }
+          }
         }
       }
       s.size = info.size; s.mtime = info.mtimeMs;
       if (s.limit) return;
       const end = Math.min(info.size, s.offset + this.bytesPerPass);
-      const tryScan =
-        process.env.PULSE_DISABLE_NATIVE_ACCEL === '1'
-          ? null
-          : (this.nativeScan ?? tryScanTranscriptFileJson);
 
-      let skipChunkLoop = false;
+      let skipChunkLoop = s.offset >= end;
       if (tryScan && s.offset < end && !s.lineStarted && !s.badLine && current()) {
+        // Release any JS verification handle before invoking native scan so dual handles are not held simultaneously.
+        await closeHandle();
+        if (!current()) return;
         try {
           const payload: Record<string, unknown> = {
             filePath: file,
@@ -407,7 +465,10 @@ export class TranscriptReader {
             includeAllRows: true,
           };
           if (s.rows.size > 0) {
-            payload.knownIndices = [...s.rows.keys()];
+            const knownRanges = encodeKnownRanges(s.rows.keys());
+            if (knownRanges.length > 0) {
+              payload.knownRanges = knownRanges;
+            }
           }
           const rawScan = tryScan(JSON.stringify(payload));
           if (typeof rawScan === 'string' && rawScan.length > 0 && current()) {
@@ -474,10 +535,12 @@ export class TranscriptReader {
       }
 
       if (!skipChunkLoop) {
+        const chunkHandle = handle ?? (await openVerifiedHandle());
+        if (!chunkHandle) return;
         const buffer = Buffer.alloc(65536);
         const deadline = performance.now() + this.passMs;
         while (s.offset < end && current()) {
-          const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - s.offset), s.offset);
+          const { bytesRead } = await chunkHandle.read(buffer, 0, Math.min(buffer.length, end - s.offset), s.offset);
           if (!bytesRead) break;
           const anchor: Anchor = { offset: s.offset, length: bytesRead, hash: sha256Hex(buffer.subarray(0, bytesRead)) };
           s.anchors = s.anchors.length ? [s.anchors[0], anchor] : [anchor];
@@ -508,6 +571,6 @@ export class TranscriptReader {
       }
       if (!current()) return;
       s.eof = s.offset === info.size && !s.limit;
-    } finally { await handle.close(); }
+    } finally { await closeHandle(); }
   }
 }

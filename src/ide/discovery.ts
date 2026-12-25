@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import * as nativeBridge from '../platform/native-bridge.ts';
 import { linuxPorts, parseLsof, parseNetstat, type CommandRunner } from '../telemetry/discovery.ts';
 
 export interface IdeProcessRow {
@@ -142,15 +141,9 @@ export async function discoverIdeProcesses(
   let ports: Map<number, number[]> | null = null;
 
   if (platform === 'win32') {
-    const discoverNative =
-      nativeDiscover ??
-      (run === exec
-        ? (nativeBridge as unknown as { discoverWindowsIdeProcessesJson?: () => string | null })
-            .discoverWindowsIdeProcessesJson
-        : undefined);
-    if (typeof discoverNative === 'function') {
+    if (typeof nativeDiscover === 'function') {
       try {
-        const raw = discoverNative();
+        const raw = nativeDiscover();
         if (typeof raw === 'string' && raw.trim()) {
           const parsedNative = parseNativeWin32IdeProcesses(raw);
           if (parsedNative && parsedNative.rows.length > 0 && parsedNative.ports.size > 0) {

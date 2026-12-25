@@ -396,6 +396,8 @@ struct ProjectedTrajectoryRootOut<'a> {
     num_total_steps: usize,
     num_total_generator_metadata: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    max_step_idx: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<&'static str>,
 }
 
@@ -470,6 +472,7 @@ fn build_trajectory_projection<'a>(
     let mut captured_plan_model: Option<String> = None;
     let mut projected_steps: Vec<ProjectedStepOut> = Vec::with_capacity(decoded_steps.len());
     let mut last_status_str: Option<&'static str> = None;
+    let mut max_step_idx: Option<i64> = None;
 
     let norm_self = conversation_id.to_ascii_lowercase();
     let is_child_session = traj_meta.parent_conversation_id.is_some()
@@ -482,6 +485,7 @@ fn build_trajectory_projection<'a>(
             .unwrap_or(false);
 
     for &(idx, step_type, status, ref meta, ref payload_opt) in &decoded_steps {
+        max_step_idx = Some(max_step_idx.map_or(idx, |prev| prev.max(idx)));
         let status_str = step_status_to_str(status);
         last_status_str = Some(status_str);
         let type_str = step_type_to_str(step_type, meta.tool_call_name.as_deref());
@@ -813,6 +817,7 @@ fn build_trajectory_projection<'a>(
         },
         num_total_steps,
         num_total_generator_metadata,
+        max_step_idx,
         status: last_status_str,
     }))
 }

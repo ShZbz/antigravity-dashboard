@@ -12,30 +12,22 @@ import type {
   UsageBucketCounts,
   UsageSummarySnapshot,
 } from '../contracts/index.ts';
+import { toPlainAccounts as toPlainAccountsShared } from '../shared/account-order.ts';
 import { compact, countdown, count, percent, rate, resetDate } from '../shared/format.ts';
+import {
+  errorMessage,
+  isPlainObject as isRecord,
+  SHA256_HEX_RE as SCOPE_HASH,
+} from '../shared/runtime-utils.ts';
 import { estimateJsonBytes } from '../telemetry/reader/size-estimate.ts';
 import type { McpCallToolResult } from './protocol.ts';
 import { INITIAL_PAYLOAD_MAX_BYTES } from './tool-schemas.ts';
 
-export const SCOPE_HASH = /^[a-f0-9]{64}$/;
+export { errorMessage, isRecord, SCOPE_HASH };
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export function toPlainAccounts(accounts: readonly UsageAccountInfo[]): UsageAccountInfo[] {
-  return accounts.map((acc) => ({
-    id: acc.id,
-    name: acc.name,
-    email: acc.email ?? acc.name,
-    ...(acc.primary !== undefined ? { primary: acc.primary } : {}),
-    active: acc.active,
-  }));
+  return toPlainAccountsShared(accounts, { fallbackEmailToName: true });
 }
 
 export function addBucket(target: UsageBucketCounts, add: UsageBucketCounts): void {

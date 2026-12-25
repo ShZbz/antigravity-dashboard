@@ -5,6 +5,7 @@ import { releaseNativeCaches } from '../../platform/native-bridge.ts';
 import type { RuntimeUi } from '../../ui/runtime-ui/index.ts';
 import type { LazyVertexController } from '../lazy-vertex.ts';
 import { trimProjectStatsCache, type DesktopUsage, type UsageLedger } from '../ledger/index.ts';
+import { clearLocalSummariesCache } from '../reader/local-summaries.ts';
 import type { MetricsStore } from '../store/index.ts';
 
 type IdleTrimmable = {
@@ -111,6 +112,7 @@ export function startHousekeepingLoop(params: {
       lastNativeSoftReleaseAt = now;
       trimProjectStatsCache(proLedger);
       trimProjectStatsCache(vUsage?.ledger);
+      clearLocalSummariesCache();
       try {
         releaseNativeCaches('soft');
       } catch {}

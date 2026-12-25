@@ -7,7 +7,6 @@ import {
   type PreferencesState,
   type PreferencesUpdateInput,
 } from '../../contracts/preferences.ts';
-import { createAnchoredPopover } from './anchored-popover.ts';
 
 export const FONT_POPOVER_MIN_PCT = Math.round(FONT_SCALE_MIN * 100);
 export const FONT_POPOVER_MAX_PCT = Math.round(FONT_SCALE_MAX * 100);
@@ -42,15 +41,6 @@ export const FONT_CONTROL_CSS = `
 .font-pct-unit{font:600 11px/1 var(--pulse-mono,ui-monospace,monospace);color:var(--pulse-muted)}
 `.trim();
 
-export const FONT_POPOVER_CSS = `
-.font-trigger{min-width:30px;padding:0 6px;font:700 12px/1 var(--pulse-font,system-ui,-apple-system,sans-serif);letter-spacing:-.02em}
-[popover].font-popover{position:fixed;inset:auto;margin:0;padding:10px 12px;min-width:236px;max-width:calc(100vw - 16px);border:1px solid var(--pulse-border);border-radius:12px;background:var(--pulse-popover,var(--pulse-background));color:var(--pulse-foreground);box-shadow:0 12px 32px #0004;font:12px/1.35 var(--pulse-font,system-ui,-apple-system,sans-serif);z-index:20;box-sizing:border-box;pointer-events:none;opacity:0;transform-origin:top right;transition:opacity 90ms ease,display 90ms,overlay 90ms;transition-behavior:allow-discrete}
-[popover].font-popover:is(:popover-open,.\\:popover-open){pointer-events:auto;opacity:1}
-@starting-style{[popover].font-popover:popover-open{opacity:0}}
-@media (prefers-reduced-motion: no-preference){[popover].font-popover{translate:0 -4px;scale:.97;transition:opacity 140ms ease,translate 150ms cubic-bezier(.2,.9,.3,1),scale 150ms cubic-bezier(.2,.9,.3,1),display 150ms,overlay 150ms;transition-behavior:allow-discrete}[popover].font-popover:is(:popover-open,.\\:popover-open){translate:0 0;scale:1}@starting-style{[popover].font-popover:popover-open{opacity:0;translate:0 -6px;scale:.96}}}
-${FONT_CONTROL_CSS}
-`.trim();
-
 export interface FontScaleValues {
   usageFontScale: number;
   sidebarFontScale: number;
@@ -73,23 +63,6 @@ export interface FontScaleControlsHandle {
   syncInputs: () => void;
   values: () => FontScaleValues;
   titleText: () => string;
-}
-
-export interface FontPopoverOptions {
-  trigger: HTMLButtonElement;
-  mountRoot: HTMLElement | ShadowRoot;
-  getLanguage: () => string;
-  initial?: Partial<PreferencesSnapshot> | null;
-  onChange: (update: PreferencesUpdateInput, nextState: FontScaleValues) => void | Promise<void>;
-}
-
-export interface FontPopoverHandle {
-  element: HTMLDivElement;
-  sync: (prefs?: Partial<PreferencesSnapshot> | null) => void;
-  localize: () => void;
-  close: () => void;
-  dispose: () => void;
-  values: () => FontScaleValues;
 }
 
 function clampPct(raw: number): number {
@@ -284,73 +257,5 @@ export function createFontScaleControls(options: FontScaleControlsOptions): Font
     syncInputs,
     values: () => ({ ...values }),
     titleText,
-  };
-}
-
-/**
- * Attaches an `Aa` font-scale popover anchored cleanly below `trigger`,
- * containing 3 independent rows (usage modal, sidebar, bottom card) with `- / +`
- * 5% steppers and direct editable percentage inputs (`80%`–`150%`).
- */
-export function createFontPopover(options: FontPopoverOptions): FontPopoverHandle {
-  const { trigger, mountRoot, getLanguage, onChange } = options;
-  const doc = trigger.ownerDocument;
-  const popover = doc.createElement('div');
-  popover.className = 'font-popover';
-  popover.setAttribute('popover', 'manual');
-  popover.setAttribute('role', 'dialog');
-
-  const controls = createFontScaleControls({
-    doc,
-    mountRoot,
-    getLanguage,
-    initial: options.initial,
-    onChange,
-  });
-  popover.append(controls.headElement, controls.rowsElement);
-  mountRoot.append(popover);
-
-  const localize = (): void => {
-    controls.localize();
-    const zh = getLanguage() === 'zh-CN';
-    popover.setAttribute('aria-label', controls.titleText());
-    trigger.title = zh ? '字体大小设置' : 'Font size settings';
-    trigger.setAttribute('aria-label', trigger.title);
-  };
-
-  trigger.setAttribute('aria-haspopup', 'dialog');
-  trigger.setAttribute('aria-expanded', 'false');
-
-  const anchored = createAnchoredPopover({
-    trigger,
-    popover,
-    doc,
-    align: 'right',
-    gap: 6,
-    margin: 8,
-    fallbackWidth: 240,
-    fallbackHeight: 140,
-    clickMode: 'toggle',
-    closeOnEscape: true,
-    stopEscapePropagation: true,
-    restoreFocusOnEscape: true,
-    onBeforeOpen: () => {
-      localize();
-      controls.syncInputs();
-    },
-  });
-
-  localize();
-
-  return {
-    element: popover,
-    sync: controls.sync,
-    localize,
-    close: () => anchored.close(false),
-    values: controls.values,
-    dispose: () => {
-      anchored.dispose();
-      popover.remove();
-    },
   };
 }

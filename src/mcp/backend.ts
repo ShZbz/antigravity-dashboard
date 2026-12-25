@@ -1,5 +1,4 @@
 // On-demand MCP backend backed by the live sidecar proxy with lazy local-store fallback.
-import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type {
   HostPrivacyConfig,
@@ -10,6 +9,7 @@ import type {
 import type { PlatformPaths } from '../platform/paths.ts';
 import type { PreferencesStore } from '../platform/preferences-store.ts';
 import { sortUsageUserKeys } from '../shared/account-order.ts';
+import { createLocalIdentityResolver } from '../telemetry/identity.ts';
 import type { DesktopUsage, DesktopUsageStore, UsageLedger } from '../telemetry/ledger/index.ts';
 import type { MetricsStore } from '../telemetry/store/index.ts';
 import {
@@ -83,42 +83,7 @@ export interface PulseMcpBackend {
   dispose(): void;
 }
 
-export function createLocalIdentityResolver(
-  ledger: UsageLedger,
-  profileKey: string,
-  isVertex = false,
-): (recentConversationIds: readonly string[]) => Promise<string | null> {
-  return async (recentConversationIds: readonly string[]): Promise<string | null> => {
-    const [explicitSelected, meta, ownership, dirs] = await Promise.all([
-      ledger.getActiveLocalAccount().catch(() => null),
-      ledger.accountsMeta().catch(() => ({} as Record<string, { primary?: boolean; updatedAt?: unknown }>)),
-      ledger.ownership().catch(() => ({} as Record<string, string>)),
-      ledger.scopeDirectories().catch(() => [] as string[]),
-    ]);
-    if (explicitSelected && SCOPE_HASH.test(explicitSelected)) return explicitSelected;
-    const known = new Set<string>([
-      ...Object.keys(meta).filter((k) => SCOPE_HASH.test(k)),
-      ...dirs.filter((k) => SCOPE_HASH.test(k)),
-    ]);
-    for (const cid of recentConversationIds) {
-      const owner = ownership[String(cid || '').toLowerCase()];
-      if (owner && SCOPE_HASH.test(owner) && (known.size === 0 || known.has(owner))) return owner;
-    }
-    const metaEntries = Object.entries(meta).filter(([k]) => SCOPE_HASH.test(k));
-    const primary = metaEntries.find(([, info]) => info?.primary === true);
-    if (primary) return primary[0];
-    const newest = [...metaEntries].sort((a, b) => {
-      const ta = typeof a[1]?.updatedAt === 'string' ? Date.parse(a[1].updatedAt) || 0 : 0;
-      const tb = typeof b[1]?.updatedAt === 'string' ? Date.parse(b[1].updatedAt) || 0 : 0;
-      return tb - ta;
-    })[0];
-    if (newest) return newest[0];
-    const firstDir = dirs.find((k) => SCOPE_HASH.test(k));
-    if (firstDir) return firstDir;
-    const prefix = isVertex ? 'vertex:' : 'local:';
-    return createHash('sha256').update(`${prefix}${profileKey}`).digest('hex');
-  };
-}
+export { createLocalIdentityResolver };
 
 export function createPulseMcpBackend(options: PulseMcpBackendOptions = {}): PulseMcpBackend {
   const nowFn = options.now ?? Date.now;

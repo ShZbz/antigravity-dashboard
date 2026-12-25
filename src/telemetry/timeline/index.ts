@@ -9,6 +9,7 @@ export {
   MAX_TIMELINE_BYTES,
   countTimelineNodes,
   compactTimeline,
+  compactTimelineWithJson,
   safeTimeline,
   type CompactTimelineOptions,
 } from './compactor.ts';

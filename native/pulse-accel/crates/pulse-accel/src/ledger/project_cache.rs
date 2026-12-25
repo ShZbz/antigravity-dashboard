@@ -27,6 +27,7 @@ pub(crate) const PROJECT_CACHE_MAGIC: &[u8; 8] = b"AGPPRJ01";
 pub(crate) const PROJECT_CACHE_VERSION: u32 = 3;
 pub(crate) const PROJECT_DEDUP_VERSION: u32 = 3;
 pub(crate) const MAX_SHARED_SNAPSHOT_SLOTS: usize = 4;
+pub(crate) const MAX_DIR_SLOTS: usize = 4;
 
 /// Compact per-day bucket with interned `u16` model indices (avoiding duplicate model Strings in RAM).
 #[derive(Debug, Clone)]
@@ -101,19 +102,29 @@ pub(crate) struct CachedSharedProjectSnapshot {
 
 #[derive(Default)]
 pub(crate) struct ProjectMemCacheState {
-    pub single_scope: Option<InMemProjectCache>,
+    pub single_scope: Vec<InMemProjectCache>,
     pub shared: Vec<CachedSharedProjectSnapshot>,
 }
 
 pub(crate) static PROJECT_MEM_CACHE: Mutex<ProjectMemCacheState> = Mutex::new(ProjectMemCacheState {
-    single_scope: None,
+    single_scope: Vec::new(),
     shared: Vec::new(),
 });
+
+fn upsert_single_scope_slot(slots: &mut Vec<InMemProjectCache>, item: InMemProjectCache) {
+    slots.retain(|c| c.directory != item.directory);
+    if slots.len() >= MAX_DIR_SLOTS {
+        slots.remove(0);
+    }
+    slots.push(item);
+}
 
 /// Releases all cached single-scope and shared-file entries from `PROJECT_MEM_CACHE`.
 pub fn release_project_mem_cache() -> bool {
     let mut guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let single_cleared = guard.single_scope.take().is_some();
+    let single_cleared = !guard.single_scope.is_empty();
+    guard.single_scope.clear();
+    guard.single_scope.shrink_to_fit();
     let shared_cleared = !guard.shared.is_empty();
     guard.shared.clear();
     guard.shared.shrink_to_fit();
@@ -711,22 +722,23 @@ pub(crate) fn sync_scopes_in_project_cache(
     let (bin_mtime_ns, bin_size) = read_cache_file_stamp(&cache_path);
 
     let mem_hit = if bin_size.is_none() || bin_mtime_ns.is_some() {
-        let guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        guard.single_scope.as_ref().and_then(|c| {
-            if c.directory == directory
+        let mut guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = guard.single_scope.iter().position(|c| {
+            c.directory == directory
                 && c.bin_mtime_ns == bin_mtime_ns
                 && c.bin_size == bin_size
                 && c.tz_signature == tz_signature
-            {
-                Some((
-                    Arc::clone(&c.entries),
-                    c.scope_pool.clone(),
-                    c.model_pool.clone(),
-                ))
-            } else {
-                None
-            }
-        })
+        }) {
+            guard.single_scope[idx..].rotate_left(1);
+            let c = guard.single_scope.last().unwrap();
+            Some((
+                Arc::clone(&c.entries),
+                c.scope_pool.clone(),
+                c.model_pool.clone(),
+            ))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -942,21 +954,20 @@ pub(crate) fn sync_scopes_in_project_cache(
         let mut guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         guard.shared.retain(|c| c.directory != directory);
         if persisted && (new_size.is_none() || new_mtime_ns.is_some()) {
-            guard.single_scope = Some(InMemProjectCache {
-                directory: directory.to_string(),
-                bin_mtime_ns: new_mtime_ns,
-                bin_size: new_size,
-                tz_signature,
-                scope_pool,
-                model_pool: model_pool.clone(),
-                entries: Arc::clone(&cache_arc),
-            });
-        } else if guard
-            .single_scope
-            .as_ref()
-            .is_some_and(|c| c.directory == directory)
-        {
-            guard.single_scope = None;
+            upsert_single_scope_slot(
+                &mut guard.single_scope,
+                InMemProjectCache {
+                    directory: directory.to_string(),
+                    bin_mtime_ns: new_mtime_ns,
+                    bin_size: new_size,
+                    tz_signature,
+                    scope_pool,
+                    model_pool: model_pool.clone(),
+                    entries: Arc::clone(&cache_arc),
+                },
+            );
+        } else {
+            guard.single_scope.retain(|c| c.directory != directory);
         }
     } else if any_dirty || (!was_mem_hit && (bin_size.is_none() || bin_mtime_ns.is_some())) {
         let mut guard = PROJECT_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -964,15 +975,18 @@ pub(crate) fn sync_scopes_in_project_cache(
             guard.shared.retain(|c| c.directory != directory);
         }
         if !was_mem_hit && (bin_size.is_none() || bin_mtime_ns.is_some()) {
-            guard.single_scope = Some(InMemProjectCache {
-                directory: directory.to_string(),
-                bin_mtime_ns,
-                bin_size,
-                tz_signature,
-                scope_pool,
-                model_pool: model_pool.clone(),
-                entries: Arc::clone(&cache_arc),
-            });
+            upsert_single_scope_slot(
+                &mut guard.single_scope,
+                InMemProjectCache {
+                    directory: directory.to_string(),
+                    bin_mtime_ns,
+                    bin_size,
+                    tz_signature,
+                    scope_pool,
+                    model_pool: model_pool.clone(),
+                    entries: Arc::clone(&cache_arc),
+                },
+            );
         }
     }
 

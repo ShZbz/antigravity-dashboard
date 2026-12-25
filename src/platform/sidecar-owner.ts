@@ -28,7 +28,7 @@ interface UnrefableTimer {
   unref?: () => void;
 }
 
-export function isValidOwnerRecord(record: unknown): record is SidecarOwnerRecord {
+function isValidOwnerRecord(record: unknown): record is SidecarOwnerRecord {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
   const candidate = record as Partial<SidecarOwnerRecord>;
   if (

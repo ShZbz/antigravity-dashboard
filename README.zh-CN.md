@@ -6,7 +6,7 @@
 
 面向 Google Antigravity 的非官方插件与 sidecar，在输入框旁、右侧边栏、全页 Token 用量看板、独立 IDE 及 CLI 状态栏中显示生成速率、缓存命中率、上下文占用以及 5 小时 / 周额度。
 
-[![Version 0.13.0](https://img.shields.io/badge/version-0.13.0-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.13.1](https://img.shields.io/badge/version-0.13.1-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.21.1 - 2.40.0](https://img.shields.io/badge/Antigravity-2.21.1%20--%202.40.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)

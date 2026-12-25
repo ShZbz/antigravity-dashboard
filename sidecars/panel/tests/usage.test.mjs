@@ -440,3 +440,86 @@ test('baseModelName merges legacy Gemini 4 and current element models cleanly wh
  assert.equal(baseModelName('Gemini 4 Hydrogen (Orchestrator)'),'Gemini Hydrogen');
  assert.equal(baseModelName('Orchestrator (Argon)'),'Orchestrator (Argon)');
 });
+
+test('ingestRows skips disk write and JSON.stringify when unchanged, normalizes unsorted legacy files, and trimCaches bounds projectDirtyRelPaths',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'ag-usage-opt05-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ let writeCalls=0;
+ const ledger=new UsageLedger(dir,{
+  knownAccounts:{},
+  fs:{
+   writeFile:async(p,data,...args)=>{writeCalls++;return await writeFile(p,data,...args);}
+  }
+ });
+ const recA={id:'1'.repeat(64),at:Date.parse('2026-10-10T16:05:00Z'),model:'Gemini 2.5 Pro',uncached:100,cacheRead:20,cacheWrite:0,output:50,partial:false,timeBasis:'request-start'};
+ const recB={id:'2'.repeat(64),at:Date.parse('2026-10-10T16:06:00Z'),model:'Gemini 2.5 Pro',uncached:200,cacheRead:40,cacheWrite:0,output:80,partial:false,timeBasis:'request-start'};
+
+ // Initial write creates sorted file and bumps revision.
+ await ledger.ingestRows(account,id,[recB,recA]);
+ assert.equal(writeCalls,1);
+ assert.equal(ledger.revision,1);
+ assert.equal(ledger.projectDirtyRelPaths.size,1);
+
+ // (a) Identical and regressed-monotonic no-op ingest skips sort, JSON.stringify, disk write, and revision bump.
+ ledger.dirtyRelPaths.clear();
+ ledger.projectDirtyRelPaths.clear();
+ writeCalls=0;
+ let stringifyCalls=0;
+ const origStringify=JSON.stringify;
+ JSON.stringify=function(...args){stringifyCalls++;return origStringify.apply(this,args);};
+ try{
+  await ledger.ingestRows(account,id,[recA,recB]);
+  await ledger.ingestRows(account,id,[{...recA,output:10,partial:true}]);
+ }finally{
+  JSON.stringify=origStringify;
+ }
+ assert.equal(writeCalls,0,'unchanged ingestRows must skip disk write');
+ assert.equal(ledger.revision,1,'unchanged ingestRows must not bump revision');
+ assert.equal(stringifyCalls,0,'unchanged ingestRows must skip JSON.stringify');
+ assert.equal(ledger.dirtyRelPaths.size,0);
+ assert.equal(ledger.projectDirtyRelPaths.size,0);
+
+ // Genuine field update persists cleanly.
+ await ledger.ingestRows(account,id,[{...recA,output:75}]);
+ assert.equal(writeCalls,1);
+ assert.equal(ledger.revision,2);
+
+ // (b) Unsorted legacy file on disk still gets normalized to sorted order on ingest even when values match.
+ const legacyFile=ledger.file(account,other);
+ await writeFile(legacyFile,JSON.stringify({schema:1,account,records:[recB,recA]}));
+ writeCalls=0;
+ const revBeforeNormalize=ledger.revision;
+ await ledger.ingestRows(account,other,[recA,recB]);
+ assert.equal(writeCalls,1,'unsorted legacy file must be rewritten in sorted order');
+ assert.equal(ledger.revision,revBeforeNormalize+1);
+ const normalized=JSON.parse(await readFile(legacyFile,'utf8'));
+ assert.deepEqual(normalized.records.map(r=>r.id),[recA.id,recB.id]);
+
+ // Repeat ingest after normalization is a true no-op.
+ writeCalls=0;
+ await ledger.ingestRows(account,other,[recA,recB]);
+ assert.equal(writeCalls,0);
+ assert.equal(ledger.revision,revBeforeNormalize+1);
+
+ // (c) trimCaches() bounds projectDirtyRelPaths above maxProjectDirtyPaths without breaking normal tracking.
+ ledger.projectDirtyRelPaths.clear();
+ ledger._markDirtyRelPath(account,'a'.repeat(64)+'.json');
+ ledger._markDirtyRelPath(account,'b'.repeat(64)+'.json');
+ ledger._markDirtyRelPath(account,'c'.repeat(64)+'.json');
+ ledger.trimCaches({maxProjectDirtyPaths:3});
+ assert.equal(ledger.projectDirtyRelPaths.size,3,'at-threshold dirty paths must be preserved');
+ ledger._markDirtyRelPath(account,'d'.repeat(64)+'.json');
+ ledger.trimCaches({maxProjectDirtyPaths:3});
+ assert.equal(ledger.projectDirtyRelPaths.size,0,'over-threshold dirty paths must be cleared');
+ ledger._markDirtyRelPath(account,'e'.repeat(64)+'.json');
+ assert.equal(ledger.projectDirtyRelPaths.size,1,'normal dirty path tracking must continue after trim');
+
+ // Default threshold (512) preserves 512 entries and clears at 513.
+ ledger.projectDirtyRelPaths.clear();
+ for(let i=0;i<512;i++) ledger._markDirtyRelPath(account,`${String(i).padStart(64,'0')}.json`);
+ ledger.trimCaches();
+ assert.equal(ledger.projectDirtyRelPaths.size,512);
+ ledger._markDirtyRelPath(account,`${'9'.repeat(64)}.json`);
+ ledger.trimCaches();
+ assert.equal(ledger.projectDirtyRelPaths.size,0);
+});

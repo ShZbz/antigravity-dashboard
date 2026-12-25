@@ -44,7 +44,7 @@ implemented. The desktop App and CLI retain their separate installers.
 
 ## Install a downloaded VSIX
 
-Download `antigrative-dashboard-ide-0.13.0.vsix` and its `.vsix.sha256` from the
+Download `antigrative-dashboard-ide-0.13.1.vsix` and its `.vsix.sha256` from the
 [releases](https://github.com/ShZbz/antigravity-dashboard/releases).
 In Antigravity IDE, open Extensions, choose **Install from VSIX…** from the
 Extensions menu and select the file. No desktop App installation is required.
@@ -70,13 +70,13 @@ The debugger binds to localhost only; do not expose it to the network.
 
 ## Install / launch / uninstall from the source ZIP
 
-Download and extract `antigrative-dashboard-0.13.0.zip`, and download the VSIX to a
+Download and extract `antigrative-dashboard-0.13.1.zip`, and download the VSIX to a
 known location. You can run the helper with Node.js 20+ (`node ide/manage.mjs`) or
 Python 3.10+ (`python ide/manage.py`); it uses the IDE's bundled runtime and needs
 no third-party packages:
 
 ```powershell
-node ide/manage.mjs install --exe 'D:\Antigravity IDE\Antigravity IDE.exe' --vsix 'C:\Downloads\antigrative-dashboard-ide-0.13.0.vsix'
+node ide/manage.mjs install --exe 'D:\Antigravity IDE\Antigravity IDE.exe' --vsix 'C:\Downloads\antigrative-dashboard-ide-0.13.1.vsix'
 node ide/manage.mjs launch --exe 'D:\Antigravity IDE\Antigravity IDE.exe'
 node ide/manage.mjs uninstall --exe 'D:\Antigravity IDE\Antigravity IDE.exe'
 ```
@@ -126,6 +126,6 @@ signed-in IDE GUI acceptance remains outstanding.
 
 ## 中文快速说明
 
-从发布页下载 `antigrative-dashboard-ide-0.13.0.vsix`，在反重力独立 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。完全退出 IDE 后，用带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数的快捷方式启动。
+从发布页下载 `antigrative-dashboard-ide-0.13.1.vsix`，在反重力独立 IDE 扩展页选择「从 VSIX 安装」，无需先装桌面 App。完全退出 IDE 后，用带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数的快捷方式启动。
 
 窄栏显示三个图标，拉宽后显示数值（独立 IDE 模式下自动隐藏桌面端专属「打开侧边栏」入口）；支持 B-v3 开放画布活动概览与 **微光蓝紫 / 素雅单色** 主题、多模型占比环、含分模型成本估算与成本纵轴的折叠 24 小时趋势图、按模型/按用户/项目统计（含项目会话下钻与按账号隔离）、简易/详细变体归并、切账号保留时间窗口、统一 `⚙` 偏好与 `Aa` 字体缩放及远程项目手动录入。数据保存在 `User/globalStorage/shzbz.antigrative-dashboard-ide/`。若从原上游 `you-should-know-me.antigrative-dashboard-ide` 迁移，请先完整退出 IDE，将旧目录下的 `history-v1/`、`usage-v1/` 与 `preferences.json` 复制到新目录并卸载旧版扩展。

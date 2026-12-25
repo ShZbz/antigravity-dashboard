@@ -35,23 +35,6 @@ export const DESKTOP_RUNTIME_IGNORED_SUFFIXES = new Set<string>([
   '.exe',
 ]);
 
-export const DESKTOP_REQUIRED_FILES = [
-  'plugin.json',
-  'mcp_config.json',
-  'mcp/server.mjs',
-  'mcp/apps/usage.html',
-  'compat/atomic-fs.mjs',
-  'compat/native-bridge.mjs',
-  'compat/inline-widget.cjs',
-  'compat/runtime-ui.mjs',
-  'compat/i18n.cjs',
-  'compat/theme.cjs',
-  'sidecars/panel/main.mjs',
-  'sidecars/panel/metrics.mjs',
-  'sidecars/panel/history.mjs',
-  'assets/logo.svg',
-] as const;
-
 export const PRIVATE_RUNTIME_DIRS = [
   'data',
   'history-v1',
@@ -226,6 +209,7 @@ export const RELEASE_ZIP_REQUIRED_FILES = [
   'uninstall.ps1',
   'manage.mjs',
   'compat/atomic-fs.mjs',
+  'compat/debug-launch.mjs',
   'compat/native-bridge.mjs',
   'compat/runtime-ui.mjs',
   'compat/theme.cjs',
@@ -233,6 +217,7 @@ export const RELEASE_ZIP_REQUIRED_FILES = [
   'compat/preferences.mjs',
   'compat/sidecar-owner.mjs',
   'sidecars/panel/context.mjs',
+  'sidecars/panel/preview-server.mjs',
   'cli/statusline.mjs',
   'cli/metrics.mjs',
   'cli/render.mjs',

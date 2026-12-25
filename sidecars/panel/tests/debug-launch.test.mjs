@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { PreferencesStore } from '../../../compat/preferences.mjs';
 import * as debugLaunch from '../../../src/lifecycle/debug-launch.ts';
 import * as installer from '../../../src/lifecycle/installer.ts';
+import { resolveHostAppVersion } from '../../../src/platform/host-version.ts';
 import * as paths from '../../../src/platform/paths.ts';
+import { createDebugLaunchCache } from '../../../src/telemetry/runtime/instance-factory.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -235,4 +237,46 @@ test('manage.mjs debug-launch CLI status respects default OFF under isolated hom
   const parsed = JSON.parse(out);
   assert.equal(parsed.enabled, false);
   assert.equal(parsed.configured, false);
+});
+
+test('resolveHostAppVersion reads package.json from minimal ASAR and stays re-exported from debug-launch', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pulse-host-ver-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pkgBytes = Buffer.from(JSON.stringify({ name: 'antigravity', version: '1.23.4' }), 'utf8');
+  const headerJson = Buffer.from(
+    JSON.stringify({ files: { 'package.json': { size: pkgBytes.length, offset: '0' } } }),
+    'utf8',
+  );
+  const pad = (4 - (headerJson.length % 4)) % 4;
+  const headerPadded = Buffer.concat([headerJson, Buffer.alloc(pad)]);
+  const meta = Buffer.alloc(16);
+  meta.writeUInt32LE(4, 0);
+  meta.writeUInt32LE(headerPadded.length + 8, 4);
+  meta.writeUInt32LE(headerPadded.length + 4, 8);
+  meta.writeUInt32LE(headerJson.length, 12);
+  const asarPath = join(dir, 'app.asar');
+  writeFileSync(asarPath, Buffer.concat([meta, headerPadded, pkgBytes]));
+
+  assert.equal(resolveHostAppVersion(asarPath), '1.23.4');
+  assert.equal(debugLaunch.resolveHostAppVersion(asarPath), '1.23.4');
+  assert.equal(resolveHostAppVersion(join(dir, 'missing.asar')), null);
+
+  const badAsar = join(dir, 'corrupt.asar');
+  writeFileSync(badAsar, Buffer.from('tiny'));
+  assert.equal(resolveHostAppVersion(badAsar), null);
+});
+
+test('createDebugLaunchCache lazily resolves status and supports invalidation', async () => {
+  const cache = createDebugLaunchCache();
+  const first = await cache.get();
+  assert.equal(typeof first.enabled, 'boolean');
+  assert.equal(typeof first.configured, 'boolean');
+  assert.equal(typeof first.platform, 'string');
+  // Second call hits warm cache synchronously
+  const second = cache.get();
+  assert.equal(typeof (second instanceof Promise), 'boolean');
+  assert.deepEqual(await second, first);
+  cache.invalidate();
+  const third = await cache.get();
+  assert.equal(typeof third.configured, 'boolean');
 });

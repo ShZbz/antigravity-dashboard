@@ -429,7 +429,3 @@ export function renderTrendSplineOverlay(
   });
   svg.replaceChildren(defs, path);
 }
-
-export function renderKpiSparklineSvg(values: readonly number[], gradId: string): SVGSVGElement {
-  return renderSpotlightWaveSvg(values, gradId);
-}

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -16,6 +15,7 @@ import {
   RELEASE_VSIX_REQUIRED_FILES,
   RELEASE_ZIP_REQUIRED_FILES,
 } from '../platform/manifest.ts';
+import { sha256Hex } from '../shared/runtime-utils.ts';
 import { createZipArchive, readZipArchive, type ZipInputEntry } from '../shared/zip.ts';
 import { readJsonObjectSync } from './fs-helpers.ts';
 import {
@@ -96,10 +96,6 @@ function buildVsixManifest(meta: Record<string, unknown>): string {
     '<Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>',
     '<Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true"/></Assets></PackageManifest>',
   ].join('\n');
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 function writeSha256Sidecar(

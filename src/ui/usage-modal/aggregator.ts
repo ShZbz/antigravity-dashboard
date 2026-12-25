@@ -9,6 +9,7 @@ import type {
 import {
   calculateBucketCost,
   calculateModelsMapCost,
+  customModelPricesSignature,
   type CostBreakdownResult,
   type ModelPriceRate,
 } from '../../shared/pricing.ts';
@@ -58,23 +59,7 @@ export function modelsMapCostInBucket(
   return totalTokens > 0 ? EMPTY_COST_INCOMPLETE : EMPTY_COST_COMPLETE;
 }
 
-export function customPricesSignature(
-  customPrices: Record<string, ModelPriceRate> | null | undefined,
-): string {
-  if (!customPrices) return '';
-  const keys = Object.keys(customPrices);
-  if (!keys.length) return '';
-  keys.sort();
-  let out = '';
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    const r = customPrices[k];
-    if (!r) continue;
-    if (out) out += '|';
-    out += `${k}:${r.input},${r.cacheRead},${r.cacheWrite},${r.output}`;
-  }
-  return out;
-}
+export { customModelPricesSignature as customPricesSignature };
 
 export interface BaseModelCostStat {
   total: number;
@@ -211,7 +196,7 @@ export class UsageDayIndex {
 
   private ensureCostCache(customPrices: Record<string, ModelPriceRate> | null | undefined): void {
     if (customPrices === this.dayCostPricesRef) return;
-    const sig = customPricesSignature(customPrices);
+    const sig = customModelPricesSignature(customPrices);
     if (sig !== this.dayCostPricesSig) {
       this.dayCostCache.clear();
       this.dayCostPricesSig = sig;

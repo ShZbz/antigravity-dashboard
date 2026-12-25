@@ -1,5 +1,6 @@
 // Zero-dependency MCP JSON-RPC 2.0 protocol dispatcher and stdio transport.
 import { StringDecoder } from 'node:string_decoder';
+import { errorMessage, isPlainObject } from '../shared/runtime-utils.ts';
 
 export type JsonRpcId = string | number | null;
 
@@ -133,10 +134,6 @@ export class McpRpcError extends Error {
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isValidRpcId(value: unknown): value is JsonRpcId {
   return value === null || typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
 }
@@ -148,10 +145,6 @@ function errorResponse(id: JsonRpcId, code: number, message: string, data?: unkn
 
 function okResponse(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: '2.0', id, result };
-}
-
-function errMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function createMcpProtocolHandler(config: McpServerConfig): McpProtocolHandler {
@@ -212,7 +205,7 @@ export function createMcpProtocolHandler(config: McpServerConfig): McpProtocolHa
         return await config.callTool(name, rawArgs ?? {});
       } catch (error) {
         if (error instanceof McpRpcError) throw error;
-        const msg = errMessage(error) || 'Tool execution failed';
+        const msg = errorMessage(error, 'Tool execution failed');
         return {
           isError: true,
           content: [{ type: 'text', text: msg }],
@@ -276,7 +269,7 @@ export function createMcpProtocolHandler(config: McpServerConfig): McpProtocolHa
       if (error instanceof McpRpcError) {
         return errorResponse(id, error.code, error.message, error.data);
       }
-      const msg = errMessage(error) || 'Internal server error';
+      const msg = errorMessage(error, 'Internal server error');
       config.onLog?.(`[mcp] internal error in ${method}: ${msg}`);
       return errorResponse(id, JSON_RPC_INTERNAL_ERROR, msg);
     }
@@ -365,7 +358,7 @@ export function startStdioTransport(
               resolve();
             }
           } catch (error) {
-            log(`[mcp] stdout write error: ${errMessage(error)}`);
+            log(`[mcp] stdout write error: ${errorMessage(error)}`);
             resolve();
           }
         }),
@@ -382,7 +375,7 @@ export function startStdioTransport(
         return undefined;
       })
       .catch((error) => {
-        log(`[mcp] unhandled frame error: ${errMessage(error)}`);
+        log(`[mcp] unhandled frame error: ${errorMessage(error)}`);
       })
       .finally(() => {
         inFlight.delete(task);
@@ -424,7 +417,7 @@ export function startStdioTransport(
   };
 
   const onError = (error: unknown): void => {
-    log(`[mcp] stdin stream error: ${errMessage(error)}`);
+    log(`[mcp] stdin stream error: ${errorMessage(error)}`);
     finish();
   };
 

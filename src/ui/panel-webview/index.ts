@@ -1,6 +1,6 @@
 import { DEFAULT_THEME_STYLE, resolveFontScale, resolveThemeStyle, type ThemeStyle } from '../../contracts/preferences.ts';
 import { setAttr, setHidden, setText } from '../../shared/dom.ts';
-import createDashboardI18n from '../i18n/index.ts';
+import { createPanelDashboardI18n } from '../i18n/index.ts';
 import { FONT_CONTROL_CSS } from '../shared/font-popover.ts';
 import quotaRingsCss from '../shared/quota-rings.css';
 import { createQuotaRingsController } from '../shared/quota-rings.ts';
@@ -106,7 +106,7 @@ function initPanel(): void {
 
   const bootLang = document.documentElement.dataset.pulseLang;
   const initialLang = bootLang === 'zh-CN' || bootLang === 'en' ? bootLang : localGet('ag-pulse-language');
-  const language = createDashboardI18n(initialLang);
+  const language = createPanelDashboardI18n(initialLang);
   const t = language.t;
   const host = panelWin.sidecar;
   if (!host) document.body.classList.add('standalone');

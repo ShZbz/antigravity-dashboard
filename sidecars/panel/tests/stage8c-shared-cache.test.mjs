@@ -260,3 +260,94 @@ test('Stage 8C-2: PULSE_DISABLE_SHARED_CACHE=1 bypasses cache read and write', a
     },
   );
 });
+
+test('OPT-09: v3 schema migrates legacy v2, uses indexed PK SEARCH (no SCAN), and matches case-insensitively on Windows', async (t) => {
+  if (!requireNative(t)) return;
+
+  const dir = await mkdtemp(join(tmpdir(), 'ag-opt09-cache-v3-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const dbPath = join(dir, `MixedCase-${CID}.db`);
+  const cachePath = join(dir, 'shared-usage-cache-v1.db');
+  createFixtureDb(dbPath);
+
+  // Pre-seed a legacy v2 cache database without COLLATE NOCASE on db_path.
+  const st = statSync(dbPath);
+  const v2Db = new DatabaseSync(cachePath);
+  try {
+    v2Db.exec(`
+      CREATE TABLE usage_cache (
+        db_path TEXT PRIMARY KEY,
+        db_mtime_ms INTEGER NOT NULL,
+        db_size_bytes INTEGER NOT NULL,
+        wal_mtime_ms INTEGER NOT NULL,
+        wal_size_bytes INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      PRAGMA user_version = 2;
+    `);
+    v2Db
+      .prepare('INSERT INTO usage_cache VALUES (?, ?, ?, 0, 0, ?, 1000)')
+      .run(dbPath, Math.trunc(st.mtimeMs), st.size, JSON.stringify([{ id: 'stale-v2', model: 'STALE_V2' }]));
+  } finally {
+    v2Db.close();
+  }
+
+  await withSharedCacheEnv(
+    { PULSE_SHARED_CACHE_PATH: cachePath, PULSE_DISABLE_SHARED_CACHE: undefined },
+    async () => {
+      const fresh = extractSqliteUsageRecords(dbPath, CID);
+      assert.ok(Array.isArray(fresh) && fresh.length === 1);
+      assert.notEqual(fresh[0].model, 'STALE_V2', 'legacy v2 row must be invalidated');
+
+      const cacheDb = new DatabaseSync(cachePath);
+      try {
+        const verRow = cacheDb.prepare('PRAGMA user_version').get();
+        assert.equal(verRow.user_version, 3, 'cache DB must migrate to user_version=3');
+
+        const planRows = cacheDb
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT db_mtime_ms, db_size_bytes, wal_mtime_ms, wal_size_bytes, payload_json
+             FROM usage_cache
+             WHERE db_path = ?
+             LIMIT 1`,
+          )
+          .all(dbPath);
+        const planText = planRows.map((r) => String(r.detail ?? '')).join(' | ');
+        assert.ok(
+          planText.includes('SEARCH usage_cache USING'),
+          `expected indexed PK SEARCH, got: ${planText}`,
+        );
+        assert.equal(
+          planText.includes('SCAN usage_cache'),
+          false,
+          `must not full-table SCAN usage_cache, got: ${planText}`,
+        );
+
+        const stored = cacheDb.prepare('SELECT db_path FROM usage_cache LIMIT 1').get();
+        assert.equal(stored.db_path, dbPath, 'original path casing must be preserved');
+
+        if (process.platform === 'win32') {
+          const tableSql = cacheDb
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_cache'")
+            .get();
+          assert.match(String(tableSql?.sql || ''), /COLLATE\s+NOCASE/i);
+
+          const sentinel = [{ ...fresh[0], model: 'WIN_NOCASE_INDEX_HIT' }];
+          cacheDb
+            .prepare('UPDATE usage_cache SET payload_json = ? WHERE db_path = ?')
+            .run(JSON.stringify(sentinel), dbPath);
+        }
+      } finally {
+        cacheDb.close();
+      }
+
+      if (process.platform === 'win32') {
+        const upperHit = extractSqliteUsageRecords(dbPath.toUpperCase(), CID);
+        assert.equal(upperHit?.[0]?.model, 'WIN_NOCASE_INDEX_HIT');
+      }
+    },
+  );
+});

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 use std::fmt::Write as _;
 
 const DEFAULT_CONTAINER_WIDTH_PX: f64 = 600.0;
@@ -10,6 +10,7 @@ const MIN_WIDTH_RATIO: f64 = 0.01;
 const MIN_LEFT_PCT: f64 = 0.0;
 const MAX_LEFT_PCT: f64 = 98.5;
 const MIN_WIDTH_PCT: f64 = 1.5;
+const NONE_IDX: usize = usize::MAX;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,10 +202,14 @@ fn recompute_ratios(item: &mut CoalescedSwimlaneItem, total_start_ms: f64, span_
     } else {
         raw_width.max(MIN_WIDTH_RATIO)
     };
-    let left_pct = round2((start_ratio * 100.0).clamp(MIN_LEFT_PCT, MAX_LEFT_PCT));
-    let width_pct = round2((width_ratio * 100.0).max(MIN_WIDTH_PCT).min(100.0 - left_pct));
     item.start_ratio = start_ratio;
     item.width_ratio = width_ratio;
+}
+
+#[inline]
+fn finalize_pcts(item: &mut CoalescedSwimlaneItem) {
+    let left_pct = round2((item.start_ratio * 100.0).clamp(MIN_LEFT_PCT, MAX_LEFT_PCT));
+    let width_pct = round2((item.width_ratio * 100.0).max(MIN_WIDTH_PCT).min(100.0 - left_pct));
     item.left_pct = left_pct;
     item.width_pct = width_pct;
 }
@@ -285,6 +290,411 @@ fn encode_lane_key(buf: &mut String, model: Option<&str>, phase: Option<&str>) {
         }
         None => buf.push_str("0:"),
     }
+}
+
+#[inline]
+fn canonical_gap(gap: f64) -> f64 {
+    if !gap.is_finite() {
+        0.0
+    } else if gap == 0.0 {
+        0.0
+    } else {
+        gap
+    }
+}
+
+#[inline]
+fn lane_gap(prev: &CoalescedSwimlaneItem, curr: &CoalescedSwimlaneItem) -> f64 {
+    curr.start_ratio - (prev.start_ratio + prev.width_ratio).min(1.0)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MergeCandidate {
+    gap: f64,
+    ti: usize,
+    i: usize,
+    j: usize,
+    ver_i: u32,
+    ver_j: u32,
+}
+
+impl MergeCandidate {
+    #[inline]
+    fn new(gap: f64, ti: usize, i: usize, j: usize, ver_i: u32, ver_j: u32) -> Self {
+        Self {
+            gap: canonical_gap(gap),
+            ti,
+            i,
+            j,
+            ver_i,
+            ver_j,
+        }
+    }
+}
+
+impl PartialEq for MergeCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.gap.to_bits() == other.gap.to_bits()
+            && self.ti == other.ti
+            && self.i == other.i
+            && self.j == other.j
+            && self.ver_i == other.ver_i
+            && self.ver_j == other.ver_j
+    }
+}
+
+impl Eq for MergeCandidate {}
+
+impl PartialOrd for MergeCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for MergeCandidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reversed for min-heap behavior in BinaryHeap: smallest gap first,
+        // breaking equal gaps by lexicographic (ti, i, j).
+        other
+            .gap
+            .total_cmp(&self.gap)
+            .then_with(|| other.ti.cmp(&self.ti))
+            .then_with(|| other.i.cmp(&self.i))
+            .then_with(|| other.j.cmp(&self.j))
+            .then_with(|| other.ver_i.cmp(&self.ver_i))
+            .then_with(|| other.ver_j.cmp(&self.ver_j))
+    }
+}
+
+struct TrackMergeState {
+    alive: Vec<bool>,
+    ver: Vec<u32>,
+    prev_any: Vec<usize>,
+    next_any: Vec<usize>,
+    prev_same: Vec<usize>,
+    next_same: Vec<usize>,
+    key_of: Vec<usize>,
+    key_to_id: HashMap<String, usize>,
+    key_head: Vec<usize>,
+}
+
+impl TrackMergeState {
+    fn key_id(&mut self, buf: &mut String, model: Option<&str>, phase: Option<&str>) -> usize {
+        encode_lane_key(buf, model, phase);
+        if let Some(&id) = self.key_to_id.get(buf.as_str()) {
+            return id;
+        }
+        let id = self.key_head.len();
+        self.key_head.push(NONE_IDX);
+        self.key_to_id.insert(buf.clone(), id);
+        id
+    }
+}
+
+fn secondary_coalesce_tracks(
+    mut coalesced_tracks: [Vec<CoalescedSwimlaneItem>; 5],
+    total_start_ms: f64,
+    span_ms: f64,
+    max_segments: usize,
+    key_buf: &mut String,
+) -> Vec<CoalescedSwimlaneItem> {
+    let mut total: usize = coalesced_tracks.iter().map(|t| t.len()).sum();
+    if total <= max_segments {
+        return coalesced_tracks.into_iter().flatten().collect();
+    }
+
+    let mut same_heap: BinaryHeap<MergeCandidate> = BinaryHeap::with_capacity(total);
+    let mut any_heap: BinaryHeap<MergeCandidate> = BinaryHeap::new();
+    let mut any_ready = false;
+
+    let mut states: [TrackMergeState; 5] = std::array::from_fn(|ti| {
+        let track = &coalesced_tracks[ti];
+        let n = track.len();
+        let mut st = TrackMergeState {
+            alive: vec![true; n],
+            ver: vec![0; n],
+            prev_any: Vec::new(),
+            next_any: Vec::new(),
+            prev_same: vec![NONE_IDX; n],
+            next_same: vec![NONE_IDX; n],
+            key_of: vec![0; n],
+            key_to_id: HashMap::new(),
+            key_head: Vec::new(),
+        };
+        let mut key_tail: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let kid = st.key_id(key_buf, track[i].model.as_deref(), track[i].phase.as_deref());
+            if key_tail.len() <= kid {
+                key_tail.resize(kid + 1, NONE_IDX);
+            }
+            st.key_of[i] = kid;
+            let tail = key_tail[kid];
+            if tail == NONE_IDX {
+                st.key_head[kid] = i;
+                key_tail[kid] = i;
+            } else {
+                st.next_same[tail] = i;
+                st.prev_same[i] = tail;
+                key_tail[kid] = i;
+                same_heap.push(MergeCandidate::new(
+                    lane_gap(&track[tail], &track[i]),
+                    ti,
+                    tail,
+                    i,
+                    0,
+                    0,
+                ));
+            }
+        }
+        st
+    });
+
+    while total > max_segments {
+        let picked_same = loop {
+            match same_heap.pop() {
+                Some(cand) => {
+                    let st = &states[cand.ti];
+                    if st.alive[cand.i]
+                        && st.alive[cand.j]
+                        && st.ver[cand.i] == cand.ver_i
+                        && st.ver[cand.j] == cand.ver_j
+                        && st.next_same[cand.i] == cand.j
+                    {
+                        break Some(cand);
+                    }
+                }
+                None => break None,
+            }
+        };
+
+        let (is_same, cand) = match picked_same {
+            Some(c) => (true, c),
+            None => {
+                if !any_ready {
+                    any_ready = true;
+                    any_heap.reserve(total);
+                    for ti in 0..5 {
+                        let track = &coalesced_tracks[ti];
+                        let n = track.len();
+                        let st = &mut states[ti];
+                        st.prev_any = vec![NONE_IDX; n];
+                        st.next_any = vec![NONE_IDX; n];
+                        let mut prev = NONE_IDX;
+                        for i in 0..n {
+                            if !st.alive[i] {
+                                continue;
+                            }
+                            if prev != NONE_IDX {
+                                st.prev_any[i] = prev;
+                                st.next_any[prev] = i;
+                                any_heap.push(MergeCandidate::new(
+                                    lane_gap(&track[prev], &track[i]),
+                                    ti,
+                                    prev,
+                                    i,
+                                    st.ver[prev],
+                                    st.ver[i],
+                                ));
+                            }
+                            prev = i;
+                        }
+                    }
+                }
+                let picked_any = loop {
+                    match any_heap.pop() {
+                        Some(cand) => {
+                            let st = &states[cand.ti];
+                            if st.alive[cand.i]
+                                && st.alive[cand.j]
+                                && st.ver[cand.i] == cand.ver_i
+                                && st.ver[cand.j] == cand.ver_j
+                                && st.next_any[cand.i] == cand.j
+                            {
+                                break Some(cand);
+                            }
+                        }
+                        None => break None,
+                    }
+                };
+                match picked_any {
+                    Some(c) => (false, c),
+                    None => break,
+                }
+            }
+        };
+
+        let ti = cand.ti;
+        let i = cand.i;
+        let j = cand.j;
+        debug_assert!(i < j);
+        total -= 1;
+
+        let st = &mut states[ti];
+        let track = &mut coalesced_tracks[ti];
+
+        let (pj, nj) = if any_ready {
+            let pj = st.prev_any[j];
+            let nj = st.next_any[j];
+            if pj != NONE_IDX {
+                st.next_any[pj] = nj;
+            }
+            if nj != NONE_IDX {
+                st.prev_any[nj] = pj;
+            }
+            st.prev_any[j] = NONE_IDX;
+            st.next_any[j] = NONE_IDX;
+            (pj, nj)
+        } else {
+            (NONE_IDX, NONE_IDX)
+        };
+
+        let kj = st.key_of[j];
+        let psj = st.prev_same[j];
+        let nsj = st.next_same[j];
+        if psj != NONE_IDX {
+            st.next_same[psj] = nsj;
+        } else {
+            st.key_head[kj] = nsj;
+        }
+        if nsj != NONE_IDX {
+            st.prev_same[nsj] = psj;
+        }
+        st.prev_same[j] = NONE_IDX;
+        st.next_same[j] = NONE_IDX;
+
+        st.alive[j] = false;
+        st.ver[j] = st.ver[j].wrapping_add(1);
+        {
+            let (left, right) = track.split_at_mut(j);
+            merge_into(&mut left[i], &right[0], total_start_ms, span_ms);
+        }
+        st.ver[i] = st.ver[i].wrapping_add(1);
+
+        if any_ready && pj != NONE_IDX && nj != NONE_IDX && pj != i {
+            any_heap.push(MergeCandidate::new(
+                lane_gap(&track[pj], &track[nj]),
+                ti,
+                pj,
+                nj,
+                st.ver[pj],
+                st.ver[nj],
+            ));
+        }
+        if psj != NONE_IDX && nsj != NONE_IDX && psj != i {
+            same_heap.push(MergeCandidate::new(
+                lane_gap(&track[psj], &track[nsj]),
+                ti,
+                psj,
+                nsj,
+                st.ver[psj],
+                st.ver[nsj],
+            ));
+        }
+
+        // Same-key merges never alter (model, phase); only relocate key on any-merges.
+        if !is_same {
+            let new_k = st.key_id(key_buf, track[i].model.as_deref(), track[i].phase.as_deref());
+            let old_k = st.key_of[i];
+            if new_k != old_k {
+                let psi = st.prev_same[i];
+                let nsi = st.next_same[i];
+                if psi != NONE_IDX {
+                    st.next_same[psi] = nsi;
+                } else {
+                    st.key_head[old_k] = nsi;
+                }
+                if nsi != NONE_IDX {
+                    st.prev_same[nsi] = psi;
+                }
+                if psi != NONE_IDX && nsi != NONE_IDX {
+                    same_heap.push(MergeCandidate::new(
+                        lane_gap(&track[psi], &track[nsi]),
+                        ti,
+                        psi,
+                        nsi,
+                        st.ver[psi],
+                        st.ver[nsi],
+                    ));
+                }
+
+                let mut prev = NONE_IDX;
+                let mut cur = st.key_head[new_k];
+                while cur != NONE_IDX && cur < i {
+                    prev = cur;
+                    cur = st.next_same[cur];
+                }
+                st.prev_same[i] = prev;
+                st.next_same[i] = cur;
+                if prev != NONE_IDX {
+                    st.next_same[prev] = i;
+                } else {
+                    st.key_head[new_k] = i;
+                }
+                if cur != NONE_IDX {
+                    st.prev_same[cur] = i;
+                }
+                st.key_of[i] = new_k;
+            }
+        }
+
+        if any_ready {
+            let pa = st.prev_any[i];
+            if pa != NONE_IDX {
+                any_heap.push(MergeCandidate::new(
+                    lane_gap(&track[pa], &track[i]),
+                    ti,
+                    pa,
+                    i,
+                    st.ver[pa],
+                    st.ver[i],
+                ));
+            }
+            let na = st.next_any[i];
+            if na != NONE_IDX {
+                any_heap.push(MergeCandidate::new(
+                    lane_gap(&track[i], &track[na]),
+                    ti,
+                    i,
+                    na,
+                    st.ver[i],
+                    st.ver[na],
+                ));
+            }
+        }
+        let ps = st.prev_same[i];
+        if ps != NONE_IDX {
+            same_heap.push(MergeCandidate::new(
+                lane_gap(&track[ps], &track[i]),
+                ti,
+                ps,
+                i,
+                st.ver[ps],
+                st.ver[i],
+            ));
+        }
+        let ns = st.next_same[i];
+        if ns != NONE_IDX {
+            same_heap.push(MergeCandidate::new(
+                lane_gap(&track[i], &track[ns]),
+                ti,
+                i,
+                ns,
+                st.ver[i],
+                st.ver[ns],
+            ));
+        }
+    }
+
+    let mut out: Vec<CoalescedSwimlaneItem> = Vec::with_capacity(total);
+    for (ti, track) in coalesced_tracks.into_iter().enumerate() {
+        let alive = &states[ti].alive;
+        for (idx, item) in track.into_iter().enumerate() {
+            if alive[idx] {
+                out.push(item);
+            }
+        }
+    }
+    out
 }
 
 pub fn coalesce_swimlanes(input: CoalesceSwimlanesInput) -> CoalesceSwimlanesOutput {
@@ -433,49 +843,13 @@ pub fn coalesce_swimlanes(input: CoalesceSwimlanesInput) -> CoalesceSwimlanesOut
         });
     }
 
-    loop {
-        let total: usize = coalesced_tracks.iter().map(|t| t.len()).sum();
-        if total <= max_segments {
-            break;
-        }
-        let mut best_same: Option<(usize, usize, usize, f64)> = None;
-        let mut best_any: Option<(usize, usize, f64)> = None;
-
-        for (ti, track) in coalesced_tracks.iter().enumerate() {
-            for i in 0..track.len() {
-                let prev = &track[i];
-                for j in (i + 1)..track.len() {
-                    let curr = &track[j];
-                    let gap = curr.start_ratio - (prev.start_ratio + prev.width_ratio).min(1.0);
-                    if prev.model == curr.model && prev.phase == curr.phase {
-                        if best_same.map_or(true, |(_, _, _, g)| gap < g) {
-                            best_same = Some((ti, i, j, gap));
-                        }
-                        break;
-                    }
-                }
-                if i + 1 < track.len() {
-                    let curr = &track[i + 1];
-                    let gap = curr.start_ratio - (prev.start_ratio + prev.width_ratio).min(1.0);
-                    if best_any.map_or(true, |(_, _, g)| gap < g) {
-                        best_any = Some((ti, i, gap));
-                    }
-                }
-            }
-        }
-
-        if let Some((ti, idx, jdx, _)) = best_same {
-            let curr = coalesced_tracks[ti].remove(jdx);
-            merge_into(&mut coalesced_tracks[ti][idx], &curr, total_start_ms, span_ms);
-        } else if let Some((ti, idx, _)) = best_any {
-            let curr = coalesced_tracks[ti].remove(idx + 1);
-            merge_into(&mut coalesced_tracks[ti][idx], &curr, total_start_ms, span_ms);
-        } else {
-            break;
-        }
-    }
-
-    let mut out: Vec<CoalescedSwimlaneItem> = coalesced_tracks.into_iter().flatten().collect();
+    let mut out = secondary_coalesce_tracks(
+        coalesced_tracks,
+        total_start_ms,
+        span_ms,
+        max_segments,
+        &mut key_buf,
+    );
     out.sort_by(|a, b| {
         f64_cmp(a.start_ms, b.start_ms)
             .then_with(|| track_rank(a.kind).cmp(&track_rank(b.kind)))
@@ -495,6 +869,7 @@ pub fn coalesce_swimlanes(input: CoalesceSwimlanesInput) -> CoalesceSwimlanesOut
 
     for (idx, item) in out.iter_mut().enumerate() {
         item.index = idx;
+        finalize_pcts(item);
         total_calls = total_calls.saturating_add(item.calls);
         if item.has_error {
             error_count += 1;
@@ -618,5 +993,181 @@ mod tests {
         assert_eq!(first["calls"], 5);
         assert_eq!(first["hasError"], true);
         assert_eq!(first["endMs"], 50.0);
+    }
+
+    /// Naive O(M^3) reference oracle for Pass-2 secondary coalescing to verify 100% exact parity.
+    fn secondary_coalesce_oracle(
+        mut tracks: [Vec<CoalescedSwimlaneItem>; 5],
+        total_start_ms: f64,
+        span_ms: f64,
+        max_segments: usize,
+    ) -> Vec<CoalescedSwimlaneItem> {
+        loop {
+            let total: usize = tracks.iter().map(|t| t.len()).sum();
+            if total <= max_segments {
+                break;
+            }
+            let mut best_same: Option<(usize, usize, usize, f64)> = None;
+            let mut best_any: Option<(usize, usize, f64)> = None;
+            for (ti, track) in tracks.iter().enumerate() {
+                for i in 0..track.len() {
+                    let prev = &track[i];
+                    for j in (i + 1)..track.len() {
+                        let curr = &track[j];
+                        let gap = curr.start_ratio - (prev.start_ratio + prev.width_ratio).min(1.0);
+                        if prev.model == curr.model && prev.phase == curr.phase {
+                            if best_same.map_or(true, |(_, _, _, g)| gap < g) {
+                                best_same = Some((ti, i, j, gap));
+                            }
+                            break;
+                        }
+                    }
+                    if i + 1 < track.len() {
+                        let curr = &track[i + 1];
+                        let gap = curr.start_ratio - (prev.start_ratio + prev.width_ratio).min(1.0);
+                        if best_any.map_or(true, |(_, _, g)| gap < g) {
+                            best_any = Some((ti, i, gap));
+                        }
+                    }
+                }
+            }
+            if let Some((ti, idx, jdx, _)) = best_same {
+                let curr = tracks[ti].remove(jdx);
+                merge_into(&mut tracks[ti][idx], &curr, total_start_ms, span_ms);
+            } else if let Some((ti, idx, _)) = best_any {
+                let curr = tracks[ti].remove(idx + 1);
+                merge_into(&mut tracks[ti][idx], &curr, total_start_ms, span_ms);
+            } else {
+                break;
+            }
+        }
+        tracks.into_iter().flatten().collect()
+    }
+
+    fn make_item(
+        kind: &'static str,
+        model: Option<&str>,
+        phase: Option<&str>,
+        start_ms: f64,
+        end_ms: f64,
+        step: u64,
+        total_start_ms: f64,
+        span_ms: f64,
+    ) -> CoalescedSwimlaneItem {
+        let mut item = CoalescedSwimlaneItem {
+            index: 0,
+            kind,
+            model: model.map(str::to_string),
+            model_label: model.map(str::to_string),
+            label: model.unwrap_or(kind).to_string(),
+            phase: phase.map(str::to_string),
+            tool_name: None,
+            start_ms,
+            end_ms,
+            start_ratio: 0.0,
+            width_ratio: MIN_WIDTH_RATIO,
+            left_pct: 0.0,
+            width_pct: MIN_WIDTH_PCT,
+            step_start: step,
+            step_end: step,
+            step_count: Some(1),
+            calls: 1,
+            has_error: step % 17 == 0,
+        };
+        recompute_ratios(&mut item, total_start_ms, span_ms);
+        item
+    }
+
+    #[test]
+    fn secondary_coalesce_matches_oracle_on_ties_and_key_mutations() {
+        let total_start_ms = 0.0;
+        let span_ms = 100_000.0;
+        let mut tracks: [Vec<CoalescedSwimlaneItem>; 5] = Default::default();
+        // Equal-gap tie-breaking across tracks and mixed-model -> None key collision after any-merge.
+        tracks[0].push(make_item("plan", Some("ModelA"), Some("p1"), 0.0, 100.0, 1, total_start_ms, span_ms));
+        tracks[0].push(make_item("plan", Some("ModelB"), Some("p1"), 2000.0, 2100.0, 2, total_start_ms, span_ms));
+        tracks[0].push(make_item("plan", None, Some("p1"), 5000.0, 5100.0, 3, total_start_ms, span_ms));
+        tracks[0].push(make_item("plan", Some("ModelC"), Some("p2"), 7000.0, 7100.0, 4, total_start_ms, span_ms));
+        tracks[0].push(make_item("plan", Some("ModelD"), Some("p2"), 9000.0, 9100.0, 5, total_start_ms, span_ms));
+        tracks[0].push(make_item("plan", None, None, 12000.0, 12100.0, 6, total_start_ms, span_ms));
+
+        let models = [Some("M0"), Some("M1"), Some("M2"), None];
+        let phases = [Some("phA"), Some("phB"), None];
+        for k in 0..60usize {
+            let ti = 1 + (k % 4);
+            let kind = ["plan", "worker", "tool", "subagent", "handoff"][ti];
+            let s = (k as f64) * 1500.0;
+            tracks[ti].push(make_item(
+                kind,
+                models[k % models.len()],
+                phases[(k / 3) % phases.len()],
+                s,
+                s + 200.0,
+                10 + k as u64,
+                total_start_ms,
+                span_ms,
+            ));
+        }
+
+        for max_seg in [2usize, 5, 8, 15, 30, 60] {
+            let expected = secondary_coalesce_oracle(tracks.clone(), total_start_ms, span_ms, max_seg);
+            let mut key_buf = String::new();
+            let actual = secondary_coalesce_tracks(tracks.clone(), total_start_ms, span_ms, max_seg, &mut key_buf);
+            assert_eq!(actual, expected, "parity mismatch at max_segments={max_seg}");
+        }
+    }
+
+    #[test]
+    fn secondary_coalesce_handles_1500_lanes_and_matches_oracle() {
+        let total_start_ms = 1_700_000_000_000.0;
+        let span_ms = 3_000_000.0;
+        let kinds = ["plan", "worker", "tool", "subagent", "handoff"];
+        let models = ["Flash", "Pro", "Claude", "Argon", "Neon", "Lite"];
+        let mut lanes = Vec::with_capacity(1500);
+        for i in 0..1500usize {
+            let s = total_start_ms + (i as f64) * 1900.0;
+            lanes.push(SwimlaneInputItem {
+                index: Some(i as f64),
+                kind: Some(kinds[i % kinds.len()].to_string()),
+                model: Some(models[(i * 7 + (i / 13)) % models.len()].to_string()),
+                model_label: None,
+                label: if i % kinds.len() == 2 {
+                    Some("2 tools".to_string())
+                } else {
+                    None
+                },
+                phase: if i % 11 == 0 {
+                    Some("phaseA".to_string())
+                } else {
+                    None
+                },
+                tool_name: if i % kinds.len() == 2 {
+                    Some(if i % 2 == 0 { "read_file" } else { "edit_file" }.to_string())
+                } else {
+                    None
+                },
+                start_ms: Some(s),
+                end_ms: Some(s + 300.0),
+                start_ratio: None,
+                width_ratio: None,
+                step_start: Some(i as f64),
+                step_end: Some(i as f64),
+                step_count: Some(1.0),
+                calls: Some(if i % kinds.len() == 2 { 2.0 } else { 1.0 }),
+                has_error: Some(i % 29 == 0),
+            });
+        }
+        let out = coalesce_swimlanes(CoalesceSwimlanesInput {
+            lanes,
+            total_start_ms: Some(total_start_ms),
+            span_ms: Some(span_ms),
+            min_px_width: Some(0.0),
+            container_width_px: Some(600.0),
+            max_segments: Some(128.0),
+        });
+        assert_eq!(out.summary.input_count, 1500);
+        assert_eq!(out.lanes.len(), 128);
+        assert_eq!(out.summary.output_count, 128);
+        assert_eq!(out.summary.merged_count, 1372);
     }
 }

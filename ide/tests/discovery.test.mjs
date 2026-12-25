@@ -86,3 +86,18 @@ test('macOS lsof duplicate owners are retained; Electron helpers cannot win a sh
  const run=async file=>({stdout:file==='/bin/ps'?ps:'p10\nn127.0.0.1:9000\np20\nn127.0.0.1:9000\nn127.0.0.1:8000\np30\nn127.0.0.1:9000'});
  const result=await discoverIdeProcesses(9000,{platform:'darwin',uid:501,run});assert.equal(result.rootPid,10);assert.equal(result.ProcessId,20);
 });
+test('Windows nativeDiscover DI path works and falls back to PowerShell + netstat on invalid output',async()=>{
+ const nativePayload=JSON.stringify([
+  {ProcessId:10,ParentProcessId:1,Name:'Antigravity IDE.exe',CommandLine:'IDE',listenPorts:[9000]},
+  {ProcessId:20,ParentProcessId:10,Name:'language_server_windows_x64.exe',CommandLine:'LS --subclient_type ide --csrf_token native-tok',listenPorts:[8000]},
+ ]);
+ let shellCalls=0;
+ const run=async file=>{
+  shellCalls++;
+  return file==='powershell.exe'?{stdout:JSON.stringify(rows)}:{stdout:'TCP 127.0.0.1:9000 0.0.0.0:0 LISTENING 10\nTCP 127.0.0.1:8000 0.0.0.0:0 LISTENING 20'};
+ };
+ const fast=await discoverIdeProcesses(9000,{platform:'win32',run,nativeDiscover:()=>nativePayload});
+ assert.equal(fast.ProcessId,20);assert.deepEqual(fast.Ports,[8000]);assert.equal(shellCalls,0);
+ const fallback=await discoverIdeProcesses(9000,{platform:'win32',run,nativeDiscover:()=>'not-json'});
+ assert.equal(fallback.ProcessId,20);assert.deepEqual(fallback.Ports,[8000]);assert.equal(shellCalls,2);
+});

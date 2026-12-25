@@ -36,7 +36,7 @@ function isVertexIdentifier(raw?: string | null): boolean {
   return raw.trim().toLowerCase().startsWith('vertex:');
 }
 
-export function isVertexAccount(
+function isVertexAccount(
   entry: AccountOrderEntry,
   fallbackMeta?: AccountOrderMeta | null,
 ): boolean {
@@ -66,7 +66,7 @@ export function isVertexAccount(
  *  2: Vertex AI accounts (`vertex:...`)
  *  3: synthetic `'legacy'` unassigned bucket
  */
-export function accountTierRank(
+function accountTierRank(
   entry: AccountOrderEntry,
   fallbackMeta?: AccountOrderMeta | null,
 ): number {
@@ -85,7 +85,7 @@ export function accountTierRank(
   return 1;
 }
 
-export function accountSortLabel(
+function accountSortLabel(
   entry: AccountOrderEntry,
   fallbackMeta?: AccountOrderMeta | null,
 ): string {
@@ -199,4 +199,31 @@ export function sortUsageUserKeys(
   if (userKeys.length <= 1) return [...userKeys];
   const lookup = buildAccountOrderLookup(value?.accounts, value?.userMeta);
   return [...userKeys].sort((a, b) => compareAccountEntries(a, b, lookup));
+}
+
+export interface PlainAccountsOptions {
+  /** When `true`, fills missing `email` with `acc.name` (preserving MCP formatter contract). */
+  fallbackEmailToName?: boolean;
+}
+
+/**
+ * Strip custom array properties or extra fields from account lists into plain serializable objects.
+ */
+export function toPlainAccounts(
+  raw: readonly UsageAccountInfo[] | null | undefined,
+  options?: PlainAccountsOptions,
+): UsageAccountInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const fallbackEmail = options?.fallbackEmailToName === true;
+  return raw.map((acc) => ({
+    id: acc.id,
+    name: acc.name,
+    ...(fallbackEmail
+      ? { email: acc.email ?? acc.name }
+      : acc.email !== undefined
+        ? { email: acc.email }
+        : {}),
+    ...(acc.primary !== undefined ? { primary: acc.primary } : {}),
+    active: Boolean(acc.active),
+  }));
 }

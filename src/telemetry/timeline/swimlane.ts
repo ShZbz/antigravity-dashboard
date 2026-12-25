@@ -151,7 +151,7 @@ function buildSwimlanes(
 
   const finalSwimlanes: TimelineSwimlaneItem[] =
     swimlanes.length > SWIMLANE_COALESCE_THRESHOLD
-      ? coalesceSwimlanes({ lanes: swimlanes, totalStartMs: startedAtMs, spanMs }).lanes.map(
+      ? coalesceSwimlanesFallback({ lanes: swimlanes, totalStartMs: startedAtMs, spanMs }).lanes.map(
           ({ kind, model, label, startMs, endMs, startRatio, widthRatio, stepStart, stepEnd, calls }) => ({
             kind, model, label, startMs, endMs, startRatio, widthRatio, stepStart, stepEnd, calls,
           }),

@@ -11,17 +11,50 @@ use crate::common::paths::{default_shared_cache_dir, is_inside_temp_dir, non_emp
 use crate::common::time::now_epoch_ms;
 
 pub const SHARED_CACHE_FILENAME: &str = "shared-usage-cache-v1.db";
-pub const SHARED_CACHE_USER_VERSION: i64 = 2;
+pub const SHARED_CACHE_USER_VERSION: i64 = 3;
+/// Minimum `user_version` readable by read-only snapshot consumers (`pulse-statusline`).
+/// v2 and v3 share identical columns, covering index, and `payload_json` schema; v3 only
+/// adds Windows `COLLATE NOCASE` on the `db_path` PK, which `pulse-statusline` does not need
+/// because it queries back by the exact `db_path` string returned from `usage_cache`.
+pub const SHARED_CACHE_MIN_SNAPSHOT_USER_VERSION: i64 = 2;
 
 const CACHE_BUSY_TIMEOUT_MS: u64 = 3000;
 const EVICTION_WRITE_INTERVAL: u64 = 64;
 const EVICTION_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const EVICTION_MAX_ROWS: i64 = 2_000;
 
+#[cfg(windows)]
+const CREATE_USAGE_CACHE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS usage_cache (
+    db_path TEXT PRIMARY KEY COLLATE NOCASE,
+    db_mtime_ms INTEGER NOT NULL,
+    db_size_bytes INTEGER NOT NULL,
+    wal_mtime_ms INTEGER NOT NULL,
+    wal_size_bytes INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_cache_updated_at
+    ON usage_cache(updated_at_ms DESC, db_path);";
+
+#[cfg(not(windows))]
+const CREATE_USAGE_CACHE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS usage_cache (
+    db_path TEXT PRIMARY KEY,
+    db_mtime_ms INTEGER NOT NULL,
+    db_size_bytes INTEGER NOT NULL,
+    wal_mtime_ms INTEGER NOT NULL,
+    wal_size_bytes INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_cache_updated_at
+    ON usage_cache(updated_at_ms DESC, db_path);";
+
 struct PooledCacheConn {
     cache_path: PathBuf,
     conn: Connection,
     writable: bool,
+    schema_verified: bool,
+    write_pragmas_ready: bool,
 }
 
 static SHARED_CACHE_POOL: Mutex<Option<PooledCacheConn>> = Mutex::new(None);
@@ -112,6 +145,11 @@ fn should_pool_cache(cache_path: &Path) -> bool {
     !is_inside_temp_dir(cache_path)
 }
 
+fn configure_read_conn(conn: &Connection) {
+    let _ = conn.busy_timeout(Duration::from_millis(CACHE_BUSY_TIMEOUT_MS));
+    let _ = conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -1024;");
+}
+
 fn open_cache_read_conn(cache_path: &Path) -> Option<Connection> {
     if !cache_path.is_file() {
         return None;
@@ -124,9 +162,51 @@ fn open_cache_read_conn(cache_path: &Path) -> Option<Connection> {
             Connection::open_with_flags(cache_path, rw_flags).ok()?
         }
     };
-    let _ = conn.busy_timeout(Duration::from_millis(CACHE_BUSY_TIMEOUT_MS));
-    let _ = conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -1024;");
+    configure_read_conn(&conn);
     Some(conn)
+}
+
+/// Opens an existing cache DB for pooled sidecar access, preferring READ_WRITE (without
+/// CREATE or write PRAGMAs) so a subsequent cache-miss backfill reuses the connection
+/// without closing and reopening, while falling back to READ_ONLY on read-only files.
+fn open_cache_pooled_read_conn(cache_path: &Path) -> Option<(Connection, bool)> {
+    if !cache_path.is_file() {
+        return None;
+    }
+    let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Ok(conn) = Connection::open_with_flags(cache_path, rw_flags) {
+        configure_read_conn(&conn);
+        return Some((conn, true));
+    }
+    let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(cache_path, ro_flags).ok()?;
+    configure_read_conn(&conn);
+    Some((conn, false))
+}
+
+fn ensure_write_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.busy_timeout(Duration::from_millis(CACHE_BUSY_TIMEOUT_MS))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -1024;",
+    )?;
+    let user_ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if user_ver < SHARED_CACHE_USER_VERSION {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE;
+             DROP TABLE IF EXISTS usage_cache;
+             {CREATE_USAGE_CACHE_TABLE_SQL}
+             PRAGMA user_version = {SHARED_CACHE_USER_VERSION};
+             COMMIT;"
+        ))?;
+    } else {
+        conn.execute_batch(CREATE_USAGE_CACHE_TABLE_SQL)?;
+    }
+    Ok(())
 }
 
 fn open_cache_write_conn(cache_path: &Path) -> Option<Connection> {
@@ -139,53 +219,28 @@ fn open_cache_write_conn(cache_path: &Path) -> Option<Connection> {
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(cache_path, flags).ok()?;
-    conn.busy_timeout(Duration::from_millis(CACHE_BUSY_TIMEOUT_MS))
-        .ok()?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -1024;
-         CREATE TABLE IF NOT EXISTS usage_cache (
-             db_path TEXT PRIMARY KEY,
-             db_mtime_ms INTEGER NOT NULL,
-             db_size_bytes INTEGER NOT NULL,
-             wal_mtime_ms INTEGER NOT NULL,
-             wal_size_bytes INTEGER NOT NULL,
-             payload_json TEXT NOT NULL,
-             updated_at_ms INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_usage_cache_updated_at
-             ON usage_cache(updated_at_ms DESC, db_path);",
-    )
-    .ok()?;
-    let user_ver: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap_or(0);
-    if user_ver < SHARED_CACHE_USER_VERSION {
-        conn.execute_batch(&format!(
-            "DELETE FROM usage_cache; PRAGMA user_version = {SHARED_CACHE_USER_VERSION};"
-        ))
-        .ok()?;
-    }
+    ensure_write_schema(&conn).ok()?;
     Some(conn)
 }
 
 type CachedRow = (i64, i64, i64, i64, String);
 
-fn query_cached_row_on_conn(conn: &Connection, db_path: &str) -> Result<Option<CachedRow>, rusqlite::Error> {
+fn check_schema_version(conn: &Connection) -> Result<bool, rusqlite::Error> {
     let user_ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if user_ver < SHARED_CACHE_USER_VERSION {
-        return Ok(None);
-    }
+    Ok(user_ver >= SHARED_CACHE_USER_VERSION)
+}
 
+fn query_cached_row_on_conn(
+    conn: &Connection,
+    db_path: &str,
+) -> Result<Option<CachedRow>, rusqlite::Error> {
     let mut stmt = conn.prepare_cached(
         "SELECT db_mtime_ms, db_size_bytes, wal_mtime_ms, wal_size_bytes, payload_json
          FROM usage_cache
          WHERE db_path = ?1
          LIMIT 1",
     )?;
-    let exact = stmt.query_row([db_path], |r| {
+    match stmt.query_row([db_path], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -193,39 +248,70 @@ fn query_cached_row_on_conn(conn: &Connection, db_path: &str) -> Result<Option<C
             r.get::<_, i64>(3)?,
             r.get::<_, String>(4)?,
         ))
-    });
-    match exact {
-        Ok(row) => return Ok(Some(row)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {}
-        Err(err) => return Err(err),
+    }) {
+        Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn lookup_cached_row_pooled(cache_path: &Path, db_path: &str) -> Option<CachedRow> {
+    let mut guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let needs_open = match guard.as_ref() {
+        Some(pooled) => pooled.cache_path != cache_path,
+        None => true,
+    };
+    if needs_open {
+        let (conn, writable) = open_cache_pooled_read_conn(cache_path)?;
+        let schema_verified = match check_schema_version(&conn) {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+        *guard = Some(PooledCacheConn {
+            cache_path: cache_path.to_path_buf(),
+            conn,
+            writable,
+            schema_verified,
+            write_pragmas_ready: false,
+        });
     }
 
-    #[cfg(windows)]
-    {
-        let mut ci_stmt = conn.prepare_cached(
-            "SELECT db_mtime_ms, db_size_bytes, wal_mtime_ms, wal_size_bytes, payload_json
-             FROM usage_cache
-             WHERE db_path = ?1 COLLATE NOCASE
-             LIMIT 1",
-        )?;
-        match ci_stmt.query_row([db_path], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        }) {
-            Ok(row) => Ok(Some(row)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(err) => Err(err),
+    let first_res = {
+        let pooled = guard.as_mut()?;
+        if !pooled.schema_verified {
+            match check_schema_version(&pooled.conn) {
+                Ok(true) => {
+                    pooled.schema_verified = true;
+                    Ok(())
+                }
+                Ok(false) => return None,
+                Err(err) => Err(err),
+            }
+        } else {
+            Ok(())
         }
-    }
-
-    #[cfg(not(windows))]
-    {
-        Ok(None)
+        .and_then(|()| query_cached_row_on_conn(&pooled.conn, db_path))
+    };
+    match first_res {
+        Ok(row) => row,
+        Err(_) => {
+            *guard = None;
+            let (conn, writable) = open_cache_pooled_read_conn(cache_path)?;
+            let schema_verified = check_schema_version(&conn).ok()?;
+            let row = if schema_verified {
+                query_cached_row_on_conn(&conn, db_path).ok()?
+            } else {
+                None
+            };
+            *guard = Some(PooledCacheConn {
+                cache_path: cache_path.to_path_buf(),
+                conn,
+                writable,
+                schema_verified,
+                write_pragmas_ready: false,
+            });
+            row
+        }
     }
 }
 
@@ -253,43 +339,15 @@ pub fn lookup_cached_usage(db_path: &str) -> Option<String> {
 
     if !should_pool_cache(&cache_path) {
         let conn = open_cache_read_conn(&cache_path)?;
+        if !check_schema_version(&conn).ok()? {
+            return None;
+        }
         let row = query_cached_row_on_conn(&conn, db_path).ok()??;
         return match_stamp(row, &stamp);
     }
 
-    let mut guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let needs_open = match guard.as_ref() {
-        Some(pooled) => pooled.cache_path != cache_path,
-        None => true,
-    };
-    if needs_open {
-        let conn = open_cache_read_conn(&cache_path)?;
-        *guard = Some(PooledCacheConn {
-            cache_path: cache_path.clone(),
-            conn,
-            writable: false,
-        });
-    }
-
-    let first_res = {
-        let pooled = guard.as_ref()?;
-        query_cached_row_on_conn(&pooled.conn, db_path)
-    };
-    match first_res {
-        Ok(Some(row)) => match_stamp(row, &stamp),
-        Ok(None) => None,
-        Err(_) => {
-            *guard = None;
-            let conn = open_cache_read_conn(&cache_path)?;
-            let row = query_cached_row_on_conn(&conn, db_path).ok()??;
-            *guard = Some(PooledCacheConn {
-                cache_path,
-                conn,
-                writable: false,
-            });
-            match_stamp(row, &stamp)
-        }
-    }
+    let row = lookup_cached_row_pooled(&cache_path, db_path)?;
+    match_stamp(row, &stamp)
 }
 
 fn upsert_on_conn(
@@ -336,6 +394,88 @@ fn run_cache_maintenance(conn: &Connection, now_ms: i64, max_rows: i64, ttl_ms: 
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }
 
+fn store_cached_row_pooled(
+    cache_path: &Path,
+    db_path: &str,
+    expected_stamp: &TrajectoryFileStamp,
+    payload_json: &str,
+    updated_at_ms: i64,
+    run_maint: bool,
+) -> bool {
+    let mut guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let needs_open = match guard.as_ref() {
+        Some(pooled) => pooled.cache_path != cache_path || !pooled.writable,
+        None => true,
+    };
+    if needs_open {
+        let Some(conn) = open_cache_write_conn(cache_path) else {
+            return false;
+        };
+        *guard = Some(PooledCacheConn {
+            cache_path: cache_path.to_path_buf(),
+            conn,
+            writable: true,
+            schema_verified: true,
+            write_pragmas_ready: true,
+        });
+    }
+
+    let write_res = {
+        let pooled = guard.as_mut().unwrap();
+        let prep = if !pooled.schema_verified {
+            ensure_write_schema(&pooled.conn).map(|()| {
+                pooled.schema_verified = true;
+                pooled.write_pragmas_ready = true;
+            })
+        } else if !pooled.write_pragmas_ready {
+            pooled
+                .conn
+                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map(|()| {
+                    pooled.write_pragmas_ready = true;
+                })
+        } else {
+            Ok(())
+        };
+        prep.and_then(|()| {
+            let res = upsert_on_conn(
+                &pooled.conn,
+                db_path,
+                expected_stamp,
+                payload_json,
+                updated_at_ms,
+            );
+            if res.is_ok() && run_maint {
+                run_cache_maintenance(&pooled.conn, updated_at_ms, EVICTION_MAX_ROWS, EVICTION_TTL_MS);
+            }
+            res
+        })
+    };
+    if write_res.is_ok() {
+        return true;
+    }
+
+    // Reopen once in case the cache DB file was removed or rotated externally.
+    *guard = None;
+    let Some(conn) = open_cache_write_conn(cache_path) else {
+        return false;
+    };
+    if upsert_on_conn(&conn, db_path, expected_stamp, payload_json, updated_at_ms).is_err() {
+        return false;
+    }
+    if run_maint {
+        run_cache_maintenance(&conn, updated_at_ms, EVICTION_MAX_ROWS, EVICTION_TTL_MS);
+    }
+    *guard = Some(PooledCacheConn {
+        cache_path: cache_path.to_path_buf(),
+        conn,
+        writable: true,
+        schema_verified: true,
+        write_pragmas_ready: true,
+    });
+    true
+}
+
 /// Best-effort upsert of extracted usage JSON using a pre-read file stamp so
 /// concurrent writes between reading and caching never stamp stale data.
 pub fn store_cached_usage_with_stamp(
@@ -370,57 +510,14 @@ pub fn store_cached_usage_with_stamp(
         return true;
     }
 
-    let mut guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let needs_open = match guard.as_ref() {
-        Some(pooled) => pooled.cache_path != cache_path || !pooled.writable,
-        None => true,
-    };
-    if needs_open {
-        let Some(conn) = open_cache_write_conn(&cache_path) else {
-            return false;
-        };
-        *guard = Some(PooledCacheConn {
-            cache_path: cache_path.clone(),
-            conn,
-            writable: true,
-        });
-    }
-
-    let write_res = {
-        let pooled = guard.as_ref().unwrap();
-        let res = upsert_on_conn(
-            &pooled.conn,
-            db_path,
-            expected_stamp,
-            payload_json,
-            updated_at_ms,
-        );
-        if res.is_ok() && run_maint {
-            run_cache_maintenance(&pooled.conn, updated_at_ms, EVICTION_MAX_ROWS, EVICTION_TTL_MS);
-        }
-        res
-    };
-    if write_res.is_ok() {
-        return true;
-    }
-
-    // Reopen once in case the cache DB file was removed or rotated externally.
-    *guard = None;
-    let Some(conn) = open_cache_write_conn(&cache_path) else {
-        return false;
-    };
-    if upsert_on_conn(&conn, db_path, expected_stamp, payload_json, updated_at_ms).is_err() {
-        return false;
-    }
-    if run_maint {
-        run_cache_maintenance(&conn, updated_at_ms, EVICTION_MAX_ROWS, EVICTION_TTL_MS);
-    }
-    *guard = Some(PooledCacheConn {
-        cache_path,
-        conn,
-        writable: true,
-    });
-    true
+    store_cached_row_pooled(
+        &cache_path,
+        db_path,
+        expected_stamp,
+        payload_json,
+        updated_at_ms,
+        run_maint,
+    )
 }
 
 /// Best-effort upsert of extracted usage JSON and `(db, wal)` file metadata into the shared cache.
@@ -730,6 +827,193 @@ mod tests {
         drop(stmt);
         drop(conn);
         let _ = release_shared_cache_conn();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_explain_query_plan_uses_indexed_pk_and_v2_to_v3_migration() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env = EnvVarGuard::capture(&["PULSE_SHARED_CACHE_PATH", "PULSE_DISABLE_SHARED_CACHE"]);
+
+        let dir = make_temp_dir("v2-v3-eqp");
+        let db_path = dir.join("MixedCase-Conv.db");
+        fs::write(&db_path, b"db-v2-content").expect("write db");
+        let cache_path = dir.join("shared-usage-cache-v1.db");
+        let db_str = db_path.to_str().unwrap();
+
+        env.set("PULSE_DISABLE_SHARED_CACHE", None);
+        env.set("PULSE_SHARED_CACHE_PATH", Some(cache_path.to_str().unwrap()));
+
+        // Seed a legacy v2 cache without COLLATE NOCASE on db_path.
+        let stamp = stat_trajectory_files(&db_path).expect("stamp");
+        let v2_conn = Connection::open(&cache_path).expect("open v2 db");
+        v2_conn
+            .execute_batch(
+                "CREATE TABLE usage_cache (
+                    db_path TEXT PRIMARY KEY,
+                    db_mtime_ms INTEGER NOT NULL,
+                    db_size_bytes INTEGER NOT NULL,
+                    wal_mtime_ms INTEGER NOT NULL,
+                    wal_size_bytes INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                );
+                PRAGMA user_version = 2;",
+            )
+            .expect("create v2 schema");
+        v2_conn
+            .execute(
+                "INSERT INTO usage_cache VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    db_str,
+                    stamp.db_mtime_ms,
+                    stamp.db_size_bytes,
+                    stamp.wal_mtime_ms,
+                    stamp.wal_size_bytes,
+                    r#"[{"id":"stale-v2"}]"#,
+                    1000i64
+                ],
+            )
+            .expect("insert v2 row");
+        drop(v2_conn);
+
+        // v2 must be rejected on read; write cleanly drops & recreates v3 schema.
+        assert_eq!(lookup_cached_usage(db_str), None);
+        let fresh = r#"[{"id":"fresh-v3","uncached":42}]"#;
+        assert!(store_cached_usage(db_str, fresh));
+        assert_eq!(lookup_cached_usage(db_str).as_deref(), Some(fresh));
+
+        // Verify user_version == 3, original casing preserved, and EXPLAIN QUERY PLAN uses index SEARCH (no SCAN).
+        let conn = Connection::open(&cache_path).expect("open v3 db");
+        let ver: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, SHARED_CACHE_USER_VERSION);
+
+        let stored_path: String = conn
+            .query_row("SELECT db_path FROM usage_cache LIMIT 1", [], |r| r.get(0))
+            .expect("stored db_path");
+        assert_eq!(stored_path, db_str, "original path casing must be preserved");
+
+        let mut eqp = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT db_mtime_ms, db_size_bytes, wal_mtime_ms, wal_size_bytes, payload_json
+                 FROM usage_cache
+                 WHERE db_path = ?1
+                 LIMIT 1",
+            )
+            .expect("prepare EQP");
+        let plan_lines: Vec<String> = eqp
+            .query_map([db_str], |r| r.get::<_, String>(3))
+            .expect("run EQP")
+            .filter_map(|r| r.ok())
+            .collect();
+        let joined = plan_lines.join(" | ");
+        assert!(
+            joined.contains("SEARCH usage_cache USING"),
+            "expected indexed SEARCH in query plan, got: {joined}"
+        );
+        assert!(
+            !joined.contains("SCAN usage_cache"),
+            "must not fall back to full-table SCAN usage_cache, got: {joined}"
+        );
+
+        #[cfg(windows)]
+        {
+            let ddl: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_cache'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("table sql");
+            assert!(
+                ddl.to_ascii_uppercase().contains("COLLATE NOCASE"),
+                "Windows table DDL must define COLLATE NOCASE PK, got: {ddl}"
+            );
+            drop(eqp);
+            drop(conn);
+
+            let lower = db_str.to_ascii_lowercase();
+            let upper = db_str.to_ascii_uppercase();
+            assert_eq!(lookup_cached_usage(&lower).as_deref(), Some(fresh));
+            assert_eq!(lookup_cached_usage(&upper).as_deref(), Some(fresh));
+
+            // Upserting with different casing updates the existing row in place without duplicating.
+            let updated = r#"[{"id":"fresh-v3-updated","uncached":99}]"#;
+            assert!(store_cached_usage(&upper, updated));
+            let check_conn = Connection::open(&cache_path).expect("reopen v3");
+            let count: i64 = check_conn
+                .query_row("SELECT COUNT(*) FROM usage_cache", [], |r| r.get(0))
+                .expect("count");
+            assert_eq!(count, 1, "case-only variants must deduplicate on PK");
+            assert_eq!(lookup_cached_usage(db_str).as_deref(), Some(updated));
+            drop(check_conn);
+        }
+
+        #[cfg(not(windows))]
+        {
+            drop(eqp);
+            drop(conn);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pooled_conn_verifies_schema_once_and_avoids_ro_to_rw_reopen() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = release_shared_cache_conn();
+
+        let dir = make_temp_dir("pooled-rw");
+        let db_path = dir.join("pooled-conv.db");
+        fs::write(&db_path, b"pooled-bytes").expect("write db");
+        let cache_path = dir.join("shared-usage-cache-v1.db");
+        let stamp = stat_trajectory_files(&db_path).expect("stamp");
+        let db_str = db_path.to_str().unwrap();
+
+        // Seed v3 cache DB on disk, then clear pool so lookup opens it cold.
+        let init_conn = open_cache_write_conn(&cache_path).expect("seed cache");
+        drop(init_conn);
+
+        // Cold pooled lookup on existing writable cache DB opens RW directly and verifies schema once.
+        assert!(lookup_cached_row_pooled(&cache_path, db_str).is_none());
+        let handle_ptr_after_lookup = {
+            let guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            let pooled = guard.as_ref().expect("pooled conn populated");
+            assert!(pooled.writable, "writable cache DB should open RW without RO->RW churn");
+            assert!(pooled.schema_verified, "schema_verified should be cached after initial open");
+            assert!(!pooled.write_pragmas_ready);
+            unsafe { pooled.conn.handle() as usize }
+        };
+
+        // Subsequent cache-miss backfill reuses the exact same SQLite connection handle without reopen.
+        assert!(store_cached_row_pooled(
+            &cache_path,
+            db_str,
+            &stamp,
+            r#"[{"id":"p1"}]"#,
+            1_800_000_000_000,
+            false,
+        ));
+        let handle_ptr_after_store = {
+            let guard = SHARED_CACHE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            let pooled = guard.as_ref().expect("pooled conn still alive");
+            assert!(pooled.writable);
+            assert!(pooled.schema_verified);
+            assert!(pooled.write_pragmas_ready);
+            unsafe { pooled.conn.handle() as usize }
+        };
+        assert_eq!(
+            handle_ptr_after_lookup, handle_ptr_after_store,
+            "store after lookup miss must reuse existing RW connection without reopening"
+        );
+
+        let hit = lookup_cached_row_pooled(&cache_path, db_str).expect("pooled hit");
+        assert_eq!(hit.4, r#"[{"id":"p1"}]"#);
+
+        assert!(release_shared_cache_conn());
         let _ = fs::remove_dir_all(&dir);
     }
 }

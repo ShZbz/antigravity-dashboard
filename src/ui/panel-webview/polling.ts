@@ -1,6 +1,7 @@
 import type { InlineCardVisibility, PreferencesSnapshot, PreferencesUpdateInput, ThemeStyle } from '../../contracts/index.ts';
 import {
   DEFAULT_THEME_STYLE,
+  inlineCardsSignature,
   resolveFontScale,
   resolveHeaderQuotaVisible,
   resolveInlineCardVisibility,
@@ -15,10 +16,6 @@ function themeConfigSignature(theme: PanelMetricsSnapshot['theme']): string {
   const d = theme.dark;
   const l = theme.light;
   return `${theme.mode ?? ''}|${d?.primary ?? ''},${d?.background ?? ''},${d?.foregroundOverride ?? ''}|${l?.primary ?? ''},${l?.background ?? ''},${l?.foregroundOverride ?? ''}`;
-}
-
-function inlineCardsSignature(vis: InlineCardVisibility): string {
-  return `${vis.inlineShowSpeed ? '1' : '0'}${vis.inlineShowCache ? '1' : '0'}${vis.inlineShowContext ? '1' : '0'}`;
 }
 
 function parseInitialInlineCardsSig(raw: string | null): string | null {

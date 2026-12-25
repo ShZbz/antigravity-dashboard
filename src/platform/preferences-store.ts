@@ -17,7 +17,6 @@ import {
   DEFAULT_THEME_STYLE,
   FONT_SCALE_KEYS,
   INLINE_CARD_KEYS,
-  PREFERENCE_KEYS,
   resolveCostCurrency,
   resolveCostExchangeRate,
   resolveCustomModelPrices,
@@ -25,11 +24,7 @@ import {
   resolveHeaderQuotaVisible,
   resolveInlineCardVisibility,
   resolveThemeStyle,
-  validateCostPreferencesInput,
-  validateFontScaleInput,
-  validateHeaderQuotaInput,
-  validateInlineCardInput,
-  validateThemeStyleInput,
+  validatePreferencesUpdateInput,
 } from '../contracts/preferences.ts';
 import { atomicWriteJson, readJsonSafe } from '../shared/atomic-fs.ts';
 import { isErrnoCode } from '../shared/runtime-utils.ts';
@@ -38,8 +33,6 @@ import { platformPaths } from './paths.ts';
 export interface PreferencesStoreOptions {
   file?: string;
 }
-
-const PREFERENCE_KEY_SET = new Set<string>(PREFERENCE_KEYS);
 
 /**
  * Validate a UI language code against the supported locale set (`en` | `zh-CN`).
@@ -178,40 +171,8 @@ export class PreferencesStore {
    * Validate and atomically merge a partial preference update in FIFO queue order.
    */
   async set(input: PreferencesUpdateInput): Promise<PreferencesState> {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      throw new Error('Invalid preferences request');
-    }
-    const keys = Object.keys(input);
-    if (keys.length === 0 || keys.some((key) => !PREFERENCE_KEY_SET.has(key))) {
-      throw new Error('Invalid preferences request');
-    }
+    validatePreferencesUpdateInput(input);
     const hasLanguage = Object.hasOwn(input, 'language');
-    if (hasLanguage) {
-      validateLanguage(input.language);
-    }
-    if (Object.hasOwn(input, 'languageGuideDismissed') && input.languageGuideDismissed !== true) {
-      throw new Error('Invalid guide preference');
-    }
-    if (Object.hasOwn(input, 'usageGuideDismissed') && input.usageGuideDismissed !== true) {
-      throw new Error('Invalid usage guide preference');
-    }
-    if (
-      Object.hasOwn(input, 'modelTimelineEnabled') &&
-      typeof input.modelTimelineEnabled !== 'boolean'
-    ) {
-      throw new Error('Invalid timeline preference');
-    }
-    if (
-      Object.hasOwn(input, 'debugLaunchEnabled') &&
-      typeof input.debugLaunchEnabled !== 'boolean'
-    ) {
-      throw new Error('Invalid debug launch preference');
-    }
-    validateFontScaleInput(input as Record<string, unknown>);
-    validateInlineCardInput(input as Record<string, unknown>);
-    validateHeaderQuotaInput(input as Record<string, unknown>);
-    validateCostPreferencesInput(input as Record<string, unknown>);
-    validateThemeStyleInput(input as Record<string, unknown>);
 
     const operation = this.queue.then(async (): Promise<PreferencesState> => {
       const existing = await readJsonSafe<Record<string, unknown>>(this.file);

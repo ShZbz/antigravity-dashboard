@@ -299,21 +299,26 @@ export async function atomicWriteFile(
     options.createdDirs?.add(dir);
   }
 
+  let renamed = false;
   try {
     try {
       await writeTempAndRename(temp, file, data, encoding, mode, useFsync, fs);
+      renamed = true;
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT')) {
         options.createdDirs?.delete(dir);
         await mkdirFn(dir, { recursive: true });
         options.createdDirs?.add(dir);
         await writeTempAndRename(temp, file, data, encoding, mode, useFsync, fs);
+        renamed = true;
       } else {
         throw error;
       }
     }
   } finally {
-    await cleanupTempFile(temp, fs);
+    if (!renamed) {
+      await cleanupTempFile(temp, fs);
+    }
   }
 }
 
@@ -328,6 +333,40 @@ export async function atomicWriteJson(
   const payload =
     JSON.stringify(value, null, options.space) + (options.trailingNewline ? '\n' : '');
   await atomicWriteFile(file, payload, options);
+}
+
+const SYNC_WAIT_CELL = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Synchronously renames `oldPath` to `newPath`, retrying transient Win32 sharing errors
+ * (`EPERM`, `EACCES`, `EBUSY`) with short backoff waits.
+ */
+export function renameAtomicSync(
+  oldPath: string,
+  newPath: string,
+  options?: {
+    renameSync?: (from: string, to: string) => void;
+    maxAttempts?: number;
+  },
+): void {
+  const renameFn = options?.renameSync ?? renameSync;
+  if (process.platform !== 'win32') {
+    renameFn(oldPath, newPath);
+    return;
+  }
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 5);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameFn(oldPath, newPath);
+      return;
+    } catch (error) {
+      if (attempt + 1 < maxAttempts && isErrnoCode(error, 'EPERM', 'EACCES', 'EBUSY')) {
+        Atomics.wait(SYNC_WAIT_CELL, 0, 0, 2 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    }
+  }
 }
 
 function writeTempAndRenameSync(
@@ -388,25 +427,30 @@ export function atomicWriteFileSync(
     options.createdDirs?.add(dir);
   }
 
+  let renamed = false;
   try {
     try {
       writeTempAndRenameSync(temp, file, data, encoding, mode, flag, useFsync, fs);
+      renamed = true;
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT')) {
         options.createdDirs?.delete(dir);
         mkdirFn(dir, { recursive: true });
         options.createdDirs?.add(dir);
         writeTempAndRenameSync(temp, file, data, encoding, mode, flag, useFsync, fs);
+        renamed = true;
       } else {
         throw error;
       }
     }
   } finally {
-    try {
-      unlinkFn(temp);
-    } catch (error) {
-      if (!isErrnoCode(error, 'ENOENT')) {
-        // Ignore cleanup errors after main operation.
+    if (!renamed) {
+      try {
+        unlinkFn(temp);
+      } catch (error) {
+        if (!isErrnoCode(error, 'ENOENT')) {
+          // Ignore cleanup errors after main operation.
+        }
       }
     }
   }

@@ -282,6 +282,7 @@ export class DesktopUsage {
       this.lastLocalDirStamp = null;
       this.lastLocalResult = null;
       this.lastLocalScanAt = 0;
+      this.lastPersistedRawSummaries = null;
     }
     let missing = 0;
     let listed: ListedConversationSummary[] = [];
@@ -508,6 +509,44 @@ export class DesktopUsage {
     return targetScope;
   }
 
+  private writeTotalsCache(
+    value: UsageTotalsSnapshot,
+    today: string,
+    scope: string,
+    timeZone: string,
+    expectedRevision: number,
+  ): void {
+    if (!today || !scope || (!HASH_RE.test(scope) && scope !== 'all')) return;
+    if (this.ledger.revision !== expectedRevision) return;
+    const effectiveTimeZone = timeZone || this.ledger.timeZone;
+    if (effectiveTimeZone !== this.ledger.timeZone) return;
+    this.totalsCache = {
+      revision: expectedRevision,
+      today,
+      scope,
+      timeZone: effectiveTimeZone,
+      value,
+    };
+  }
+
+  syncTotalsCacheFromSummary(
+    summary: UsageSummarySnapshot,
+    scope: string,
+    expectedRevision: number,
+  ): void {
+    if (!summary || !summary.today || !scope || (!HASH_RE.test(scope) && scope !== 'all')) return;
+    if (this.ledger.revision !== expectedRevision) return;
+    const effectiveTimeZone = summary.timeZone || this.ledger.timeZone;
+    if (effectiveTimeZone !== this.ledger.timeZone) return;
+    this.writeTotalsCache(
+      buildUsageTotalsSnapshot(summary),
+      summary.today,
+      scope,
+      effectiveTimeZone,
+      expectedRevision,
+    );
+  }
+
   async totalsSnapshot(scope?: string, now: number = Date.now()): Promise<UsageTotalsSnapshot | null> {
     const effectiveScope = this.prepareSyncAndScope(scope);
     if (!effectiveScope || (!HASH_RE.test(effectiveScope) && effectiveScope !== 'all')) return null;
@@ -527,15 +566,13 @@ export class DesktopUsage {
     const value = await this.ledger.summary(effectiveScope, now);
     if (!value) return null;
     const totals = buildUsageTotalsSnapshot(value);
-    if (this.ledger.revision === startRevision) {
-      this.totalsCache = {
-        revision: startRevision,
-        today,
-        scope: effectiveScope,
-        timeZone: value.timeZone || this.ledger.timeZone,
-        value: totals,
-      };
-    }
+    this.writeTotalsCache(
+      totals,
+      value.today || today,
+      effectiveScope,
+      value.timeZone || this.ledger.timeZone,
+      startRevision,
+    );
     return totals;
   }
 
@@ -545,14 +582,8 @@ export class DesktopUsage {
     this.ledger.touchUsageActivity?.(Date.now());
     const startRevision = this.ledger.revision;
     const [value, accounts] = await Promise.all([this.ledger.summary(scope), this.ledger.getAccounts(scope)]);
-    if (value && this.ledger.revision === startRevision) {
-      this.totalsCache = {
-        revision: startRevision,
-        today: value.today,
-        scope,
-        timeZone: value.timeZone || this.ledger.timeZone,
-        value: buildUsageTotalsSnapshot(value),
-      };
+    if (value) {
+      this.syncTotalsCacheFromSummary(value, scope, startRevision);
     }
     return value
       ? {
@@ -623,6 +654,7 @@ export class DesktopUsage {
     capMap(this.fingerprints, maxEntries);
     capMap(this.snapshotStates, maxEntries);
     capMap(this.readFailures, maxEntries);
+    this.lastPersistedRawSummaries = null;
   }
 
   dispose(): void {
@@ -632,6 +664,7 @@ export class DesktopUsage {
     this.lastLocalDirStamp = null;
     this.lastLocalResult = null;
     this.lastLocalScanAt = 0;
+    this.lastPersistedRawSummaries = null;
     this.fingerprints.clear();
     this.snapshotStates.clear();
     this.fullRemaining.clear();

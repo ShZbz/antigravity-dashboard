@@ -12,7 +12,7 @@ import {
   MAX_TIMELINE_BYTES,
   MAX_TIMELINE_NODES,
   safeTimeline,
-} from './compactor.ts';
+} from './index.ts';
 
 const SCOPE = /^(?:[0-9a-f]{64}|[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})$/;
 const MAX_WRITE_CACHE_ENTRIES = 8;

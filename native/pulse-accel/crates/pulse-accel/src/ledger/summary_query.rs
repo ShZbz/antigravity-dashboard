@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,9 +22,9 @@ use crate::ledger::accounts::{
 use crate::ledger::parser::{parse_ledger_doc_bytes, LedgerParseMode, StreamedRecord};
 use crate::ledger::summary_cache::{
     allocate_persist_gen, enqueue_background_binary_persist, join_background_persist,
-    load_binary_cache, persist_binary_cache, shrink_entries_map, CachedSummarySnapshot,
-    InMemLedgerCache, SummaryEntriesMap, ASYNC_PERSIST_MIN_ENTRIES, LEDGER_CACHE_FILE,
-    LEDGER_MEM_CACHE,
+    load_binary_cache, persist_binary_cache, remove_ledger_mem_slot, shrink_entries_map,
+    upsert_ledger_mem_slot, CachedSummarySnapshot, InMemLedgerCache, SummaryEntriesMap,
+    ASYNC_PERSIST_MIN_ENTRIES, LEDGER_CACHE_FILE, LEDGER_MEM_CACHE,
 };
 use crate::ledger::types::{
     date_ymd_hour_from_tz, deserialize_known_accounts, is_ledger_file_name, nn_i64, opt_non_empty,
@@ -302,6 +303,138 @@ fn compute_summary_snapshot_sig(query: &LedgerSummaryQuery) -> [u8; 32] {
     h.finalize().into()
 }
 
+fn find_updated_at_range(out_json: &str, updated_at: &str, source: &str) -> Option<Range<usize>> {
+    let source_json = serde_json::to_string(source).ok()?;
+    let prefix = ",\"updatedAt\":\"";
+    let mid = "\",\"source\":";
+    let suffix_len = mid.len() + source_json.len() + 1;
+    let total_tail_len = prefix.len() + updated_at.len() + suffix_len;
+    if out_json.len() < total_tail_len {
+        return None;
+    }
+    let tail_start = out_json.len() - total_tail_len;
+    let tail = out_json.get(tail_start..)?;
+    if !tail.starts_with(prefix) {
+        return None;
+    }
+    let value_start = tail_start + prefix.len();
+    let value_end = value_start + updated_at.len();
+    if out_json.get(value_start..value_end) != Some(updated_at) {
+        return None;
+    }
+    let after_value = out_json.get(value_end..)?;
+    if !after_value.starts_with(mid)
+        || !after_value.ends_with('}')
+        || after_value.get(mid.len()..after_value.len() - 1) != Some(source_json.as_str())
+    {
+        return None;
+    }
+    Some(value_start..value_end)
+}
+
+fn render_hot_snapshot(snap: &CachedSummarySnapshot, updated_at: &str) -> Option<String> {
+    let range = &snap.updated_at_range;
+    if range.end > snap.output_json.len()
+        || !snap.output_json.is_char_boundary(range.start)
+        || !snap.output_json.is_char_boundary(range.end)
+    {
+        return None;
+    }
+    if !updated_at
+        .bytes()
+        .all(|b| b.is_ascii() && b >= 0x20 && b != b'"' && b != b'\\')
+    {
+        return None;
+    }
+    let mut out = snap.output_json.clone();
+    out.replace_range(range.clone(), updated_at);
+    Some(out)
+}
+
+enum MemCacheHit {
+    Snapshot(String),
+    Entries(Arc<SummaryEntriesMap>, Vec<String>, Vec<String>, u64),
+    SoftReleasedNoSnapshot,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_mem_cache_hit<F>(
+    c: &InMemLedgerCache,
+    scanned_scopes: &[(String, Vec<ScannedLedgerFile>)],
+    scope_allowed: &F,
+    stamps_valid: bool,
+    snapshot_sig: &[u8; 32],
+    accounts_stamp: (Option<i128>, Option<u64>),
+    ownership_stamp: (Option<i128>, Option<u64>),
+    all_scopes: &[String],
+    updated_at: &str,
+) -> MemCacheHit
+where
+    F: Fn(&str) -> bool,
+{
+    let (needs_retain, all_files_match) = if c.soft_released {
+        let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
+        let files_ok = scanned_scopes.iter().all(|(s, files)| {
+            let stamp_map = c.file_stamps.get(s.as_str());
+            let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
+            expected_len == files.len()
+                && files.iter().all(|f| {
+                    !f.is_dirty
+                        && stamp_map.and_then(|m| m.get(f.name.as_str()))
+                            == Some(&(f.mtime_ns, f.file_size))
+                })
+        });
+        (retain, files_ok)
+    } else {
+        let retain = c.entries.keys().any(|&s_idx| {
+            c.scope_pool
+                .get(s_idx as usize)
+                .is_none_or(|s| !scope_allowed(s))
+        });
+        let files_ok = scanned_scopes.iter().all(|(s, files)| {
+            let scope_entries = c
+                .scope_pool
+                .iter()
+                .position(|x| x == s)
+                .and_then(|idx| c.entries.get(&(idx as u16)));
+            let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
+            expected_len == files.len()
+                && files.iter().all(|f| {
+                    !f.is_dirty
+                        && scope_entries
+                            .and_then(|m| m.get(f.name.as_str()))
+                            .is_some_and(|e| e.mtime_ns == f.mtime_ns && e.file_size == f.file_size)
+                })
+        });
+        (retain, files_ok)
+    };
+
+    if !needs_retain && all_files_match && stamps_valid {
+        if let Some(snap) = c.last_snapshot.as_ref() {
+            if snap.snapshot_sig == *snapshot_sig
+                && snap.accounts_stamp == accounts_stamp
+                && snap.ownership_stamp == ownership_stamp
+                && snap.all_scopes == all_scopes
+            {
+                if let Some(json) = render_hot_snapshot(snap, updated_at) {
+                    return MemCacheHit::Snapshot(json);
+                }
+            }
+        }
+    }
+
+    if !c.soft_released {
+        MemCacheHit::Entries(
+            Arc::clone(&c.entries),
+            c.model_pool.clone(),
+            c.scope_pool.clone(),
+            c.persist_gen,
+        )
+    } else {
+        MemCacheHit::SoftReleasedNoSnapshot
+    }
+}
+
 pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     let query: LedgerSummaryQuery = serde_json::from_str(query_json).ok()?;
     if query.directory.is_empty()
@@ -430,85 +563,41 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         let mut need_join_pending = false;
         {
             let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(c) = guard.as_mut() {
-                if c.directory == query.directory {
-                    let mut stamp_matches =
-                        c.bin_mtime_ns == bin_mtime_ns && c.bin_size == bin_size;
-                    if !stamp_matches && c.persist_pending {
-                        need_join_pending = true;
-                    } else if !stamp_matches && c.persist_gen > 0 {
-                        // Worker may have finished writing right between our initial stat and lock.
-                        let (re_mtime, re_size) = read_cache_file_stamp(&cache_path);
-                        if c.bin_mtime_ns == re_mtime && c.bin_size == re_size {
-                            bin_mtime_ns = re_mtime;
-                            bin_size = re_size;
-                            bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
-                            stamp_matches = true;
-                        }
+            if let Some(idx) = guard.iter().position(|c| c.directory == query.directory) {
+                let mut stamp_matches =
+                    guard[idx].bin_mtime_ns == bin_mtime_ns && guard[idx].bin_size == bin_size;
+                if !stamp_matches && guard[idx].persist_pending {
+                    need_join_pending = true;
+                } else if !stamp_matches && guard[idx].persist_gen > 0 {
+                    // Worker may have finished writing right between our initial stat and lock.
+                    let (re_mtime, re_size) = read_cache_file_stamp(&cache_path);
+                    if guard[idx].bin_mtime_ns == re_mtime && guard[idx].bin_size == re_size {
+                        bin_mtime_ns = re_mtime;
+                        bin_size = re_size;
+                        bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
+                        stamp_matches = true;
                     }
+                }
 
-                    if stamp_matches {
-                        let (needs_retain, all_files_match) = if c.soft_released {
-                            let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
-                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                                let stamp_map = c.file_stamps.get(s.as_str());
-                                let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
-                                expected_len == files.len()
-                                    && files.iter().all(|f| {
-                                        !f.is_dirty
-                                            && stamp_map.and_then(|m| m.get(f.name.as_str()))
-                                                == Some(&(f.mtime_ns, f.file_size))
-                                    })
-                            });
-                            (retain, files_ok)
-                        } else {
-                            let retain = c.entries.keys().any(|&s_idx| {
-                                c.scope_pool
-                                    .get(s_idx as usize)
-                                    .is_none_or(|s| !scope_allowed(s))
-                            });
-                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                                let scope_entries = c
-                                    .scope_pool
-                                    .iter()
-                                    .position(|x| x == s)
-                                    .and_then(|idx| c.entries.get(&(idx as u16)));
-                                let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
-                                expected_len == files.len()
-                                    && files.iter().all(|f| {
-                                        !f.is_dirty
-                                            && scope_entries
-                                                .and_then(|m| m.get(f.name.as_str()))
-                                                .is_some_and(|e| {
-                                                    e.mtime_ns == f.mtime_ns
-                                                        && e.file_size == f.file_size
-                                                })
-                                    })
-                            });
-                            (retain, files_ok)
-                        };
-
-                        if !needs_retain && all_files_match && stamps_valid {
-                            if let Some(snap) = c.last_snapshot.as_mut() {
-                                if snap.snapshot_sig == snapshot_sig
-                                    && snap.accounts_stamp == accounts_stamp
-                                    && snap.ownership_stamp == ownership_stamp
-                                    && snap.all_scopes == all_scopes
-                                {
-                                    snap.snapshot.updated_at = updated_at;
-                                    return serde_json::to_string(&snap.snapshot).ok();
-                                }
-                            }
+                if stamp_matches {
+                    guard[idx..].rotate_left(1);
+                    let c = guard.last().unwrap();
+                    match check_mem_cache_hit(
+                        c,
+                        &scanned_scopes,
+                        &scope_allowed,
+                        stamps_valid,
+                        &snapshot_sig,
+                        accounts_stamp,
+                        ownership_stamp,
+                        &all_scopes,
+                        &updated_at,
+                    ) {
+                        MemCacheHit::Snapshot(json) => return Some(json),
+                        MemCacheHit::Entries(arc, mpool, spool, pgen) => {
+                            hot_mem = Some((arc, mpool, spool, pgen));
                         }
-
-                        if !c.soft_released {
-                            hot_mem = Some((
-                                Arc::clone(&c.entries),
-                                c.model_pool.clone(),
-                                c.scope_pool.clone(),
-                                c.persist_gen,
-                            ));
-                        }
+                        MemCacheHit::SoftReleasedNoSnapshot => {}
                     }
                 }
             }
@@ -522,72 +611,29 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             bin_stamp_valid = bin_size.is_none() || bin_mtime_ns.is_some();
             if bin_stamp_valid {
                 let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(c) = guard.as_mut() {
-                    if c.directory == query.directory
+                if let Some(idx) = guard.iter().position(|c| {
+                    c.directory == query.directory
                         && c.bin_mtime_ns == bin_mtime_ns
                         && c.bin_size == bin_size
-                    {
-                        let (needs_retain, all_files_match) = if c.soft_released {
-                            let retain = c.file_stamps.keys().any(|s| !scope_allowed(s));
-                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                                let stamp_map = c.file_stamps.get(s.as_str());
-                                let expected_len = stamp_map.map(|m| m.len()).unwrap_or(0);
-                                expected_len == files.len()
-                                    && files.iter().all(|f| {
-                                        !f.is_dirty
-                                            && stamp_map.and_then(|m| m.get(f.name.as_str()))
-                                                == Some(&(f.mtime_ns, f.file_size))
-                                    })
-                            });
-                            (retain, files_ok)
-                        } else {
-                            let retain = c.entries.keys().any(|&s_idx| {
-                                c.scope_pool
-                                    .get(s_idx as usize)
-                                    .is_none_or(|s| !scope_allowed(s))
-                            });
-                            let files_ok = scanned_scopes.iter().all(|(s, files)| {
-                                let scope_entries = c
-                                    .scope_pool
-                                    .iter()
-                                    .position(|x| x == s)
-                                    .and_then(|idx| c.entries.get(&(idx as u16)));
-                                let expected_len = scope_entries.map(|m| m.len()).unwrap_or(0);
-                                expected_len == files.len()
-                                    && files.iter().all(|f| {
-                                        !f.is_dirty
-                                            && scope_entries
-                                                .and_then(|m| m.get(f.name.as_str()))
-                                                .is_some_and(|e| {
-                                                    e.mtime_ns == f.mtime_ns
-                                                        && e.file_size == f.file_size
-                                                })
-                                    })
-                            });
-                            (retain, files_ok)
-                        };
-
-                        if !needs_retain && all_files_match && stamps_valid {
-                            if let Some(snap) = c.last_snapshot.as_mut() {
-                                if snap.snapshot_sig == snapshot_sig
-                                    && snap.accounts_stamp == accounts_stamp
-                                    && snap.ownership_stamp == ownership_stamp
-                                    && snap.all_scopes == all_scopes
-                                {
-                                    snap.snapshot.updated_at = updated_at;
-                                    return serde_json::to_string(&snap.snapshot).ok();
-                                }
-                            }
+                }) {
+                    guard[idx..].rotate_left(1);
+                    let c = guard.last().unwrap();
+                    match check_mem_cache_hit(
+                        c,
+                        &scanned_scopes,
+                        &scope_allowed,
+                        stamps_valid,
+                        &snapshot_sig,
+                        accounts_stamp,
+                        ownership_stamp,
+                        &all_scopes,
+                        &updated_at,
+                    ) {
+                        MemCacheHit::Snapshot(json) => return Some(json),
+                        MemCacheHit::Entries(arc, mpool, spool, pgen) => {
+                            hot_mem = Some((arc, mpool, spool, pgen));
                         }
-
-                        if !c.soft_released {
-                            hot_mem = Some((
-                                Arc::clone(&c.entries),
-                                c.model_pool.clone(),
-                                c.scope_pool.clone(),
-                                c.persist_gen,
-                            ));
-                        }
+                        MemCacheHit::SoftReleasedNoSnapshot => {}
                     }
                 }
             }
@@ -748,19 +794,22 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             let persist_gen = allocate_persist_gen();
             {
                 let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = Some(InMemLedgerCache {
-                    directory: query.directory.clone(),
-                    bin_mtime_ns,
-                    bin_size,
-                    model_pool: model_pool.clone(),
-                    scope_pool: scope_pool.clone(),
-                    entries: Arc::clone(&cache_arc),
-                    file_stamps: HashMap::new(),
-                    soft_released: false,
-                    last_snapshot: None,
-                    persist_gen,
-                    persist_pending: true,
-                });
+                upsert_ledger_mem_slot(
+                    &mut guard,
+                    InMemLedgerCache {
+                        directory: query.directory.clone(),
+                        bin_mtime_ns,
+                        bin_size,
+                        model_pool: model_pool.clone(),
+                        scope_pool: scope_pool.clone(),
+                        entries: Arc::clone(&cache_arc),
+                        file_stamps: HashMap::new(),
+                        soft_released: false,
+                        last_snapshot: None,
+                        persist_gen,
+                        persist_pending: true,
+                    },
+                );
             }
             enqueue_background_binary_persist(
                 persist_gen,
@@ -777,10 +826,34 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             let ok = persisted && (new_size.is_none() || new_mtime_ns.is_some());
             let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if ok {
-                *guard = Some(InMemLedgerCache {
+                upsert_ledger_mem_slot(
+                    &mut guard,
+                    InMemLedgerCache {
+                        directory: query.directory.clone(),
+                        bin_mtime_ns: new_mtime_ns,
+                        bin_size: new_size,
+                        model_pool: model_pool.clone(),
+                        scope_pool: scope_pool.clone(),
+                        entries: Arc::clone(&cache_arc),
+                        file_stamps: HashMap::new(),
+                        soft_released: false,
+                        last_snapshot: None,
+                        persist_gen: 0,
+                        persist_pending: false,
+                    },
+                );
+            } else {
+                remove_ledger_mem_slot(&mut guard, &query.directory);
+            }
+            (ok, new_mtime_ns, new_size, 0)
+        } else if !was_mem_hit && bin_stamp_valid {
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            upsert_ledger_mem_slot(
+                &mut guard,
+                InMemLedgerCache {
                     directory: query.directory.clone(),
-                    bin_mtime_ns: new_mtime_ns,
-                    bin_size: new_size,
+                    bin_mtime_ns,
+                    bin_size,
                     model_pool: model_pool.clone(),
                     scope_pool: scope_pool.clone(),
                     entries: Arc::clone(&cache_arc),
@@ -789,29 +862,8 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
                     last_snapshot: None,
                     persist_gen: 0,
                     persist_pending: false,
-                });
-            } else if guard
-                .as_ref()
-                .is_some_and(|c| c.directory == query.directory)
-            {
-                *guard = None;
-            }
-            (ok, new_mtime_ns, new_size, 0)
-        } else if !was_mem_hit && bin_stamp_valid {
-            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(InMemLedgerCache {
-                directory: query.directory.clone(),
-                bin_mtime_ns,
-                bin_size,
-                model_pool: model_pool.clone(),
-                scope_pool: scope_pool.clone(),
-                entries: Arc::clone(&cache_arc),
-                file_stamps: HashMap::new(),
-                soft_released: false,
-                last_snapshot: None,
-                persist_gen: 0,
-                persist_pending: false,
-            });
+                },
+            );
             (true, bin_mtime_ns, bin_size, 0)
         } else {
             (bin_stamp_valid, bin_mtime_ns, bin_size, mem_persist_gen)
@@ -1112,6 +1164,10 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         }
     }
 
+    let has_multi_user = seen_vec
+        .first()
+        .is_some_and(|f| seen_vec.iter().any(|a| a.user_key != f.user_key));
+
     let mut daily: BTreeMap<u32, UsageDayBucketOut> = BTreeMap::new();
     let mut models_set: HashSet<u16> = HashSet::new();
     let mut users_order: Vec<String> = Vec::new();
@@ -1231,59 +1287,71 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         ub.output = ub.output.saturating_add(nn_i64(r.output));
         ub.total = ub.total.saturating_add(token_sum);
         ub.requests += 1;
-        let umb = if let Some(existing) = ub.models.get_mut(model_name) {
-            existing
-        } else {
-            ub.models
-                .entry(model_name.to_string())
-                .or_insert(UsageBucketCountsOut {
-                    uncached: 0,
-                    cache_read: 0,
-                    cache_write: 0,
-                    output: 0,
-                    total: 0,
-                    requests: 0,
-                })
-        };
-        umb.uncached = umb.uncached.saturating_add(nn_i64(r.uncached));
-        umb.cache_read = umb.cache_read.saturating_add(nn_i64(r.cache_read));
-        umb.cache_write = umb.cache_write.saturating_add(nn_i64(r.cache_write));
-        umb.output = umb.output.saturating_add(nn_i64(r.output));
-        umb.total = umb.total.saturating_add(token_sum);
-        umb.requests += 1;
+        if has_multi_user {
+            let umb = if let Some(existing) = ub.models.get_mut(model_name) {
+                existing
+            } else {
+                ub.models
+                    .entry(model_name.to_string())
+                    .or_insert(UsageBucketCountsOut {
+                        uncached: 0,
+                        cache_read: 0,
+                        cache_write: 0,
+                        output: 0,
+                        total: 0,
+                        requests: 0,
+                    })
+            };
+            umb.uncached = umb.uncached.saturating_add(nn_i64(r.uncached));
+            umb.cache_read = umb.cache_read.saturating_add(nn_i64(r.cache_read));
+            umb.cache_write = umb.cache_write.saturating_add(nn_i64(r.cache_write));
+            umb.output = umb.output.saturating_add(nn_i64(r.output));
+            umb.total = umb.total.saturating_add(token_sum);
+            umb.requests += 1;
+        }
     }
 
     let mut days: Vec<UsageDayBucketOut> = daily.into_values().collect();
+    let mut today_hours = [0_i64; 24];
+    let mut today_hour_requests = [0_i64; 24];
+    let mut today_hour_models: BTreeMap<u8, BTreeMap<String, UsageBucketCountsOut>> =
+        BTreeMap::new();
+    let mut users_summary: BTreeMap<String, UsageUserBucketOut> = BTreeMap::new();
+    let mut today_tokens: i64 = 0;
+    let mut week_tokens: i64 = 0;
+    let mut month_tokens: i64 = 0;
+    let mut total_tokens: i64 = 0;
+
     for day in &mut days {
-        if day.users.len() <= 1 {
+        if has_multi_user && day.users.len() <= 1 {
             for u_data in day.users.values_mut() {
                 u_data.models.clear();
             }
         }
-    }
-    let day_total = |d: &UsageDayBucketOut| -> i64 {
-        d.models
+        let d_total = day
+            .models
             .values()
-            .fold(0_i64, |acc, b| acc.saturating_add(b.total))
-    };
-    let today_hours = days
-        .iter()
-        .find(|d| d.date == query.today)
-        .map(|d| d.hours)
-        .unwrap_or([0; 24]);
-    let today_hour_requests = days
-        .iter()
-        .find(|d| d.date == query.today)
-        .map(|d| d.hour_requests)
-        .unwrap_or([0; 24]);
-    let today_hour_models = days
-        .iter()
-        .find(|d| d.date == query.today)
-        .map(|d| d.hour_models.clone())
-        .unwrap_or_default();
+            .fold(0_i64, |acc, b| acc.saturating_add(b.total));
+        total_tokens = total_tokens.saturating_add(d_total);
 
-    let mut users_summary: BTreeMap<String, UsageUserBucketOut> = BTreeMap::new();
-    for day in &days {
+        if day.date == query.today {
+            today_hours = day.hours;
+            today_hour_requests = day.hour_requests;
+            today_hour_models = day.hour_models.clone();
+            today_tokens = today_tokens.saturating_add(d_total);
+        }
+        if day.date.as_str() >= week_start_str.as_str()
+            && day.date.as_str() <= query.today.as_str()
+        {
+            week_tokens = week_tokens.saturating_add(d_total);
+        }
+        if day.date.len() >= 7
+            && &day.date[..7] == month_prefix
+            && day.date.as_str() <= query.today.as_str()
+        {
+            month_tokens = month_tokens.saturating_add(d_total);
+        }
+
         for (u_key, u_data) in &day.users {
             let target = if let Some(existing) = users_summary.get_mut(u_key.as_str()) {
                 existing
@@ -1311,6 +1379,8 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
             target.requests += u_data.requests;
         }
     }
+    total_tokens = total_tokens.saturating_add(unknown_tokens);
+    let first_date = days.first().map(|d| d.date.clone());
 
     let mut user_meta: BTreeMap<String, UsageUserMetaOut> = BTreeMap::new();
     for k in &users_order {
@@ -1352,34 +1422,6 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
         .collect();
     models.sort();
 
-    let today_tokens: i64 = days
-        .iter()
-        .filter(|d| d.date == query.today)
-        .map(day_total)
-        .fold(0_i64, |acc, v| acc.saturating_add(v));
-    let week_tokens: i64 = days
-        .iter()
-        .filter(|d| {
-            d.date.as_str() >= week_start_str.as_str() && d.date.as_str() <= query.today.as_str()
-        })
-        .map(day_total)
-        .fold(0_i64, |acc, v| acc.saturating_add(v));
-    let month_tokens: i64 = days
-        .iter()
-        .filter(|d| {
-            d.date.len() >= 7
-                && &d.date[..7] == month_prefix
-                && d.date.as_str() <= query.today.as_str()
-        })
-        .map(day_total)
-        .fold(0_i64, |acc, v| acc.saturating_add(v));
-    let total_tokens: i64 = days
-        .iter()
-        .map(day_total)
-        .fold(0_i64, |acc, v| acc.saturating_add(v))
-        .saturating_add(unknown_tokens);
-    let first_date = days.first().map(|d| d.date.clone());
-
     manual_entries.sort_by(|a, b| b.ts_sort.total_cmp(&a.ts_sort));
 
     let snapshot = UsageSummarySnapshotOut {
@@ -1412,21 +1454,26 @@ pub fn query_usage_ledger_summary_json(query_json: &str) -> Option<String> {
     };
 
     let out_json = serde_json::to_string(&snapshot).ok()?;
+    let updated_at_range =
+        find_updated_at_range(&out_json, &snapshot.updated_at, &snapshot.source);
+    drop(snapshot);
 
     if cache_ok_for_mem && stamps_valid {
-        let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_mut() {
-            if c.directory == query.directory
-                && ((c.bin_mtime_ns == final_bin_mtime_ns && c.bin_size == final_bin_size)
-                    || (final_persist_gen != 0 && c.persist_gen == final_persist_gen))
-            {
-                c.last_snapshot = Some(CachedSummarySnapshot {
-                    snapshot_sig,
-                    accounts_stamp,
-                    ownership_stamp,
-                    all_scopes,
-                    snapshot,
-                });
+        if let Some(updated_at_range) = updated_at_range {
+            let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = guard.iter_mut().find(|c| c.directory == query.directory) {
+                if (c.bin_mtime_ns == final_bin_mtime_ns && c.bin_size == final_bin_size)
+                    || (final_persist_gen != 0 && c.persist_gen == final_persist_gen)
+                {
+                    c.last_snapshot = Some(CachedSummarySnapshot {
+                        snapshot_sig,
+                        accounts_stamp,
+                        ownership_stamp,
+                        all_scopes,
+                        output_json: out_json.clone(),
+                        updated_at_range,
+                    });
+                }
             }
         }
     }

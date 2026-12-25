@@ -17,10 +17,12 @@ import type {
   UsageAccountInfo,
   UsageSummarySnapshot,
 } from '../../contracts/index.ts';
+import { PULSE_IPC_TOKEN_HEADER } from '../../contracts/ipc.ts';
 import { formatPreferenceError } from '../../contracts/preferences.ts';
+import { toPlainAccounts } from '../../shared/account-order.ts';
 import { errorMessage, SHA256_HEX_RE } from '../../shared/runtime-utils.ts';
 
-export const PULSE_IPC_TOKEN_HEADER = 'x-pulse-token';
+export { PULSE_IPC_TOKEN_HEADER, toPlainAccounts };
 const DEFAULT_MAX_BODY_BYTES = 65_536;
 const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i;
 
@@ -94,17 +96,6 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
-}
-
-export function toPlainAccounts(raw: readonly UsageAccountInfo[] | null | undefined): UsageAccountInfo[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((item) => ({
-    id: item.id,
-    name: item.name,
-    ...(item.email !== undefined ? { email: item.email } : {}),
-    ...(item.primary !== undefined ? { primary: item.primary } : {}),
-    active: Boolean(item.active),
-  }));
 }
 
 function tokensEqual(provided: string, expected: string): boolean {

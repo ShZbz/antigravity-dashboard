@@ -74,6 +74,13 @@ export function resolveInlineCardVisibility(
 }
 
 /**
+ * Compact 3-bit signature (`"000"`..`"111"`) for bottom-bar inline card visibility state.
+ */
+export function inlineCardsSignature(vis: InlineCardVisibility): string {
+  return `${vis.inlineShowSpeed ? '1' : '0'}${vis.inlineShowCache ? '1' : '0'}${vis.inlineShowContext ? '1' : '0'}`;
+}
+
+/**
  * Validate any inline card visibility keys present on a partial preference payload.
  */
 export function validateInlineCardInput(input: Record<string, unknown>): void {
@@ -338,6 +345,58 @@ export const PREFERENCE_KEYS = [
 ] as const;
 
 export type PreferenceKey = (typeof PREFERENCE_KEYS)[number];
+
+const PREFERENCE_KEY_SET = new Set<string>(PREFERENCE_KEYS);
+
+export interface ValidatePreferencesUpdateOptions {
+  /** When `true`, an empty `{}` object is permitted (used by bridge endpoints where `{}` denotes a read). */
+  allowEmpty?: boolean;
+}
+
+/**
+ * Validate a partial preferences update payload against all whitelisted keys and value constraints,
+ * including `themeStyle`.
+ */
+export function validatePreferencesUpdateInput(
+  value: unknown,
+  options?: ValidatePreferencesUpdateOptions,
+): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid preferences request');
+  }
+  const input = value as Record<string, unknown>;
+  const keys = Object.keys(input);
+  if ((!options?.allowEmpty && keys.length === 0) || keys.some((key) => !PREFERENCE_KEY_SET.has(key))) {
+    throw new Error('Invalid preferences request');
+  }
+  if (Object.hasOwn(input, 'language') && input.language !== 'en' && input.language !== 'zh-CN') {
+    throw new Error('Invalid language preference');
+  }
+  if (Object.hasOwn(input, 'languageGuideDismissed') && input.languageGuideDismissed !== true) {
+    throw new Error('Invalid guide preference');
+  }
+  if (Object.hasOwn(input, 'usageGuideDismissed') && input.usageGuideDismissed !== true) {
+    throw new Error('Invalid usage guide preference');
+  }
+  if (
+    Object.hasOwn(input, 'modelTimelineEnabled') &&
+    typeof input.modelTimelineEnabled !== 'boolean'
+  ) {
+    throw new Error('Invalid timeline preference');
+  }
+  if (
+    Object.hasOwn(input, 'debugLaunchEnabled') &&
+    typeof input.debugLaunchEnabled !== 'boolean'
+  ) {
+    throw new Error('Invalid debug launch preference');
+  }
+  validateFontScaleInput(input);
+  validateInlineCardInput(input);
+  validateHeaderQuotaInput(input);
+  validateCostPreferencesInput(input);
+  validateThemeStyleInput(input);
+  return input;
+}
 
 /**
  * Persisted and runtime preferences state.

@@ -517,3 +517,29 @@ test('listKnownPricingModels orders unpriced ledger -> priced ledger -> custom -
   // All 21 builtins + 1 unpriced ledger + 1 custom-only = 23 unique rows
   assert.equal(list.length, 23);
 });
+
+test('normalizeModelNameBase enforces stripLite boundary and customModelPricesSignature is deterministic', async (t) => {
+  const pricing = await loadPricingModule(t);
+  if (!pricing) return;
+
+  assert.equal(pricing.normalizeModelNameBase('Gemini 3.5 Flash (Lite)', { stripLite: false }), 'Gemini 3.5 Flash (Lite)');
+  assert.equal(pricing.normalizeModelNameBase('Gemini 3.5 Flash (Lite)', { stripLite: true }), 'Gemini 3.5 Flash');
+  assert.equal(pricing.normalizeModelNameBase('gemini-3.5-flash-lite', { stripLite: false }), 'Gemini 3.5 Flash Lite');
+  assert.equal(pricing.normalizeModelNameBase('gemini-3.5-flash-lite', { stripLite: true }), 'Gemini 3.5 Flash Lite');
+  assert.equal(pricing.normalizeModelNameBase('Orchestrator (Argon)', { stripLite: true }), 'Orchestrator (Argon)');
+  assert.equal(pricing.normalizeModelNameBase('Gemini 4 Carbon (High)', { stripLite: true }), 'Gemini Carbon');
+
+  assert.equal(pricing.customModelPricesSignature(null), '');
+  assert.equal(pricing.customModelPricesSignature(undefined), '');
+  assert.equal(pricing.customModelPricesSignature({}), '');
+  const sigA = pricing.customModelPricesSignature({
+    'Model B': { input: 2, cacheRead: 0.2, cacheWrite: 2, output: 10 },
+    'Model A': { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 5 },
+  });
+  const sigB = pricing.customModelPricesSignature({
+    'Model A': { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 5 },
+    'Model B': { input: 2, cacheRead: 0.2, cacheWrite: 2, output: 10 },
+  });
+  assert.equal(sigA, sigB);
+  assert.equal(sigA, 'Model A:1,0.1,1,5|Model B:2,0.2,2,10');
+});

@@ -13,15 +13,15 @@ import type {
   SwitchAccountResponse,
   UsageSummarySnapshot,
 } from '../../contracts/index.ts';
-import { getDebugLaunchStatus } from '../../lifecycle/debug-launch.ts';
+import type { DebugLaunchStatus } from '../../lifecycle/debug-launch.ts';
 import { discoverDevToolsTargets } from '../../platform/devtools.ts';
 import { platformPaths, type PlatformPaths } from '../../platform/paths.ts';
 import type { SidecarOwner } from '../../platform/sidecar-owner.ts';
-import { sortUsageUserKeys } from '../../shared/account-order.ts';
-import { SHA256_HEX_RE, sha256Hex } from '../../shared/runtime-utils.ts';
+import { sortUsageUserKeys, toPlainAccounts } from '../../shared/account-order.ts';
 import { RuntimeUi, type RuntimePreferencesBridge } from '../../ui/runtime-ui/index.ts';
 import { readHostPrivacy, readHostTheme } from '../../ui/theme/host-theme.ts';
 import { AntigravityClient } from '../client/index.ts';
+import { createLocalIdentityResolver } from '../identity.ts';
 import type { LazyVertexController } from '../lazy-vertex.ts';
 import {
   DesktopUsage,
@@ -40,67 +40,68 @@ export type PanelMetricsRequestInput = MetricsRequestInput & { includeUsage?: bo
 
 const DEBUG_LAUNCH_CACHE_TTL_MS = 30_000;
 
+type DebugLaunchModule = typeof import('../../lifecycle/debug-launch.ts');
+
+let debugLaunchModulePromise: Promise<DebugLaunchModule> | null = null;
+
+export function loadDebugLaunchModule(): Promise<DebugLaunchModule> {
+  if (!debugLaunchModulePromise) {
+    debugLaunchModulePromise = import('../../lifecycle/debug-launch.ts').catch((error) => {
+      debugLaunchModulePromise = null;
+      throw error;
+    });
+  }
+  return debugLaunchModulePromise;
+}
+
+const DEFAULT_DEBUG_LAUNCH_STATUS: DebugLaunchStatus = {
+  enabled: false,
+  configured: false,
+  platform: process.platform,
+  launcherPath: null,
+  exeFound: false,
+};
+
 export interface DebugLaunchCache {
-  get: () => ReturnType<typeof getDebugLaunchStatus>;
+  get: () => DebugLaunchStatus | Promise<DebugLaunchStatus>;
   invalidate: () => void;
 }
 
 export function createDebugLaunchCache(): DebugLaunchCache {
-  let cache: { value: ReturnType<typeof getDebugLaunchStatus>; at: number } | null = null;
+  let cache: { value: DebugLaunchStatus; at: number } | null = null;
+  let pending: Promise<DebugLaunchStatus> | null = null;
+  let generation = 0;
+
   return {
     get: () => {
       const now = Date.now();
       if (cache && now - cache.at < DEBUG_LAUNCH_CACHE_TTL_MS) return cache.value;
-      const value = getDebugLaunchStatus();
-      cache = { value, at: now };
-      return value;
+      if (pending) return pending;
+      const gen = generation;
+      const req = loadDebugLaunchModule()
+        .then((mod) => {
+          const value = mod.getDebugLaunchStatus();
+          if (gen === generation) {
+            cache = { value, at: Date.now() };
+          }
+          return value;
+        })
+        .catch(() => ({ ...DEFAULT_DEBUG_LAUNCH_STATUS }))
+        .finally(() => {
+          if (pending === req) pending = null;
+        });
+      pending = req;
+      return req;
     },
     invalidate: () => {
+      generation += 1;
       cache = null;
+      pending = null;
     },
   };
 }
 
-export function createLocalIdentityResolver(
-  ledger: UsageLedger,
-  profileKey: string,
-  isVertex = false,
-): (recentConversationIds: readonly string[]) => Promise<string | null> {
-  return async (recentConversationIds: readonly string[]): Promise<string | null> => {
-    const [explicitSelected, meta, ownership, dirs] = await Promise.all([
-      ledger.getActiveLocalAccount().catch(() => null),
-      ledger.accountsMeta().catch(() => ({} as Record<string, { primary?: boolean; updatedAt?: unknown }>)),
-      ledger.ownership().catch(() => ({} as Record<string, string>)),
-      ledger.scopeDirectories().catch(() => [] as string[]),
-    ]);
-    if (explicitSelected && SHA256_HEX_RE.test(explicitSelected)) {
-      return explicitSelected;
-    }
-    const known = new Set<string>([
-      ...Object.keys(meta).filter((k) => SHA256_HEX_RE.test(k)),
-      ...dirs.filter((k) => SHA256_HEX_RE.test(k)),
-    ]);
-    for (const cid of recentConversationIds) {
-      const owner = ownership[String(cid || '').toLowerCase()];
-      if (owner && SHA256_HEX_RE.test(owner) && (known.size === 0 || known.has(owner))) {
-        return owner;
-      }
-    }
-    const metaEntries = Object.entries(meta).filter(([k]) => SHA256_HEX_RE.test(k));
-    const primary = metaEntries.find(([, info]) => info?.primary === true);
-    if (primary) return primary[0];
-    const newest = [...metaEntries].sort((a, b) => {
-      const ta = typeof a[1]?.updatedAt === 'string' ? Date.parse(a[1].updatedAt) || 0 : 0;
-      const tb = typeof b[1]?.updatedAt === 'string' ? Date.parse(b[1].updatedAt) || 0 : 0;
-      return tb - ta;
-    })[0];
-    if (newest) return newest[0];
-    const firstDir = dirs.find((k) => SHA256_HEX_RE.test(k));
-    if (firstDir) return firstDir;
-    const prefix = isVertex ? 'vertex:' : 'local:';
-    return sha256Hex(`${prefix}${profileKey}`);
-  };
-}
+export { createLocalIdentityResolver };
 
 export function createRuntimeSettingsReader(
   settingsFile: string,
@@ -148,22 +149,8 @@ export async function buildLightweightUsageSnapshot(params: {
     ledger.getActiveLocalAccount().catch(() => null),
   ]);
   if (!raw) return null;
-  if (ledger.revision === startRevision) {
-    usage.totalsCache = {
-      revision: startRevision,
-      today: raw.today,
-      scope: effectiveScope,
-      timeZone: raw.timeZone || ledger.timeZone,
-      value: { todayTokens: raw.todayTokens, monthTokens: raw.monthTokens },
-    };
-  }
-  const accounts = accountsRaw.map((item) => ({
-    id: item.id,
-    name: item.name,
-    ...(item.email !== undefined ? { email: item.email } : {}),
-    ...(item.primary !== undefined ? { primary: item.primary } : {}),
-    active: Boolean(item.active),
-  }));
+  usage.syncTotalsCacheFromSummary(raw, effectiveScope, startRevision);
+  const accounts = toPlainAccounts(accountsRaw);
   const storeIdentity = store.identity || null;
   const recordingAccount = storeIdentity || activeLocal || null;
   const firstReal = accounts.find((a) => a.id !== 'all')?.id;
@@ -294,17 +281,17 @@ export function createMetricsCollector(params: {
     debugLaunchCache,
   } = params;
   return async (input?: PanelMetricsRequestInput): Promise<MetricsSnapshot> => {
-    const [prefs, theme, privacy] = await Promise.all([
+    const [prefs, theme, privacy, debugStatus] = await Promise.all([
       livePreferences.snapshot(),
       readHostTheme({ file: targetPluginConfig }),
       readHostPrivacy({ file: join(targetProfile, 'app_storage.json') }),
+      Promise.resolve(debugLaunchCache.get()),
     ]);
     store.setModelTimelineEnabled(
       Boolean(prefs && 'modelTimelineEnabled' in prefs && prefs.modelTimelineEnabled === true),
     );
     const base = await store.snapshot(input);
     if (input?.force) void usage.sync(true);
-    const debugStatus = debugLaunchCache.get();
     const integration: IntegrationHealth = {
       ...getHealth(),
       hostVersion,
@@ -332,6 +319,107 @@ export interface ProInstance {
   resolveLocalIdentity: (recentConversationIds: readonly string[]) => Promise<string | null>;
 }
 
+interface WireDesktopInstanceOptions {
+  home: string;
+  profile: string;
+  runtimeUiProfile?: string;
+  dataDir: string;
+  settingsFile: string;
+  pluginConfig: string;
+  isVertex: boolean;
+  client?: AntigravityClient;
+  history?: SessionHistory;
+  transcripts?: TranscriptReader;
+  ownership: SidecarOwner | null;
+  ownerToken: string | null | undefined;
+  modelTimelineEnabled: boolean;
+  livePreferences: Required<RuntimePreferencesBridge>;
+  updater: AppUpdater;
+  assets: CompatAssets;
+  hostVersion: string | null;
+  debugLaunchCache: DebugLaunchCache;
+  onActivity?: (reason: string) => void;
+}
+
+function wireDesktopInstance(params: WireDesktopInstanceOptions): ProInstance {
+  const {
+    home,
+    profile,
+    runtimeUiProfile,
+    dataDir,
+    settingsFile,
+    pluginConfig,
+    isVertex,
+    client,
+    history,
+    transcripts,
+    ownership,
+    ownerToken,
+    modelTimelineEnabled,
+    livePreferences,
+    updater,
+    assets,
+    hostVersion,
+    debugLaunchCache,
+    onActivity,
+  } = params;
+  const ledger = new UsageLedger(join(dataDir, 'usage-v1'));
+  const conversationsDir = defaultConversationsDir('app', home);
+  const resolveLocalIdentity = createLocalIdentityResolver(ledger, profile, isVertex);
+  const store = new MetricsStore(client, {
+    dataDir,
+    modelTimelineEnabled,
+    owns: () => !ownership || ownership.running,
+    ...(history ? { history } : {}),
+    ...(transcripts ? { transcripts } : {}),
+    resolveLocalIdentity,
+  });
+  const runtimeSettings = createRuntimeSettingsReader(settingsFile, pluginConfig);
+  const usage = new DesktopUsage(store, ledger, {
+    host: 'app',
+    home,
+    conversationsDir,
+    owns: () => (!ownership || ownership.running) && runtimeSettings().enabled !== false,
+  });
+  store.onTrajectory = (scope, id, raw) => usage.ingest(scope, id, raw);
+  store.onAccount = (scope, meta) => usage.ledger.registerAccount(scope, meta);
+
+  let integration!: RuntimeUi;
+  const metrics = createMetricsCollector({
+    store,
+    usage,
+    getHealth: () => integration.health,
+    targetProfile: profile,
+    targetPluginConfig: pluginConfig,
+    hostVersion,
+    livePreferences,
+    debugLaunchCache,
+  });
+  const usageBridge = createUsageBridge({ usage, store, conversationsDir, onActivity });
+  integration = new RuntimeUi({
+    ...(runtimeUiProfile ? { profile: runtimeUiProfile } : {}),
+    snapshot: (input) => {
+      onActivity?.('runtime-ui-snapshot');
+      return metrics(input);
+    },
+    preferences: livePreferences,
+    updater,
+    owner: ownerToken,
+    owns: () => (ownership ? ownership.running && ownership.isOwner() : true),
+    source: () => assets.buildRendererSource(ownerToken, ownership?.startedAt, assets.compatCache),
+    usageUiSource: () => assets.usageUiModule(assets.compatCache),
+    dataDir,
+    enabled: () => isSettingsEnabled(runtimeSettings),
+    ...usageBridge,
+    clearTimeline: (input) => {
+      onActivity?.('runtime-ui-timeline');
+      return store.clearTimeline(input?.conversationId || null);
+    },
+  });
+
+  return { ledger, store, usage, usageBridge, integration, metrics, resolveLocalIdentity };
+}
+
 export function createProInstance(params: {
   paths: PlatformPaths;
   ownership: SidecarOwner | null;
@@ -352,55 +440,22 @@ export function createProInstance(params: {
     hostVersion,
     debugLaunchCache,
   } = params;
-  const ledger = new UsageLedger(join(paths.data, 'usage-v1'));
-  const conversationsDir = defaultConversationsDir('app', paths.home);
-  const resolveLocalIdentity = createLocalIdentityResolver(ledger, paths.profile, paths.isIsolatedVertex);
-  const store = new MetricsStore(undefined, {
-    dataDir: paths.data,
-    modelTimelineEnabled: initialTimeline,
-    owns: () => !ownership || ownership.running,
-    resolveLocalIdentity,
-  });
-  const runtimeSettings = createRuntimeSettingsReader(
-    paths.isIsolatedVertex ? join(paths.data, 'settings.json') : paths.settings,
-    paths.pluginConfig,
-  );
-  const usage = new DesktopUsage(store, ledger, {
-    host: 'app',
+  return wireDesktopInstance({
     home: paths.home,
-    conversationsDir,
-    owns: () => (!ownership || ownership.running) && runtimeSettings().enabled !== false,
-  });
-  store.onTrajectory = (scope, id, raw) => usage.ingest(scope, id, raw);
-  store.onAccount = (scope, meta) => usage.ledger.registerAccount(scope, meta);
-
-  let integration!: RuntimeUi;
-  const metrics = createMetricsCollector({
-    store,
-    usage,
-    getHealth: () => integration.health,
-    targetProfile: paths.profile,
-    targetPluginConfig: paths.pluginConfig,
-    hostVersion,
+    profile: paths.profile,
+    dataDir: paths.data,
+    settingsFile: paths.isIsolatedVertex ? join(paths.data, 'settings.json') : paths.settings,
+    pluginConfig: paths.pluginConfig,
+    isVertex: paths.isIsolatedVertex,
+    ownership,
+    ownerToken: ownership?.token,
+    modelTimelineEnabled: initialTimeline,
     livePreferences,
+    updater,
+    assets,
+    hostVersion,
     debugLaunchCache,
   });
-  const usageBridge = createUsageBridge({ usage, store, conversationsDir });
-  integration = new RuntimeUi({
-    snapshot: (input) => metrics(input),
-    preferences: livePreferences,
-    updater,
-    owner: ownership?.token,
-    owns: () => (ownership ? ownership.running && ownership.isOwner() : true),
-    source: () => assets.buildRendererSource(ownership?.token, ownership?.startedAt, assets.compatCache),
-    usageUiSource: () => assets.usageUiModule(assets.compatCache),
-    dataDir: paths.data,
-    enabled: () => isSettingsEnabled(runtimeSettings),
-    ...usageBridge,
-    clearTimeline: (input) => store.clearTimeline(input?.conversationId || null),
-  });
-
-  return { ledger, store, usage, usageBridge, integration, metrics, resolveLocalIdentity };
 }
 
 export function createVertexInstanceFactory(params: {
@@ -441,71 +496,37 @@ export function createVertexInstanceFactory(params: {
       },
     });
     const vClient = new AntigravityClient({ paths: () => vPathsValue, env: {} });
-    const vLedger = new UsageLedger(join(vDataDir, 'usage-v1'));
-    const vConversationsDir = defaultConversationsDir('app', vertexHome);
-    const vStore = new MetricsStore(vClient, {
-      dataDir: vDataDir,
-      modelTimelineEnabled: getTimelineEnabled(),
-      owns: () => !ownership || ownership.running,
-      history: new SessionHistory(join(vDataDir, 'history-v1')),
-      transcripts: new TranscriptReader({ root: join(vertexHome, '.gemini', 'antigravity', 'brain') }),
-      resolveLocalIdentity: createLocalIdentityResolver(vLedger, vertexProfile, true),
-    });
-    const vRuntimeSettings = createRuntimeSettingsReader(
-      join(vDataDir, 'settings.json'),
-      vPathsValue.pluginConfig,
-    );
-    const vertexUsage = new DesktopUsage(vStore, vLedger, {
-      host: 'app',
-      home: vertexHome,
-      conversationsDir: vConversationsDir,
-      owns: () => (!ownership || ownership.running) && vRuntimeSettings().enabled !== false,
-    });
-    vStore.onTrajectory = (scope, id, raw) => vertexUsage.ingest(scope, id, raw);
-    vStore.onAccount = (scope, meta) => vertexUsage.ledger.registerAccount(scope, meta);
-
     const vToken = ownership?.token ? `${ownership.token}-vertex` : null;
-    let vertexIntegration!: RuntimeUi;
-    const vMetrics = createMetricsCollector({
-      store: vStore,
-      usage: vertexUsage,
-      getHealth: () => vertexIntegration.health,
-      targetProfile: vertexProfile,
-      targetPluginConfig: vPathsValue.pluginConfig,
-      hostVersion,
-      livePreferences,
-      debugLaunchCache,
-    });
     const recordActivity = (reason: string): void => {
       getVertexController()?.recordActivity(reason);
     };
-    const vUsageBridge = createUsageBridge({
-      usage: vertexUsage,
-      store: vStore,
-      conversationsDir: vConversationsDir,
+    const wired = wireDesktopInstance({
+      home: vertexHome,
+      profile: vertexProfile,
+      runtimeUiProfile: vertexProfile,
+      dataDir: vDataDir,
+      settingsFile: join(vDataDir, 'settings.json'),
+      pluginConfig: vPathsValue.pluginConfig,
+      isVertex: true,
+      client: vClient,
+      history: new SessionHistory(join(vDataDir, 'history-v1')),
+      transcripts: new TranscriptReader({ root: join(vertexHome, '.gemini', 'antigravity', 'brain') }),
+      ownership,
+      ownerToken: vToken,
+      modelTimelineEnabled: getTimelineEnabled(),
+      livePreferences,
+      updater,
+      assets,
+      hostVersion,
+      debugLaunchCache,
       onActivity: recordActivity,
     });
-    vertexIntegration = new RuntimeUi({
-      profile: vertexProfile,
-      snapshot: (input) => {
-        recordActivity('runtime-ui-snapshot');
-        return vMetrics(input);
-      },
-      preferences: livePreferences,
-      updater,
-      owner: vToken,
-      owns: () => (ownership ? ownership.running && ownership.isOwner() : true),
-      source: () => assets.buildRendererSource(vToken, ownership?.startedAt, assets.compatCache),
-      usageUiSource: () => assets.usageUiModule(assets.compatCache),
-      dataDir: vDataDir,
-      enabled: () => isSettingsEnabled(vRuntimeSettings),
-      ...vUsageBridge,
-      clearTimeline: (input) => {
-        recordActivity('runtime-ui-timeline');
-        return vStore.clearTimeline(input?.conversationId || null);
-      },
-    });
-    return { store: vStore, usage: vertexUsage, integration: vertexIntegration };
+    return {
+      store: wired.store,
+      usage: wired.usage,
+      integration: wired.integration,
+      metrics: wired.metrics,
+    };
   };
 }
 

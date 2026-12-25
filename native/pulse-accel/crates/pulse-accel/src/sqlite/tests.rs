@@ -218,6 +218,7 @@ fn test_sqlite_trajectory_and_usage_extraction() {
 
     let traj_json = read_sqlite_trajectory_json(db_path_str, cid, true).expect("traj json");
     let parsed_traj: Value = serde_json::from_str(&traj_json).unwrap();
+    assert_eq!(parsed_traj["maxStepIdx"], 2);
     assert_eq!(
         parsed_traj["trajectory"]["planModel"],
         "MODEL_PLACEHOLDER_M668"
@@ -534,4 +535,35 @@ fn test_context_window_breakdown_decoding() {
     );
 
     let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn test_sqlite_trajectory_max_step_idx_gaps_and_empty() {
+    let cid = "11111111-2222-3333-4444-555555555555";
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(
+        "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+    )
+    .expect("create tables");
+
+    let empty_json = crate::sqlite::trajectory_project::read_sqlite_trajectory_from_conn(&conn, cid, false)
+        .expect("empty traj json");
+    let empty_val: Value = serde_json::from_str(&empty_json).unwrap();
+    assert_eq!(empty_val["numTotalSteps"], 0);
+    assert!(empty_val.get("maxStepIdx").is_none());
+
+    for idx in [0i64, 5, 42] {
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?1, 14, 3, NULL, NULL)",
+            [idx],
+        )
+        .unwrap();
+    }
+    let gap_json = crate::sqlite::trajectory_project::read_sqlite_trajectory_from_conn(&conn, cid, false)
+        .expect("gap traj json");
+    let gap_val: Value = serde_json::from_str(&gap_json).unwrap();
+    assert_eq!(gap_val["numTotalSteps"], 3);
+    assert_eq!(gap_val["maxStepIdx"], 42);
 }

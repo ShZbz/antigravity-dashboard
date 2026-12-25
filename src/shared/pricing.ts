@@ -166,11 +166,16 @@ const MODEL_TOKEN_CASE: Record<string, string> = {
 
 const PRICING_PAREN_SUFFIX_RE =
   /\s*\((?:orchestrator|xhigh|extra(?:\s+high)?|high|medium|low|minimal|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
+const DISPLAY_PAREN_SUFFIX_RE =
+  /\s*\((?:orchestrator|xhigh|extra(?:\s+high)?|high|medium|low|minimal|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|lite|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
 const PRICING_BARE_SUFFIX_RE =
   /(?:[\s-]+(?:orchestrator|xhigh|extra|high|medium|low|minimal|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
+const DISPLAY_BARE_SUFFIX_RE =
+  /(?:[\s-]+(?:xhigh|extra|high|medium|low|minimal|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
 const GEMINI_ELEMENT_HOST_SUFFIX_RE =
   /^(gemini(?:[\s-]+4)?[\s-]+(?:carbon|argon|neon|helium|hydrogen))-(?:s|c)$/i;
 
+const baseModelCache = new Map<string, string>();
 const canonicalModelCache = new Map<string, string>();
 
 const standardCurrencyFormatter = new Intl.NumberFormat('en-US', {
@@ -305,29 +310,50 @@ function safeTokenCount(value: unknown): number {
 }
 
 /**
- * Normalize an arbitrary ledger model ID or display name into its canonical pricing key.
+ * Build a deterministic string signature for a custom model price map for cache/change checks.
  */
-export function canonicalPricingModelKey(rawModel: string | null | undefined): string {
+export function customModelPricesSignature(
+  prices: Record<string, ModelPriceRate> | null | undefined,
+): string {
+  if (!prices) return '';
+  const keys = Object.keys(prices);
+  if (!keys.length) return '';
+  keys.sort();
+  let out = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const r = prices[k];
+    if (!r) continue;
+    if (out) out += '|';
+    out += `${k}:${r.input},${r.cacheRead},${r.cacheWrite},${r.output}`;
+  }
+  return out;
+}
+
+/**
+ * Normalize an arbitrary model ID or display name into its canonical base name.
+ * Pass `{ stripLite: true }` for Simple view grouping (`(Lite)` stripped) or
+ * `{ stripLite: false }` for independent pricing keys (`Gemini 3.5 Flash Lite`).
+ */
+export function normalizeModelNameBase(
+  rawModel: string | null | undefined,
+  options?: { stripLite?: boolean },
+): string {
   const raw = String(rawModel ?? '').trim();
   if (!raw) return '';
-  const cached = canonicalModelCache.get(raw);
+  const stripLite = options?.stripLite === true;
+  const cacheKey = `${stripLite ? '1' : '0'}:${raw}`;
+  const cached = baseModelCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  const rawLower = raw.toLowerCase();
-  const directAlias = Object.hasOwn(RAW_PRICING_ALIASES, rawLower)
-    ? RAW_PRICING_ALIASES[rawLower]
-    : '';
-  if (directAlias) {
-    if (canonicalModelCache.size > 2000) canonicalModelCache.clear();
-    canonicalModelCache.set(raw, directAlias);
-    return directAlias;
-  }
+  const parenRe = stripLite ? DISPLAY_PAREN_SUFFIX_RE : PRICING_PAREN_SUFFIX_RE;
+  const bareRe = stripLite ? DISPLAY_BARE_SUFFIX_RE : PRICING_BARE_SUFFIX_RE;
 
   let current = raw;
   for (let i = 0; i < 8; i += 1) {
     const next = current
-      .replace(PRICING_PAREN_SUFFIX_RE, '')
-      .replace(PRICING_BARE_SUFFIX_RE, '')
+      .replace(parenRe, '')
+      .replace(bareRe, '')
       .replace(GEMINI_ELEMENT_HOST_SUFFIX_RE, '$1')
       .trim();
     if (next === current || !next) break;
@@ -350,6 +376,32 @@ export function canonicalPricingModelKey(rawModel: string | null | undefined): s
   current = current.replace(/^GPT OSS\b/, 'GPT-OSS');
   current = current.replace(/^Gemini 4 (Carbon|Argon|Neon|Helium|Hydrogen)$/, 'Gemini $1');
 
+  const out = current || raw;
+  if (baseModelCache.size > 2000) baseModelCache.clear();
+  baseModelCache.set(cacheKey, out);
+  return out;
+}
+
+/**
+ * Normalize an arbitrary ledger model ID or display name into its canonical pricing key.
+ */
+export function canonicalPricingModelKey(rawModel: string | null | undefined): string {
+  const raw = String(rawModel ?? '').trim();
+  if (!raw) return '';
+  const cached = canonicalModelCache.get(raw);
+  if (cached !== undefined) return cached;
+
+  const rawLower = raw.toLowerCase();
+  const directAlias = Object.hasOwn(RAW_PRICING_ALIASES, rawLower)
+    ? RAW_PRICING_ALIASES[rawLower]
+    : '';
+  if (directAlias) {
+    if (canonicalModelCache.size > 2000) canonicalModelCache.clear();
+    canonicalModelCache.set(raw, directAlias);
+    return directAlias;
+  }
+
+  const current = normalizeModelNameBase(raw, { stripLite: false });
   const currentLower = current.toLowerCase();
   const postAlias = Object.hasOwn(RAW_PRICING_ALIASES, currentLower)
     ? RAW_PRICING_ALIASES[currentLower]

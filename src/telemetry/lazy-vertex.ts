@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import type { MetricsRequestInput, MetricsSnapshot } from '../contracts/index.ts';
 import { formatStatStamp } from '../shared/atomic-fs.ts';
 
 export type LazyVertexState = 'dormant' | 'starting' | 'active' | 'disposed';
@@ -26,6 +27,7 @@ export interface LazyVertexInstance<
   store: TStore;
   usage: TUsage;
   integration: TIntegration;
+  metrics?: (input?: MetricsRequestInput) => Promise<MetricsSnapshot>;
   onDispose?: () => Promise<void> | void;
 }
 

@@ -48,6 +48,15 @@ interface SummaryCacheEntry {
 const summaryCache = new Map<string, SummaryCacheEntry>();
 
 /**
+ * Clears the module-level local SQLite conversation summary cache.
+ */
+export function clearLocalSummariesCache(): number {
+  const count = summaryCache.size;
+  summaryCache.clear();
+  return count;
+}
+
+/**
  * Compute a lightweight stat signature across a SQLite `.db` file and its optional `-wal` companion.
  */
 export async function statSqliteDbStamp(dbPath: string): Promise<string | null> {

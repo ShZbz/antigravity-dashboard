@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { UsageTimeBasis } from '../contracts/usage.ts';
+import { SHA256_HEX_RE, sha256Hex } from '../shared/runtime-utils.ts';
 
 export interface TrajectoryStepLike {
   type?: unknown;
@@ -79,7 +79,59 @@ export function parseIsoTimestamp(value: unknown): number | null {
  * Compute SHA-256 hex digest for a request identity key.
  */
 export function hashRequestIdentity(identityKey: string): string {
-  return createHash('sha256').update(identityKey).digest('hex');
+  return sha256Hex(identityKey);
+}
+
+export interface LocalIdentityLedgerLike {
+  getActiveLocalAccount(): Promise<string | null>;
+  accountsMeta(): Promise<Record<string, { primary?: boolean; updatedAt?: unknown }>>;
+  ownership(): Promise<Record<string, string>>;
+  scopeDirectories(): Promise<string[]>;
+}
+
+/**
+ * Resolve the active local account scope hash using explicit selection, conversation ownership,
+ * primary account, newest metadata entry, first scope directory, or a deterministic profile hash.
+ */
+export function createLocalIdentityResolver(
+  ledger: LocalIdentityLedgerLike,
+  profileKey: string,
+  isVertex = false,
+): (recentConversationIds: readonly string[]) => Promise<string | null> {
+  return async (recentConversationIds: readonly string[]): Promise<string | null> => {
+    const [explicitSelected, meta, ownership, dirs] = await Promise.all([
+      ledger.getActiveLocalAccount().catch(() => null),
+      ledger.accountsMeta().catch(() => ({} as Record<string, { primary?: boolean; updatedAt?: unknown }>)),
+      ledger.ownership().catch(() => ({} as Record<string, string>)),
+      ledger.scopeDirectories().catch(() => [] as string[]),
+    ]);
+    if (explicitSelected && SHA256_HEX_RE.test(explicitSelected)) {
+      return explicitSelected;
+    }
+    const known = new Set<string>([
+      ...Object.keys(meta).filter((k) => SHA256_HEX_RE.test(k)),
+      ...dirs.filter((k) => SHA256_HEX_RE.test(k)),
+    ]);
+    for (const cid of recentConversationIds) {
+      const owner = ownership[String(cid || '').toLowerCase()];
+      if (owner && SHA256_HEX_RE.test(owner) && (known.size === 0 || known.has(owner))) {
+        return owner;
+      }
+    }
+    const metaEntries = Object.entries(meta).filter(([k]) => SHA256_HEX_RE.test(k));
+    const primary = metaEntries.find(([, info]) => info?.primary === true);
+    if (primary) return primary[0];
+    const newest = [...metaEntries].sort((a, b) => {
+      const ta = typeof a[1]?.updatedAt === 'string' ? Date.parse(a[1].updatedAt) || 0 : 0;
+      const tb = typeof b[1]?.updatedAt === 'string' ? Date.parse(b[1].updatedAt) || 0 : 0;
+      return tb - ta;
+    })[0];
+    if (newest) return newest[0];
+    const firstDir = dirs.find((k) => SHA256_HEX_RE.test(k));
+    if (firstDir) return firstDir;
+    const prefix = isVertex ? 'vertex:' : 'local:';
+    return sha256Hex(`${prefix}${profileKey}`);
+  };
 }
 
 /**

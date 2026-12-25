@@ -322,6 +322,9 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
   };
   syncHostThemeAttrs();
   const palette = new UsagePalette(() => dialog);
+  const computeObservedThemeSig = (): string =>
+    `${dialog.dataset.pulseTheme ?? ''}|${dialog.dataset.pulseStyle ?? ''}|${palette.themeSignature(options.root.host, state.themeStyle)}`;
+  let lastObservedThemeSig = '';
   const dayIndex = new UsageDayIndex();
   const getQuery = (): AggregationQuery => ({
     dimension: state.dimension,
@@ -530,6 +533,7 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
 
   render = (): void => {
     syncHostThemeAttrs();
+    lastObservedThemeSig = computeObservedThemeSig();
     renderOnboardingGuide(ctx, palette);
     const value = state.value;
     if (!value) {
@@ -588,16 +592,20 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
     render,
   });
 
+  syncHostThemeAttrs();
+  lastObservedThemeSig = computeObservedThemeSig();
+
   const themeObserver = new MutationObserver(() => {
-    if (!state.disposed) {
-      syncHostThemeAttrs();
-      if (state.value && dialog.open) {
-        const key = contentKey(state.value);
-        if (key !== state.lastKey) {
-          state.lastKey = key;
-          render();
-        }
-      }
+    if (state.disposed) return;
+    syncHostThemeAttrs();
+    if (!state.value || !dialog.open) return;
+    const nextThemeSig = computeObservedThemeSig();
+    if (nextThemeSig === lastObservedThemeSig) return;
+    lastObservedThemeSig = nextThemeSig;
+    const key = contentKey(state.value);
+    if (key !== state.lastKey) {
+      state.lastKey = key;
+      render();
     }
   });
   if (options.root.host) {
@@ -671,6 +679,7 @@ export default function createUsageDashboard(options: UsageDashboardOptions): Us
       state.value = null;
       state.lastKey = '';
       syncHostThemeAttrs();
+      lastObservedThemeSig = computeObservedThemeSig();
       events.closeSubPopovers(false);
       heatmap.closeYear(false);
       tooltip.hide();

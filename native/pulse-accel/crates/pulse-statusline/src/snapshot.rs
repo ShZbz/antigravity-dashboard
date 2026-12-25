@@ -6,7 +6,9 @@ use pulse_core::common::paths::{
     default_shared_cache_dir, is_vertex_path_str, non_empty_env_path, resolve_local_data_dir,
     shared_base_home,
 };
-use pulse_core::shared_cache::{SHARED_CACHE_FILENAME, SHARED_CACHE_USER_VERSION};
+use pulse_core::shared_cache::{
+    SHARED_CACHE_FILENAME, SHARED_CACHE_MIN_SNAPSHOT_USER_VERSION,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
@@ -82,7 +84,7 @@ pub fn read_sqlite_latest_usage(cache_db_path: &Path, is_vertex: bool) -> Option
     let user_ver: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .ok()?;
-    if user_ver < SHARED_CACHE_USER_VERSION {
+    if user_ver < SHARED_CACHE_MIN_SNAPSHOT_USER_VERSION {
         return None;
     }
 

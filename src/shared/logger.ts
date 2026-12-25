@@ -4,7 +4,6 @@ import {
   fsyncSync,
   openSync,
   readSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -12,11 +11,12 @@ import {
 import { appendFile, mkdir, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { rotateLogTailNative } from '../platform/native-bridge.ts';
+import { renameAtomicSync } from './atomic-fs.ts';
+import { isErrnoCode } from './runtime-utils.ts';
 
 const CHUNK_SIZE = 64 * 1024;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const DEFAULT_KEEP_LINES = 2000;
-const SYNC_WAIT_CELL = new Int32Array(new SharedArrayBuffer(4));
 
 const writeQueues = new Map<string, Promise<void>>();
 const ensuredDirs = new Set<string>();
@@ -33,11 +33,6 @@ export interface AppendBoundedLogLineOptions {
   ensureDir?: boolean;
 }
 
-function isErrnoCode(error: unknown, ...codes: string[]): boolean {
-  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-  return typeof code === 'string' && codes.includes(code);
-}
-
 function safeUnlinkSync(filePath: string): void {
   try {
     unlinkSync(filePath);
@@ -49,26 +44,6 @@ function safeUnlinkSync(filePath: string): void {
 function createUniqueTempPath(logPath: string): string {
   tempSeq += 1;
   return `${logPath}.${process.pid}.${tempSeq}.${randomUUID()}.tmp`;
-}
-
-function renameAtomicSync(tmpPath: string, logPath: string): void {
-  if (process.platform !== 'win32') {
-    renameSync(tmpPath, logPath);
-    return;
-  }
-  const maxAttempts = 5;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(tmpPath, logPath);
-      return;
-    } catch (error) {
-      if (attempt + 1 < maxAttempts && isErrnoCode(error, 'EPERM', 'EACCES', 'EBUSY')) {
-        Atomics.wait(SYNC_WAIT_CELL, 0, 0, 2 * (attempt + 1));
-        continue;
-      }
-      throw error;
-    }
-  }
 }
 
 function rotateLogTailFallback(
@@ -88,12 +63,14 @@ function rotateLogTailFallback(
   if (keepLines === 0) {
     const tmpPath = createUniqueTempPath(logPath);
     let outFd: number | null = null;
+    let renamed = false;
     try {
       outFd = openSync(tmpPath, 'wx');
       fsyncSync(outFd);
       closeSync(outFd);
       outFd = null;
       renameAtomicSync(tmpPath, logPath);
+      renamed = true;
       return true;
     } finally {
       if (outFd !== null) {
@@ -103,13 +80,14 @@ function rotateLogTailFallback(
           // Ignore close error during cleanup.
         }
       }
-      safeUnlinkSync(tmpPath);
+      if (!renamed) safeUnlinkSync(tmpPath);
     }
   }
 
   let readFd: number | null = null;
   let outFd: number | null = null;
   let tmpPath: string | null = null;
+  let renamed = false;
 
   try {
     readFd = openSync(logPath, 'r');
@@ -174,6 +152,7 @@ function rotateLogTailFallback(
     closeSync(readFd);
     readFd = null;
     renameAtomicSync(tmpPath, logPath);
+    renamed = true;
     return true;
   } finally {
     if (outFd !== null) {
@@ -190,7 +169,7 @@ function rotateLogTailFallback(
         // Ignore close error during cleanup.
       }
     }
-    if (tmpPath) {
+    if (tmpPath && !renamed) {
       safeUnlinkSync(tmpPath);
     }
   }

@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MetricsSnapshot, PreferencesUpdateInput } from '../contracts/index.ts';
-import { resolveHostAppVersion } from '../lifecycle/debug-launch.ts';
-import { platformPaths } from '../platform/paths.ts';
+import { resolveHostAppVersion } from '../platform/host-version.ts';
+import { instancePaths, platformPaths } from '../platform/paths.ts';
 import { PreferencesStore } from '../platform/preferences-store.ts';
 import { SidecarOwner } from '../platform/sidecar-owner.ts';
 import { SCOPED_GUID_RE } from '../shared/runtime-utils.ts';
@@ -12,13 +11,11 @@ import type { RuntimePreferencesBridge, RuntimeUi } from '../ui/runtime-ui/index
 import { HostLivenessWatchdog } from './host-watchdog.ts';
 import { LazyVertexController } from './lazy-vertex.ts';
 import type { DesktopUsage } from './ledger/index.ts';
-import { startPreviewServer } from './preview-server.ts';
 import { createCompatAssets, STATIC_FILES } from './runtime/compat-assets.ts';
 import { createRendererProbe, startHousekeepingLoop } from './runtime/housekeeping.ts';
 import { createSidecarIpcServer, registerSidecarRoutes } from './runtime/http-routes.ts';
 import {
   createDebugLaunchCache,
-  createMetricsCollector,
   createProInstance,
   createVertexInstanceFactory,
   probeVertexActive,
@@ -76,11 +73,11 @@ const pro = createProInstance({
 });
 proIntegration = pro.integration;
 
-const vertexRoot = join(homedir(), '.antigravity-vertex');
-const vertexHome = join(vertexRoot, 'home');
-const vertexProfile = join(vertexRoot, 'user-data');
+const vertexPaths = instancePaths('vertex');
+const vertexHome = vertexPaths.home;
+const vertexProfile = vertexPaths.profile;
 const canActivateVertex = (): boolean =>
-  existsSync(vertexProfile) && homedir().toLowerCase() !== vertexHome.toLowerCase();
+  existsSync(vertexProfile) && paths.home.toLowerCase() !== vertexHome.toLowerCase();
 
 vertexController = new LazyVertexController({
   createInstance: createVertexInstanceFactory({
@@ -102,17 +99,8 @@ vertexController = new LazyVertexController({
 
 const runVertexMetrics = async (input?: PanelMetricsRequestInput): Promise<MetricsSnapshot | null> => {
   const instance = await vertexController?.ensureStarted('http-metrics');
-  if (!instance) return null;
-  return createMetricsCollector({
-    store: instance.store,
-    usage: instance.usage,
-    getHealth: () => instance.integration.health,
-    targetProfile: vertexProfile,
-    targetPluginConfig: paths.pluginConfig,
-    hostVersion,
-    livePreferences,
-    debugLaunchCache,
-  })(input);
+  if (!instance?.metrics) return null;
+  return instance.metrics(input);
 };
 
 if (isSidecar) {
@@ -187,6 +175,7 @@ if (isSidecar) {
 } else {
   assets.clearCache();
   // A dependency-free local preview uses the same collector and frontend.
+  const { startPreviewServer } = await import('./preview-server.ts');
   startPreviewServer({
     here: HERE,
     port: Number(process.env.AG_PULSE_PORT || 17891),

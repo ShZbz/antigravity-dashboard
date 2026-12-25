@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isNativeAccelAvailable } from '../../../src/platform/native-bridge.ts';
 import { calculateModelsMapCost } from '../../../src/shared/pricing.ts';
 import { DesktopUsage, UsageLedger } from '../../../src/telemetry/ledger/index.ts';
 import { startPreviewServer } from '../../../src/telemetry/preview-server.ts';
+import { createCompatAssets } from '../../../src/telemetry/runtime/compat-assets.ts';
+import { registerSidecarRoutes } from '../../../src/telemetry/runtime/http-routes.ts';
+import { panelAppSource, panelPageSource } from '../panel-source.mjs';
 import { DelegatedUsage } from '../../../src/telemetry/delegation/delegated-usage.ts';
 import { TrajectoryReader } from '../../../src/telemetry/reader/trajectory-reader.ts';
 import { TranscriptReader } from '../../../src/telemetry/reader/transcript.ts';
@@ -233,6 +238,69 @@ test('SessionHistory & TimelineStore store SHA-256 hashes and enforce 16 / 8 wri
   });
 });
 
+test('TimelineStore.save() reuses compactedTimelineMeta WeakMap entry from buildModelTimeline() across built bundles', async () => {
+  const bundleText = readFileSync(new URL('../timeline-store.mjs', import.meta.url), 'utf8');
+  assert.match(bundleText, /from\s*["']\.\/timeline\.mjs["']/, 'timeline-store.mjs must import compactor helpers from ./timeline.mjs');
+  assert.equal(bundleText.includes('compactedTimelineMeta'), false, 'timeline-store.mjs must not bundle a duplicate compactedTimelineMeta WeakMap');
+
+  const [{ buildModelTimeline }, { TimelineStore: BuiltTimelineStore }] = await Promise.all([
+    import('../timeline.mjs'),
+    import('../timeline-store.mjs'),
+  ]);
+
+  await withTempDir(async (dir) => {
+    const id = uuid(42);
+    const raw = {
+      trajectory: {
+        cascadeId: id,
+        steps: [
+          { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { createdAt: '2026-06-01T00:00:00.000Z' } },
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: { createdAt: '2026-06-01T00:00:01.000Z', completedAt: '2026-06-01T00:00:02.000Z' },
+            plannerResponse: { response: 'ok', toolCalls: [] },
+          },
+        ],
+        generatorMetadata: [
+          {
+            stepIndices: [1],
+            chatModel: {
+              modelDisplayName: 'Gemini 2.5 Pro',
+              usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 20, cacheWriteTokens: 0 },
+              chatStartMetadata: { createdAt: '2026-06-01T00:00:01.000Z' },
+              streamingDuration: '1s',
+            },
+          },
+        ],
+      },
+    };
+    const built = buildModelTimeline(raw, { cascadeId: id });
+    assert.ok(built && built.enabled === true);
+    const store = new BuiltTimelineStore(join(dir, 'timeline-built'));
+
+    let stringifyCalls = 0;
+    const origStringify = JSON.stringify;
+    JSON.stringify = function (...args) {
+      stringifyCalls++;
+      return origStringify.apply(this, args);
+    };
+    try {
+      const saved = await store.save(SCOPE, id, built);
+      assert.ok(saved);
+      assert.equal(saved.nodes, built.nodes, 'WeakMap hit should reuse normalized timeline nodes without recloning');
+      assert.equal(saved.swimlanes, built.swimlanes, 'WeakMap hit should reuse normalized swimlanes without recloning');
+      assert.equal(stringifyCalls, 1, 'First save should stringify only the outer persistence envelope, reusing cached timeline JSON');
+
+      stringifyCalls = 0;
+      const deduped = await store.save(SCOPE, id, built);
+      assert.equal(deduped?.savedAt, saved.savedAt);
+      assert.equal(stringifyCalls, 0, 'Repeat save with same built timeline should hit both WeakMap and writeCache with 0 JSON.stringify calls');
+    } finally {
+      JSON.stringify = origStringify;
+    }
+  });
+});
+
 test('RuntimeUi.setHealth throttles identical writes to 60s and guardedSource uses a lazy getter', async () => {
   await withTempDir(async (dir) => {
     let clock = 500_000;
@@ -432,5 +500,114 @@ test('binding-dispatch single-stringifies and preview server exposes /usage-ui.j
     assert.equal(seenInputs[0].includeUsage, false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('createCompatAssets lazily loads theme.cjs, frees require.cache, and evicts static route assets after TTL', async () => {
+  const here = join(process.cwd(), 'sidecars', 'panel');
+  const req = createRequire(import.meta.url);
+  const resolvedTheme = req.resolve(join(here, '..', '..', 'compat', 'theme.cjs'));
+  delete req.cache[resolvedTheme];
+
+  const assets = createCompatAssets(here, { ttlMs: 40 });
+  try {
+    assert.equal(req.cache[resolvedTheme], undefined, 'theme.cjs must not be eagerly loaded on startup');
+    assert.equal(assets.compatCache.size, 0);
+
+    const css1 = assets.themeCss();
+    assert.match(css1, /:root\s*\{/);
+    assert.equal(req.cache[resolvedTheme], undefined, 'theme.cjs require.cache entry must be freed immediately');
+    assert.equal(assets.compatCache.size, 1);
+    assert.equal(assets.themeCss(), css1);
+
+    await delay(90);
+    assert.equal(assets.compatCache.size, 0, 'themeCss cache entry must expire after TTL');
+
+    const apiRoutes = new Map();
+    const pageRoutes = new Map();
+    class FakeResponse {
+      constructor(body, options = {}) {
+        this.body = body;
+        this.options = options;
+      }
+    }
+    const app = {
+      api(path, handler, method = 'GET') {
+        apiRoutes.set(`${method}:${path}`, handler);
+      },
+      page(path, handler) {
+        pageRoutes.set(path, handler);
+      },
+    };
+    let pageReads = 0;
+    let appReads = 0;
+    registerSidecarRoutes(
+      { Response: FakeResponse },
+      app,
+      {
+        here,
+        paths: { profile: process.cwd() },
+        assets,
+        pro: {
+          metrics: async () => ({}),
+          integration: { health: { state: 'waiting', mode: 'runtime', message: '', windows: 0 }, openUsageModal: async () => false },
+          store: { clearTimeline: async () => ({ cleared: true }) },
+          usageBridge: {},
+        },
+        vertexController: { ensureStarted: async () => null },
+        runVertexMetrics: async () => null,
+        livePreferences: { get: async () => ({}), snapshot: async () => ({ language: 'en' }), set: async (v) => v },
+        hostVersion: null,
+        debugLaunchCache: { get: () => ({ enabled: false, configured: false }), invalidate: () => {} },
+        readPanelPage: () => { pageReads += 1; return panelPageSource(); },
+        readPanelApp: () => { appReads += 1; return panelAppSource(); },
+      },
+    );
+
+    const indexRes = await apiRoutes.get('GET:/')({});
+    assert.equal(indexRes.options.contentType, 'text/html');
+    assert.equal(indexRes.options.headers['Cache-Control'], 'no-store');
+    assert.match(indexRes.body, /<html\b/i);
+    assert.equal(pageReads, 1);
+
+    const indexRes2 = await apiRoutes.get('GET:/')({});
+    assert.equal(indexRes2.body, indexRes.body);
+    assert.equal(pageReads, 1, 'second / request within TTL must reuse cached page template');
+
+    const stylesRes = apiRoutes.get('GET:/styles.css')({ v: 'abc' });
+    assert.equal(stylesRes.options.contentType, 'text/css');
+    assert.equal(stylesRes.options.headers['Cache-Control'], 'public, max-age=31536000, immutable');
+    assert.ok(stylesRes.body.length > 0);
+
+    const appRes = apiRoutes.get('GET:/app.js')({});
+    assert.equal(appRes.options.contentType, 'application/javascript');
+    assert.equal(appRes.options.headers['Cache-Control'], 'no-cache');
+    assert.ok(appRes.body.length > 1000);
+    assert.equal(appReads, 1);
+    assert.equal(apiRoutes.get('GET:/app.js')({}).body, appRes.body);
+    assert.equal(appReads, 1, 'second /app.js request within TTL must reuse cached source');
+
+    const usageUiRes = apiRoutes.get('GET:/usage-ui.js')({ v: 'abc' });
+    assert.equal(usageUiRes.options.contentType, 'application/javascript; charset=utf-8');
+    assert.ok(usageUiRes.body.includes('__agPulseUsageFactory'));
+
+    const themeCssRes = apiRoutes.get('GET:/theme.css')({ v: 'abc' });
+    assert.equal(themeCssRes.options.contentType, 'text/css');
+    assert.equal(themeCssRes.body, css1);
+
+    const i18nSrc = pageRoutes.get('/i18n.js')();
+    const themeSrc = pageRoutes.get('/theme.js')();
+    assert.match(i18nSrc, /export\s+const\s+createI18n|createI18n/);
+    assert.match(themeSrc, /export\s+const\s+createTheme|createTheme/);
+
+    assert.ok(assets.compatCache.size >= 6, 'route assets should populate TTL cache while warm');
+    await delay(90);
+    assert.equal(assets.compatCache.size, 0, 'all static route assets must evict from compatCache after TTL');
+
+    const reloadedApp = apiRoutes.get('GET:/app.js')({});
+    assert.equal(reloadedApp.body, appRes.body, 'routes must reload cleanly after TTL eviction');
+    assert.equal(appReads, 2, 'route must reload from disk after TTL eviction');
+  } finally {
+    assets.dispose();
   }
 });

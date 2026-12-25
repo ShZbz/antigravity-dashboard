@@ -20,9 +20,11 @@ import type {
   UsageAccountInfo,
   UsageSummarySnapshot,
 } from '../contracts/index.ts';
+import { PULSE_IPC_TOKEN_HEADER } from '../contracts/ipc.ts';
 import type { SidecarOwnerRecord } from '../platform/sidecar-owner.ts';
+import { isPidAlive } from '../shared/runtime-utils.ts';
 
-export const PULSE_IPC_TOKEN_HEADER = 'x-pulse-token';
+export { PULSE_IPC_TOKEN_HEADER };
 export const DEFAULT_SIDECAR_PROXY_TIMEOUT_MS = 2000;
 const RECORD_CACHE_TTL_MS = 2000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -32,16 +34,6 @@ let sidecarOwnerModPromise: Promise<SidecarOwnerModule> | null = null;
 
 function loadSidecarOwnerModule(): Promise<SidecarOwnerModule> {
   return (sidecarOwnerModPromise ??= import('../platform/sidecar-owner.ts'));
-}
-
-function isPidAliveSafe(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException | null | undefined)?.code === 'EPERM';
-  }
 }
 
 export interface SidecarUsageSnapshotPayload {
@@ -286,7 +278,7 @@ function buildQueryPath(base: string, params: Record<string, string | undefined>
 export function createSidecarProxy(options: SidecarProxyOptions): SidecarProxyClient {
   const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_SIDECAR_PROXY_TIMEOUT_MS);
   const nowFn = options.now ?? Date.now;
-  const isAlive = options.isAlive ?? isPidAliveSafe;
+  const isAlive = options.isAlive ?? isPidAlive;
   const readRecord =
     options.readRecord ??
     (async (dataDir: string): Promise<SidecarOwnerRecord | null> => {

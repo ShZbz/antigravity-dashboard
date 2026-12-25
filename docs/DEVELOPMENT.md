@@ -8,20 +8,20 @@
 src/
 ├── contracts/              IPC、指标、用量账本、调用时间线与偏好设置的唯一类型契约 (SSOT)
 ├── shared/                 数字/时间格式化、API 四段成本计费 (pricing.ts)、规范账号/项目排序 (account-order.ts)、WCAG 色彩合成、Trusted-Types DOM、原子写盘、PID 文件锁与零依赖 ZIP
-├── platform/               manifest.ts (打包与脱敏清单唯一真源)、Pro + Vertex 双实例路径、native-bridge 模块、DevTools 发现与实例锁
+├── platform/               manifest.ts (打包与脱敏清单唯一真源)、Pro + Vertex 双实例路径、host-version.ts (只读宿主版本解析)、native-bridge 模块、DevTools 发现与实例锁
 ├── telemetry/              后端遥测核心库 (projector/, reader/, client/, metrics/, delegation/, ledger/, timeline/, runtime/, store/)
 ├── mcp/                    按需零依赖 stdio MCP Server、同实例 Sidecar 环回 Keep-Alive 代理与工具定义
-├── ui/                     前端组件与样式 (host-adapter/, inline-widget/, usage-modal/ [含 B-v3 overview-spotlight, settings-popover], mcp-usage-app/, panel-webview/, update-banner/, theme/ [含 readHostPrivacy], shared/ [含 privacy.ts, anchored-popover.ts])
+├── ui/                     前端组件与样式 (host-adapter/, inline-widget/, usage-modal/ [含 B-v3 overview-spotlight, settings-popover], mcp-usage-app/, panel-webview/, update-banner/, i18n/ [Shared/Panel 分层拆包], theme/ [含 readHostPrivacy], shared/ [含 privacy.ts, anchored-popover.ts])
 ├── ide/                    独立 Antigravity IDE 扩展与发现适配器
 └── lifecycle/              安装/双实例同步 (installer/)、ZIP/VSIX 打包与发布 (packager/)、CLI 状态栏与脱敏导出 (sanitizer.ts)
 
 编译输出与工具层：
-├── tools/build.mjs         esbuild 零依赖多目标构建器 (tools/build/*, 54 个产物同步校验 + 静态依赖图验证)
+├── tools/build.mjs         esbuild 零依赖多目标构建器 (tools/build/*, 56 个产物同步校验 + 静态依赖图验证)
 ├── tools/ui-runner.mjs     基于 AsyncLocalStorage + ScopedBrowser 的并发 Playwright UI 测试运行器 (--suite all)
 ├── manage.mjs / manage.py  桌面端与 CLI 生命周期管理入口 (Node 主入口 + Python 薄转发脚本)
 ├── mcp/                    编译后的 MCP Server (server.mjs) 与自包含单文件 MCP App 页面 (apps/usage.html)
-├── sidecars/panel/         Sidecar 后端模块 (*.mjs) 与侧边栏自包含浏览器 bundle (app.js, styles.css)
-├── compat/                 桌面端 CDP/IPC 注入桥接、共享 ESM 单例与懒加载工厂产物 (*.mjs, *.cjs)
+├── sidecars/panel/         Sidecar 后端模块 (*.mjs，含按需懒加载 preview-server.mjs) 与侧边栏自包含浏览器 bundle (app.js, styles.css)
+├── compat/                 桌面端 CDP/IPC 注入桥接、共享 ESM 单例（含按需懒加载 debug-launch.mjs）与轻量化工厂产物 (*.mjs, *.cjs)
 ├── ide/                    独立 IDE VSIX 运行时与打包脚本 (extension.cjs, main.mjs, package.mjs, manage.mjs)
 └── cli/                    官方 CLI statusLine 独立运行产物 (statusline.mjs, metrics.mjs, render.mjs)
 ```
@@ -31,7 +31,7 @@ src/
 仅开发编译期使用 `typescript` 与 `esbuild`（`devDependencies`）；运行与安装包无任何第三方依赖：
 
 ```powershell
-# 1. 类型检查与零依赖构建（--check 校验 54 个编译产物与 manifest 依赖图是否完全同步；仅构建 JS 可用 --skip-native）
+# 1. 类型检查与零依赖构建（--check 校验 56 个编译产物与 manifest 依赖图是否完全同步；仅构建 JS 可用 --skip-native）
 npm run typecheck
 npm run build
 node tools/build.mjs --check
@@ -55,7 +55,7 @@ node --expose-gc tools/check-transcript-resources.mjs
 
 # 6. 生成 dist/ 发行包（App/CLI ZIP + IDE VSIX + SHA256）并校验发布完整性
 npm run package
-node tools/publish-release.mjs --tag v0.13.0 --check-only
+node tools/publish-release.mjs --tag v0.13.1 --check-only
 ```
 
 ## 本地实时预览

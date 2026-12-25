@@ -76,6 +76,386 @@ interface WorkingLane {
   item: CoalescedSwimlaneItem;
 }
 
+interface TrackMergeState {
+  alive: Uint8Array;
+  ver: Uint32Array;
+  prevAny: Int32Array;
+  nextAny: Int32Array;
+  prevSame: Int32Array;
+  nextSame: Int32Array;
+  keyOf: Int32Array;
+  keyToId: Map<string, number>;
+  keyHead: number[];
+}
+
+function encodeLaneKey(model: string | null, phase: string | undefined): string {
+  return `${model === null ? '0:' : `1:${model.length}:${model}`}|${phase === undefined ? '0' : `1:${phase}`}`;
+}
+
+function laneGap(prev: CoalescedSwimlaneItem, curr: CoalescedSwimlaneItem): number {
+  return curr.startRatio - Math.min(1, prev.startRatio + prev.widthRatio);
+}
+
+/**
+ * Allocation-free flat typed-array binary min-heap for secondary coalesce candidates.
+ * Ordering: smallest `gap` first, breaking equal gaps by `(ti, i, j, verI, verJ)`.
+ */
+class CandidateMinHeap {
+  size = 0;
+  private cap: number;
+  private gaps: Float64Array;
+  private tis: Uint8Array;
+  private is: Int32Array;
+  private js: Int32Array;
+  private verIs: Uint32Array;
+  private verJs: Uint32Array;
+
+  popTi = 0;
+  popI = 0;
+  popJ = 0;
+  popVerI = 0;
+  popVerJ = 0;
+
+  constructor(initialCap: number) {
+    const cap = Math.max(16, initialCap);
+    this.cap = cap;
+    this.gaps = new Float64Array(cap);
+    this.tis = new Uint8Array(cap);
+    this.is = new Int32Array(cap);
+    this.js = new Int32Array(cap);
+    this.verIs = new Uint32Array(cap);
+    this.verJs = new Uint32Array(cap);
+  }
+
+  private grow(): void {
+    const nextCap = this.cap * 2;
+    const gaps = new Float64Array(nextCap);
+    const tis = new Uint8Array(nextCap);
+    const is = new Int32Array(nextCap);
+    const js = new Int32Array(nextCap);
+    const verIs = new Uint32Array(nextCap);
+    const verJs = new Uint32Array(nextCap);
+    gaps.set(this.gaps);
+    tis.set(this.tis);
+    is.set(this.is);
+    js.set(this.js);
+    verIs.set(this.verIs);
+    verJs.set(this.verJs);
+    this.cap = nextCap;
+    this.gaps = gaps;
+    this.tis = tis;
+    this.is = is;
+    this.js = js;
+    this.verIs = verIs;
+    this.verJs = verJs;
+  }
+
+  private less(a: number, b: number): boolean {
+    const ga = this.gaps[a];
+    const gb = this.gaps[b];
+    if (ga !== gb) return ga < gb;
+    const ta = this.tis[a];
+    const tb = this.tis[b];
+    if (ta !== tb) return ta < tb;
+    const ia = this.is[a];
+    const ib = this.is[b];
+    if (ia !== ib) return ia < ib;
+    const ja = this.js[a];
+    const jb = this.js[b];
+    if (ja !== jb) return ja < jb;
+    const va = this.verIs[a];
+    const vb = this.verIs[b];
+    if (va !== vb) return va < vb;
+    return this.verJs[a] < this.verJs[b];
+  }
+
+  private swap(a: number, b: number): void {
+    const tg = this.gaps[a]; this.gaps[a] = this.gaps[b]; this.gaps[b] = tg;
+    const tt = this.tis[a]; this.tis[a] = this.tis[b]; this.tis[b] = tt;
+    const ti = this.is[a]; this.is[a] = this.is[b]; this.is[b] = ti;
+    const tj = this.js[a]; this.js[a] = this.js[b]; this.js[b] = tj;
+    const tvi = this.verIs[a]; this.verIs[a] = this.verIs[b]; this.verIs[b] = tvi;
+    const tvj = this.verJs[a]; this.verJs[a] = this.verJs[b]; this.verJs[b] = tvj;
+  }
+
+  push(gap: number, ti: number, i: number, j: number, verI: number, verJ: number): void {
+    if (this.size === this.cap) this.grow();
+    let idx = this.size++;
+    this.gaps[idx] = gap === 0 ? 0 : gap;
+    this.tis[idx] = ti;
+    this.is[idx] = i;
+    this.js[idx] = j;
+    this.verIs[idx] = verI;
+    this.verJs[idx] = verJ;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (!this.less(idx, parent)) break;
+      this.swap(idx, parent);
+      idx = parent;
+    }
+  }
+
+  pop(): boolean {
+    const n = this.size;
+    if (n === 0) return false;
+    this.popTi = this.tis[0];
+    this.popI = this.is[0];
+    this.popJ = this.js[0];
+    this.popVerI = this.verIs[0];
+    this.popVerJ = this.verJs[0];
+    const last = n - 1;
+    this.size = last;
+    if (last > 0) {
+      this.gaps[0] = this.gaps[last];
+      this.tis[0] = this.tis[last];
+      this.is[0] = this.is[last];
+      this.js[0] = this.js[last];
+      this.verIs[0] = this.verIs[last];
+      this.verJs[0] = this.verJs[last];
+      let idx = 0;
+      for (;;) {
+        const left = (idx << 1) + 1;
+        if (left >= last) break;
+        const right = left + 1;
+        let smallest = left;
+        if (right < last && this.less(right, left)) smallest = right;
+        if (!this.less(smallest, idx)) break;
+        this.swap(idx, smallest);
+        idx = smallest;
+      }
+    }
+    return true;
+  }
+}
+
+function getOrInsertKeyId(st: TrackMergeState, model: string | null, phase: string | undefined): number {
+  const key = encodeLaneKey(model, phase);
+  const existing = st.keyToId.get(key);
+  if (existing !== undefined) return existing;
+  const id = st.keyHead.length;
+  st.keyHead.push(-1);
+  st.keyToId.set(key, id);
+  return id;
+}
+
+function secondaryCoalesceTracks(
+  coalescedTracks: CoalescedSwimlaneItem[][],
+  totalStartMs: number,
+  spanMs: number,
+  maxSegments: number,
+): CoalescedSwimlaneItem[] {
+  let total = 0;
+  for (let ti = 0; ti < 5; ti++) total += coalescedTracks[ti].length;
+  if (total <= maxSegments) return coalescedTracks.flat();
+
+  const sameHeap = new CandidateMinHeap(total * 2);
+  let anyHeap: CandidateMinHeap | null = null;
+  let anyReady = false;
+  const states: TrackMergeState[] = new Array(5);
+
+  for (let ti = 0; ti < 5; ti++) {
+    const track = coalescedTracks[ti];
+    const n = track.length;
+    const st: TrackMergeState = {
+      alive: new Uint8Array(n).fill(1),
+      ver: new Uint32Array(n),
+      prevAny: new Int32Array(0),
+      nextAny: new Int32Array(0),
+      prevSame: new Int32Array(n).fill(-1),
+      nextSame: new Int32Array(n).fill(-1),
+      keyOf: new Int32Array(n),
+      keyToId: new Map(),
+      keyHead: [],
+    };
+    const keyTail: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const kid = getOrInsertKeyId(st, track[i].model, track[i].phase);
+      if (keyTail.length <= kid) keyTail.push(-1);
+      st.keyOf[i] = kid;
+      const tail = keyTail[kid];
+      if (tail === -1) {
+        st.keyHead[kid] = i;
+        keyTail[kid] = i;
+      } else {
+        st.nextSame[tail] = i;
+        st.prevSame[i] = tail;
+        keyTail[kid] = i;
+        sameHeap.push(laneGap(track[tail], track[i]), ti, tail, i, 0, 0);
+      }
+    }
+    states[ti] = st;
+  }
+
+  const initAnyHeap = (): CandidateMinHeap => {
+    anyReady = true;
+    const heap = new CandidateMinHeap(Math.max(32, total * 2));
+    for (let ti = 0; ti < 5; ti++) {
+      const track = coalescedTracks[ti];
+      const n = track.length;
+      const st = states[ti];
+      const prevAny = new Int32Array(n).fill(-1);
+      const nextAny = new Int32Array(n).fill(-1);
+      let prev = -1;
+      for (let i = 0; i < n; i++) {
+        if (st.alive[i] !== 1) continue;
+        if (prev !== -1) {
+          prevAny[i] = prev;
+          nextAny[prev] = i;
+          heap.push(laneGap(track[prev], track[i]), ti, prev, i, st.ver[prev], st.ver[i]);
+        }
+        prev = i;
+      }
+      st.prevAny = prevAny;
+      st.nextAny = nextAny;
+    }
+    anyHeap = heap;
+    return heap;
+  };
+
+  while (total > maxSegments) {
+    let picked = false;
+    let isSame = false;
+    let ti = 0;
+    let i = 0;
+    let j = 0;
+
+    while (sameHeap.pop()) {
+      const cti = sameHeap.popTi;
+      const ci = sameHeap.popI;
+      const cj = sameHeap.popJ;
+      const st = states[cti];
+      if (
+        st.alive[ci] === 1 &&
+        st.alive[cj] === 1 &&
+        st.ver[ci] === sameHeap.popVerI &&
+        st.ver[cj] === sameHeap.popVerJ &&
+        st.nextSame[ci] === cj
+      ) {
+        picked = true;
+        isSame = true;
+        ti = cti;
+        i = ci;
+        j = cj;
+        break;
+      }
+    }
+
+    if (!picked) {
+      const heap: CandidateMinHeap = anyHeap ?? initAnyHeap();
+      while (heap.pop()) {
+        const cti = heap.popTi;
+        const ci = heap.popI;
+        const cj = heap.popJ;
+        const st = states[cti];
+        if (
+          st.alive[ci] === 1 &&
+          st.alive[cj] === 1 &&
+          st.ver[ci] === heap.popVerI &&
+          st.ver[cj] === heap.popVerJ &&
+          st.nextAny[ci] === cj
+        ) {
+          picked = true;
+          ti = cti;
+          i = ci;
+          j = cj;
+          break;
+        }
+      }
+    }
+    if (!picked) break;
+
+    total -= 1;
+    const st = states[ti];
+    const track = coalescedTracks[ti];
+
+    let pj = -1;
+    let nj = -1;
+    if (anyReady) {
+      pj = st.prevAny[j];
+      nj = st.nextAny[j];
+      if (pj !== -1) st.nextAny[pj] = nj;
+      if (nj !== -1) st.prevAny[nj] = pj;
+      st.prevAny[j] = -1;
+      st.nextAny[j] = -1;
+    }
+
+    const kj = st.keyOf[j];
+    const psj = st.prevSame[j];
+    const nsj = st.nextSame[j];
+    if (psj !== -1) st.nextSame[psj] = nsj;
+    else st.keyHead[kj] = nsj;
+    if (nsj !== -1) st.prevSame[nsj] = psj;
+    st.prevSame[j] = -1;
+    st.nextSame[j] = -1;
+
+    const prevModel = track[i].model;
+    const prevPhase = track[i].phase;
+
+    st.alive[j] = 0;
+    st.ver[j] = (st.ver[j] + 1) >>> 0;
+    mergeInto(track[i], track[j], totalStartMs, spanMs);
+    const verI = (st.ver[i] + 1) >>> 0;
+    st.ver[i] = verI;
+
+    if (anyReady && pj !== -1 && nj !== -1 && pj !== i) {
+      anyHeap!.push(laneGap(track[pj], track[nj]), ti, pj, nj, st.ver[pj], st.ver[nj]);
+    }
+    if (psj !== -1 && nsj !== -1 && psj !== i) {
+      sameHeap.push(laneGap(track[psj], track[nsj]), ti, psj, nsj, st.ver[psj], st.ver[nsj]);
+    }
+
+    // Same-key merges never alter (model, phase); only check key relocation on any-merges.
+    if (!isSame && (track[i].model !== prevModel || track[i].phase !== prevPhase)) {
+      const newK = getOrInsertKeyId(st, track[i].model, track[i].phase);
+      const oldK = st.keyOf[i];
+      if (newK !== oldK) {
+        const psi = st.prevSame[i];
+        const nsi = st.nextSame[i];
+        if (psi !== -1) st.nextSame[psi] = nsi;
+        else st.keyHead[oldK] = nsi;
+        if (nsi !== -1) st.prevSame[nsi] = psi;
+        if (psi !== -1 && nsi !== -1) {
+          sameHeap.push(laneGap(track[psi], track[nsi]), ti, psi, nsi, st.ver[psi], st.ver[nsi]);
+        }
+
+        let prev = -1;
+        let cur = st.keyHead[newK];
+        while (cur !== -1 && cur < i) {
+          prev = cur;
+          cur = st.nextSame[cur];
+        }
+        st.prevSame[i] = prev;
+        st.nextSame[i] = cur;
+        if (prev !== -1) st.nextSame[prev] = i;
+        else st.keyHead[newK] = i;
+        if (cur !== -1) st.prevSame[cur] = i;
+        st.keyOf[i] = newK;
+      }
+    }
+
+    if (anyReady) {
+      const pa = st.prevAny[i];
+      if (pa !== -1) anyHeap!.push(laneGap(track[pa], track[i]), ti, pa, i, st.ver[pa], verI);
+      const na = st.nextAny[i];
+      if (na !== -1) anyHeap!.push(laneGap(track[i], track[na]), ti, i, na, verI, st.ver[na]);
+    }
+    const ps = st.prevSame[i];
+    if (ps !== -1) sameHeap.push(laneGap(track[ps], track[i]), ti, ps, i, st.ver[ps], verI);
+    const ns = st.nextSame[i];
+    if (ns !== -1) sameHeap.push(laneGap(track[i], track[ns]), ti, i, ns, verI, st.ver[ns]);
+  }
+
+  const out: CoalescedSwimlaneItem[] = [];
+  for (let ti = 0; ti < 5; ti++) {
+    const track = coalescedTracks[ti];
+    const alive = states[ti].alive;
+    for (let idx = 0; idx < track.length; idx++) {
+      if (alive[idx] === 1) out.push(track[idx]);
+    }
+  }
+  return out;
+}
+
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
   if (v <= 0) return 0;
@@ -102,9 +482,20 @@ function toNonNegInt(val: unknown): number | undefined {
 }
 
 function parseLaneKind(kind: unknown, phase: unknown): TimelineLane {
-  for (const candidate of [kind, phase]) {
-    if (typeof candidate !== 'string') continue;
-    const trimmed = candidate.trim();
+  if (typeof kind === 'string') {
+    const trimmed = kind.trim();
+    if (
+      trimmed === 'plan' ||
+      trimmed === 'worker' ||
+      trimmed === 'tool' ||
+      trimmed === 'subagent' ||
+      trimmed === 'handoff'
+    ) {
+      return trimmed;
+    }
+  }
+  if (typeof phase === 'string') {
+    const trimmed = phase.trim();
     if (
       trimmed === 'plan' ||
       trimmed === 'worker' ||
@@ -140,14 +531,16 @@ function recomputeRatios(
 ): void {
   const startRatio = clamp01((item.startMs - totalStartMs) / spanMs);
   const rawWidth = clamp01((item.endMs - item.startMs) / spanMs);
-  const widthRatio =
+  item.startRatio = startRatio;
+  item.widthRatio =
     item.endMs === item.startMs && item.kind === 'handoff'
       ? MIN_WIDTH_RATIO
       : Math.max(MIN_WIDTH_RATIO, rawWidth);
-  const leftPct = round2(Math.min(MAX_LEFT_PCT, Math.max(MIN_LEFT_PCT, startRatio * 100)));
-  const widthPct = round2(Math.min(100 - leftPct, Math.max(MIN_WIDTH_PCT, widthRatio * 100)));
-  item.startRatio = startRatio;
-  item.widthRatio = widthRatio;
+}
+
+function finalizePcts(item: CoalescedSwimlaneItem): void {
+  const leftPct = round2(Math.min(MAX_LEFT_PCT, Math.max(MIN_LEFT_PCT, item.startRatio * 100)));
+  const widthPct = round2(Math.min(100 - leftPct, Math.max(MIN_WIDTH_PCT, item.widthRatio * 100)));
   item.leftPct = leftPct;
   item.widthPct = widthPct;
 }
@@ -316,9 +709,7 @@ export function coalesceSwimlanesFallback(
     const outTrack = coalescedTracks[ti];
     const lastByKey = new Map<string, number>();
     for (const entry of track) {
-      const m = entry.item.model;
-      const p = entry.item.phase;
-      const key = `${m === null ? '0:' : `1:${m.length}:${m}`}|${p === undefined ? '0' : `1:${p}`}`;
+      const key = encodeLaneKey(entry.item.model, entry.item.phase);
       const prevIdx = lastByKey.get(key);
       const canMerge =
         prevIdx !== undefined &&
@@ -329,7 +720,7 @@ export function coalesceSwimlanesFallback(
         mergeInto(outTrack[prevIdx], entry.item, totalStartMs, spanMs);
       } else {
         lastByKey.set(key, outTrack.length);
-        outTrack.push({ ...entry.item });
+        outTrack.push(entry.item);
       }
     }
     outTrack.sort(
@@ -337,50 +728,12 @@ export function coalesceSwimlanesFallback(
     );
   }
 
-  for (;;) {
-    let total = 0;
-    for (const t of coalescedTracks) total += t.length;
-    if (total <= maxSegments) break;
-
-    let bestSame: { ti: number; idx: number; jdx: number; gap: number } | null = null;
-    let bestAny: { ti: number; idx: number; gap: number } | null = null;
-
-    for (let ti = 0; ti < 5; ti++) {
-      const track = coalescedTracks[ti];
-      for (let i = 0; i < track.length; i++) {
-        const prev = track[i];
-        for (let j = i + 1; j < track.length; j++) {
-          const curr = track[j];
-          if (prev.model === curr.model && prev.phase === curr.phase) {
-            const gap = curr.startRatio - Math.min(1, prev.startRatio + prev.widthRatio);
-            if (!bestSame || gap < bestSame.gap) {
-              bestSame = { ti, idx: i, jdx: j, gap };
-            }
-            break;
-          }
-        }
-        if (i + 1 < track.length) {
-          const curr = track[i + 1];
-          const gap = curr.startRatio - Math.min(1, prev.startRatio + prev.widthRatio);
-          if (!bestAny || gap < bestAny.gap) {
-            bestAny = { ti, idx: i, gap };
-          }
-        }
-      }
-    }
-
-    if (bestSame) {
-      const [curr] = coalescedTracks[bestSame.ti].splice(bestSame.jdx, 1);
-      mergeInto(coalescedTracks[bestSame.ti][bestSame.idx], curr, totalStartMs, spanMs);
-    } else if (bestAny) {
-      const [curr] = coalescedTracks[bestAny.ti].splice(bestAny.idx + 1, 1);
-      mergeInto(coalescedTracks[bestAny.ti][bestAny.idx], curr, totalStartMs, spanMs);
-    } else {
-      break;
-    }
-  }
-
-  const out: CoalescedSwimlaneItem[] = coalescedTracks.flat();
+  const out: CoalescedSwimlaneItem[] = secondaryCoalesceTracks(
+    coalescedTracks,
+    totalStartMs,
+    spanMs,
+    maxSegments,
+  );
   out.sort(
     (a, b) =>
       a.startMs - b.startMs ||
@@ -402,6 +755,7 @@ export function coalesceSwimlanesFallback(
   for (let idx = 0; idx < out.length; idx++) {
     const item = out[idx];
     item.index = idx;
+    finalizePcts(item);
     totalCalls += item.calls;
     if (item.hasError) errorCount += 1;
     byKind[item.kind] += 1;

@@ -452,3 +452,212 @@ test('createUsageBridge.switchAccount returns lightweight usage snapshot when in
   assert.equal(syncCalls, 0);
 });
 
+test('buildLightweightUsageSnapshot and syncTotalsCacheFromSummary preserve todayModels and monthModels in totalsSnapshot', async t => {
+  const { buildLightweightUsageSnapshot } = await import('../../../src/telemetry/runtime/instance-factory.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'ag-multi-totals-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ledger = new UsageLedger(dir, { timeZone: 'UTC', knownAccounts: fixtureKnownAccounts });
+
+  const fixedNow = Date.UTC(2026, 10, 11, 10, 0, 0);
+  await ledger.ingest(primaryAccount, id1, raw({
+    time: '2026-11-11T08:00:00Z',
+    model: 'Gemini 2.5 Pro',
+    responseId: 'lw-today-gemini',
+    inputTokens: 100,
+    outputTokens: 50,
+  }));
+  await ledger.ingest(primaryAccount, id2, raw({
+    time: '2026-11-11T09:00:00Z',
+    model: 'Claude Sonnet 4.6',
+    responseId: 'lw-today-claude',
+    inputTokens: 200,
+    outputTokens: 100,
+  }));
+  await ledger.ingest(primaryAccount, idShared, raw({
+    time: '2026-11-02T09:00:00Z',
+    model: 'Gemini 2.5 Pro',
+    responseId: 'lw-month-gemini',
+    inputTokens: 400,
+    outputTokens: 50,
+  }));
+
+  let summaryCalls = 0;
+  const origSummary = ledger.summary.bind(ledger);
+  ledger.summary = async (sc, at) => {
+    summaryCalls += 1;
+    return origSummary(sc, at);
+  };
+
+  const store = {
+    identity: primaryAccount,
+    epoch: 1,
+    usagePersistenceError: false,
+    localFallbackActive: false,
+    listConversations: async () => [],
+  };
+  const usage = new DesktopUsage(store, ledger, { owns: () => false, now: () => fixedNow });
+  usage.sync = async () => {};
+
+  const expectedTodayModels = {
+    'Claude Sonnet 4.6': { uncached: 200, cacheRead: 0, cacheWrite: 0, output: 100, total: 300 },
+    'Gemini 2.5 Pro': { uncached: 100, cacheRead: 0, cacheWrite: 0, output: 50, total: 150 },
+  };
+  const expectedMonthModels = {
+    'Claude Sonnet 4.6': { uncached: 200, cacheRead: 0, cacheWrite: 0, output: 100, total: 300 },
+    'Gemini 2.5 Pro': { uncached: 500, cacheRead: 0, cacheWrite: 0, output: 100, total: 600 },
+  };
+
+  const origDateNow = Date.now;
+  Date.now = () => fixedNow;
+  let lightweight;
+  try {
+    lightweight = await buildLightweightUsageSnapshot({ usage, store, scope: primaryAccount });
+  } finally {
+    Date.now = origDateNow;
+  }
+
+  assert.ok(lightweight);
+  assert.equal(summaryCalls, 1);
+
+  // Subsequent totalsSnapshot() must hit the cache populated by buildLightweightUsageSnapshot
+  // and still return complete todayModels and monthModels breakdowns.
+  const totals = await usage.totalsSnapshot(primaryAccount, fixedNow);
+  assert.equal(summaryCalls, 1, 'totalsSnapshot should hit totalsCache warmed by buildLightweightUsageSnapshot');
+  assert.equal(totals?.todayTokens, 450);
+  assert.equal(totals?.monthTokens, 900);
+  assert.deepEqual(totals?.todayModels, expectedTodayModels);
+  assert.deepEqual(totals?.monthModels, expectedMonthModels);
+
+  // syncTotalsCacheFromSummary must ignore stale expectedRevision and populate on matching revision.
+  usage.totalsCache = null;
+  usage.syncTotalsCacheFromSummary(lightweight, primaryAccount, ledger.revision - 1);
+  assert.equal(usage.totalsCache, null, 'stale expectedRevision must not populate totalsCache');
+
+  usage.syncTotalsCacheFromSummary(lightweight, primaryAccount, ledger.revision);
+  assert.deepEqual(usage.totalsCache?.value, {
+    todayTokens: 450,
+    monthTokens: 900,
+    todayModels: expectedTodayModels,
+    monthModels: expectedMonthModels,
+  });
+});
+
+test('getActiveLocalAccount reuses LedgerStorage.metaCache and coalesces concurrent reads', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-meta-cache-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const accountsPath = join(dir, 'accounts-v1.json');
+  let readAccountsCalls = 0;
+  const ledger = new UsageLedger(dir, {
+    knownAccounts: fixtureKnownAccounts,
+    fs: {
+      readFile: async (file, encoding) => {
+        if (file === accountsPath) readAccountsCalls += 1;
+        return await readFile(file, encoding);
+      },
+    },
+  });
+
+  await ledger.setActiveLocalAccount(primaryAccount);
+  assert.equal(ledger.metaCache?.activeLocalAccount, primaryAccount);
+
+  readAccountsCalls = 0;
+  const [activeWarm, metaWarm] = await Promise.all([
+    ledger.getActiveLocalAccount(),
+    ledger.accountsMeta(),
+  ]);
+  assert.equal(activeWarm, primaryAccount);
+  assert.equal(typeof metaWarm, 'object');
+  assert.equal(readAccountsCalls, 0, 'warm metaCache populated by write must serve getActiveLocalAccount and accountsMeta without disk reads');
+
+  ledger.clearCaches();
+  readAccountsCalls = 0;
+  const [activeCold, metaCold] = await Promise.all([
+    ledger.getActiveLocalAccount(),
+    ledger.accountsMeta(),
+  ]);
+  assert.equal(activeCold, primaryAccount);
+  assert.equal(typeof metaCold, 'object');
+  assert.equal(readAccountsCalls, 1, 'concurrent cold reads must coalesce into a single accounts-v1.json read');
+
+  assert.equal(await ledger.getActiveLocalAccount(), primaryAccount);
+  assert.equal(readAccountsCalls, 1, 'subsequent call with unchanged stat stamp must reuse metaCache');
+
+  await writeFile(
+    accountsPath,
+    JSON.stringify({ schema: 1, accounts: {}, activeLocalAccount: secondaryAccount, extraPad: 'refresh-stamp' }, null, 2),
+    'utf8',
+  );
+  assert.equal(await ledger.getActiveLocalAccount(), secondaryAccount);
+  assert.equal(readAccountsCalls, 2, 'external file update must invalidate metaCache via stat stamp');
+});
+
+test('registerAccount skips no-op writes without bumping revision or invalidating summary cache', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-reg-noop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const { rename } = await import('node:fs/promises');
+  const accountsPath = join(dir, 'accounts-v1.json');
+  let renameAccountsCalls = 0;
+  const ledger = new UsageLedger(dir, {
+    knownAccounts: {},
+    fs: {
+      rename: async (oldPath, newPath) => {
+        if (newPath === accountsPath) renameAccountsCalls += 1;
+        return await rename(oldPath, newPath);
+      },
+    },
+  });
+
+  await ledger.registerAccount(primaryAccount, {
+    email: 'primary@example.test',
+    name: 'Primary User',
+    primary: true,
+  });
+  assert.equal(renameAccountsCalls, 1);
+  const revAfterFirst = ledger.revision;
+  const sentinelCache = {
+    key: 'sentinel',
+    revision: revAfterFirst,
+    metaStamp: 'm',
+    ownershipStamp: 'o',
+    value: {},
+  };
+  ledger.cache = sentinelCache;
+
+  // Identical full payload -> skip write, revision bump, and cache invalidation.
+  await ledger.registerAccount(primaryAccount, {
+    email: 'primary@example.test',
+    name: 'Primary User',
+    primary: true,
+  });
+  assert.equal(renameAccountsCalls, 1);
+  assert.equal(ledger.revision, revAfterFirst);
+  assert.equal(ledger.cache, sentinelCache);
+
+  // Partial payload normalizing to identical record -> also skip.
+  await ledger.registerAccount(primaryAccount, { email: 'primary@example.test' });
+  assert.equal(renameAccountsCalls, 1);
+  assert.equal(ledger.revision, revAfterFirst);
+  assert.equal(ledger.cache, sentinelCache);
+
+  // Real change (name) -> writes disk, bumps revision, invalidates cache.
+  await ledger.registerAccount(primaryAccount, {
+    email: 'primary@example.test',
+    name: 'Updated Name',
+    primary: true,
+  });
+  assert.equal(renameAccountsCalls, 2);
+  assert.equal(ledger.revision, revAfterFirst + 1);
+  assert.equal(ledger.cache, null);
+
+  // Extra field change -> writes once, then repeat is a no-op.
+  await ledger.registerAccount(primaryAccount, { secondary: true });
+  assert.equal(renameAccountsCalls, 3);
+  assert.equal(ledger.revision, revAfterFirst + 2);
+  await ledger.registerAccount(primaryAccount, { secondary: true });
+  assert.equal(renameAccountsCalls, 3);
+  assert.equal(ledger.revision, revAfterFirst + 2);
+});
+
+

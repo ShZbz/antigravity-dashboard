@@ -7,7 +7,7 @@ import {
   rgbToHsl,
   type RgbTuple,
 } from '../../shared/color.ts';
-import { calculateBucketCost } from '../../shared/pricing.ts';
+import { calculateBucketCost, normalizeModelNameBase } from '../../shared/pricing.ts';
 import { buildUsageAccountIndexMap, formatAccountPlaceholder } from '../shared/privacy.ts';
 import { createCssColorResolver } from '../theme/color-parser.ts';
 import type { ModelViewMode } from './types.ts';
@@ -56,33 +56,6 @@ const NATIVE_PROJECT_COLORS_LIGHT = [
   '#5f7291',
 ] as const;
 
-const MODEL_TOKEN_CASE: Record<string, string> = {
-  claude: 'Claude',
-  opus: 'Opus',
-  sonnet: 'Sonnet',
-  haiku: 'Haiku',
-  gemini: 'Gemini',
-  flash: 'Flash',
-  pro: 'Pro',
-  argon: 'Argon',
-  hydrogen: 'Hydrogen',
-  helium: 'Helium',
-  carbon: 'Carbon',
-  neon: 'Neon',
-  gpt: 'GPT',
-  oss: 'OSS',
-  orchestrator: 'Orchestrator',
-};
-
-const PAREN_SUFFIX_RE =
-  /\s*\((?:orchestrator|xhigh|extra(?:\s+high)?|high|medium|low|minimal|thinking|tiered|trial|preview(?:\b[^)]*)?|exp(?:erimental)?(?:\b[^)]*)?|fast|lite|quality|\d{4}-\d{2}-\d{2})\)\s*$/i;
-const BARE_SUFFIX_RE =
-  /(?:[\s-]+(?:xhigh|extra|high|medium|low|minimal|thinking|tiered|trial|preview(?:[\s-]+[a-z0-9]{1,10})*|exp(?:erimental)?(?:[\s-]+[a-z0-9]{1,10})*|latest|n|\d{4}-\d{2}-\d{2}|\d{8}))$/i;
-const GEMINI_ELEMENT_HOST_SUFFIX_RE =
-  /^(gemini(?:[\s-]+4)?[\s-]+(?:carbon|argon|neon|helium|hydrogen))-(?:s|c)$/i;
-
-const baseModelCache = new Map<string, string>();
-
 export function formatModelName(model: string): string {
   return model
     .replace(/-n$/, '')
@@ -93,38 +66,7 @@ export function formatModelName(model: string): string {
 }
 
 export function baseModelName(rawModel: string | null | undefined): string {
-  const raw = String(rawModel || '').trim();
-  if (!raw) return '';
-  const cached = baseModelCache.get(raw);
-  if (cached !== undefined) return cached;
-  let current = raw;
-  for (let i = 0; i < 8; i++) {
-    const next = current
-      .replace(PAREN_SUFFIX_RE, '')
-      .replace(BARE_SUFFIX_RE, '')
-      .replace(GEMINI_ELEMENT_HOST_SUFFIX_RE, '$1')
-      .trim();
-    if (next === current || !next) break;
-    current = next;
-  }
-  current = current.replace(/(?<![\d.])(\d)-(\d)(?![\d.])/g, '$1.$2');
-  current = current.replace(/-(?![^(]*\))/g, ' ').replace(/\s+/g, ' ').trim();
-  current = current
-    .split(' ')
-    .map((tok) => {
-      const lower = tok.toLowerCase();
-      return Object.hasOwn(MODEL_TOKEN_CASE, lower)
-        ? MODEL_TOKEN_CASE[lower]
-        : /^\d+b$/i.test(tok)
-          ? tok.toUpperCase()
-          : tok;
-    })
-    .join(' ');
-  current = current.replace(/^Gemini 4 (Carbon|Argon|Neon|Helium|Hydrogen)$/, 'Gemini $1');
-  const out = current || raw;
-  if (baseModelCache.size > 2000) baseModelCache.clear();
-  baseModelCache.set(raw, out);
-  return out;
+  return normalizeModelNameBase(rawModel, { stripLite: true });
 }
 
 export function effectiveModelKey(rawModel: string, modelViewMode: ModelViewMode): string {
@@ -276,10 +218,7 @@ export class UsagePalette {
         this.groupColors.set(group, paletteSet[i % paletteSet.length]);
       });
       models.forEach((model, i) => {
-        const grp = baseModelName(model);
-        const grpIdx = groupModels.indexOf(grp);
-        // Keep variants visually coherent when distinct, or rank-ordered in detailed mode
-        this.modelColors.set(model, paletteSet[(grpIdx >= 0 && models.length <= paletteSet.length ? i : i) % paletteSet.length]);
+        this.modelColors.set(model, paletteSet[i % paletteSet.length]);
       });
       users
         .filter((u) => u !== 'legacy')

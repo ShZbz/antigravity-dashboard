@@ -2,13 +2,37 @@ import {
   isNativeAccelAvailable,
   readSqliteContextBreakdown,
   readSqliteConversationMeta,
-  readSqliteTrajectory,
+  readSqliteTrajectoryWithBytes,
+  type ReadSqliteTrajectoryWithBytesResult,
+  type SqliteConversationMeta,
 } from '../../platform/native-bridge.ts';
 import type {
   RawGeneratorMetadataLike,
   TrajectoryResult,
   TrajectorySummaryLike,
 } from './types.ts';
+
+export interface SqliteTrajectoryReadResult {
+  value: TrajectoryResult;
+  estimatedBytes: number;
+}
+
+export interface ReadTrajectoryFromSqliteDeps {
+  isNativeAvailable?: () => boolean;
+  readTrajectoryWithBytes?: <T = unknown>(
+    dbPath: string,
+    conversationId: string,
+    options?: { modelTimelineEnabled?: boolean; maxOutputBytes?: number },
+  ) => ReadSqliteTrajectoryWithBytesResult<T> | null;
+  readConversationMeta?: (dbPath: string, conversationId: string) => SqliteConversationMeta | null;
+}
+
+interface RawProjectedTrajectoryResult extends TrajectoryResult {
+  maxStepIdx?: number;
+  trajectory: TrajectoryResult['trajectory'] & {
+    metadata?: Record<string, unknown>;
+  };
+}
 
 export function normalizeSqliteStatus(rawStatus: unknown, summaryStatus?: unknown): string {
   if (typeof summaryStatus === 'string' && summaryStatus.trim()) return summaryStatus.trim();
@@ -19,19 +43,24 @@ export function normalizeSqliteStatus(rawStatus: unknown, summaryStatus?: unknow
   return 'CASCADE_RUN_STATUS_IDLE';
 }
 
-export function readTrajectoryFromSqlite(
+export function readTrajectoryFromSqliteWithBytes(
   id: string,
   dbPath: string,
   resolvedSummary: TrajectorySummaryLike | null,
   wantTimeline: boolean,
   budgetBytes: number,
   allowPartialCount = false,
-): TrajectoryResult | null {
-  if (!isNativeAccelAvailable()) return null;
-  const raw = readSqliteTrajectory<TrajectoryResult>(dbPath, id, {
+  deps?: ReadTrajectoryFromSqliteDeps,
+): SqliteTrajectoryReadResult | null {
+  const isAvailable = deps?.isNativeAvailable ?? isNativeAccelAvailable;
+  if (!isAvailable()) return null;
+  const readTraj = deps?.readTrajectoryWithBytes ?? readSqliteTrajectoryWithBytes;
+  const readRes = readTraj<RawProjectedTrajectoryResult>(dbPath, id, {
     modelTimelineEnabled: wantTimeline,
     maxOutputBytes: budgetBytes,
   });
+  if (!readRes) return null;
+  const raw = readRes.value;
   if (
     !raw ||
     !raw.trajectory ||
@@ -54,15 +83,54 @@ export function readTrajectoryFromSqlite(
   } else if (numSteps === 0 && numGens === 0) {
     return null;
   }
-  const meta = readSqliteConversationMeta(dbPath, id);
+  const rawMeta = raw.trajectory.metadata;
+  let meta: Record<string, unknown> | null;
+  if (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) {
+    meta = {
+      conversationId: id,
+      stepCount: numSteps,
+      ...(typeof raw.maxStepIdx === 'number' && Number.isSafeInteger(raw.maxStepIdx)
+        ? { maxStepIdx: raw.maxStepIdx }
+        : {}),
+      ...rawMeta,
+    };
+  } else {
+    const readMeta = deps?.readConversationMeta ?? readSqliteConversationMeta;
+    meta = readMeta(dbPath, id) as Record<string, unknown> | null;
+  }
   const status = normalizeSqliteStatus(raw.status, resolvedSummary?.status);
-  return {
+  const value = {
     ...raw,
     status,
     numTotalSteps: numSteps,
     numTotalGeneratorMetadata: numGens,
     ...(meta ? { trajectoryMetadata: meta } : {}),
   } as TrajectoryResult;
+  return {
+    value,
+    estimatedBytes: readRes.bytes,
+  };
+}
+
+export function readTrajectoryFromSqlite(
+  id: string,
+  dbPath: string,
+  resolvedSummary: TrajectorySummaryLike | null,
+  wantTimeline: boolean,
+  budgetBytes: number,
+  allowPartialCount = false,
+  deps?: ReadTrajectoryFromSqliteDeps,
+): TrajectoryResult | null {
+  const res = readTrajectoryFromSqliteWithBytes(
+    id,
+    dbPath,
+    resolvedSummary,
+    wantTimeline,
+    budgetBytes,
+    allowPartialCount,
+    deps,
+  );
+  return res ? res.value : null;
 }
 
 /**

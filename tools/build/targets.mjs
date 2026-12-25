@@ -13,6 +13,7 @@ export const STANDALONE_NODE_ESM_TARGETS = [
 ];
 
 export const CROSS_TARGET_NODE_ESM_TARGETS = [
+  { entry: 'src/lifecycle/debug-launch.ts', out: 'compat/debug-launch.mjs' },
   { entry: 'src/ui/theme/host-theme.ts', out: 'compat/host-theme.mjs' },
   { entry: 'src/ui/runtime-ui/index.ts', out: 'compat/runtime-ui.mjs' },
   { entry: 'src/ide/discovery.ts', out: 'ide/discovery.mjs' },
@@ -43,6 +44,7 @@ export const PANEL_TARGETS = [
   { entry: 'src/telemetry/sdk.ts', out: 'sidecars/panel/sdk.mjs' },
   { entry: 'src/telemetry/updater.ts', out: 'sidecars/panel/updater.mjs' },
   { entry: 'src/telemetry/panel-source.ts', out: 'sidecars/panel/panel-source.mjs' },
+  { entry: 'src/telemetry/preview-server.ts', out: 'sidecars/panel/preview-server.mjs' },
   { entry: 'src/telemetry/main.ts', out: 'sidecars/panel/main.mjs' },
 ];
 
@@ -58,7 +60,7 @@ export const NODE_CJS_TARGETS = [
 
 export const CJS_FACTORY_TARGETS = [
   { entry: 'src/ui/theme/index.ts', out: 'compat/theme.cjs', factoryName: 'createAgPulseTheme', platform: 'browser' },
-  { entry: 'src/ui/i18n/index.ts', out: 'compat/i18n.cjs', factoryName: 'createDashboardI18n', platform: 'browser' },
+  { entry: 'src/ui/i18n/shared.ts', out: 'compat/i18n.cjs', factoryName: 'createDashboardI18n', platform: 'browser' },
   { entry: 'src/ui/ipc-host/index.ts', out: 'compat/ipc-host.cjs', factoryName: 'installAgPulseIpc', platform: 'node' },
   { entry: 'src/ui/update-banner/index.ts', out: 'compat/update-ui.cjs', factoryName: 'createUpdateMenu', platform: 'browser' },
   {

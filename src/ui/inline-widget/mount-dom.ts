@@ -180,15 +180,67 @@ function addUsageDayModels(
   }
 }
 
+interface PeriodModelsResult {
+  todayModels: Record<string, UsageTotalsModelCounts> | undefined;
+  monthModels: Record<string, UsageTotalsModelCounts> | undefined;
+}
+
+interface PeriodModelsCacheEntry {
+  usageRef: UsageSummarySnapshot;
+  updatedAt: string;
+  today: string;
+  daysLength: number;
+  viewScope: string;
+  todayTokens: number;
+  monthTokens: number;
+  result: {
+    todayModels: Record<string, UsageTotalsModelCounts>;
+    monthModels: Record<string, UsageTotalsModelCounts>;
+  };
+}
+
+let cachedPeriodModels: PeriodModelsCacheEntry | null = null;
+
 function resolvePeriodModels(
   usage: UsageSummarySnapshot | null | undefined,
   usageTotals: NonNullable<WidgetPollingState['data']>['usageTotals'],
-): {
-  todayModels: Record<string, UsageTotalsModelCounts> | undefined;
-  monthModels: Record<string, UsageTotalsModelCounts> | undefined;
-} {
+): PeriodModelsResult {
+  const hasCompleteTotals = Boolean(
+    usageTotals &&
+      usageTotals.todayModels &&
+      typeof usageTotals.todayModels === 'object' &&
+      usageTotals.monthModels &&
+      typeof usageTotals.monthModels === 'object',
+  );
+  if (
+    hasCompleteTotals &&
+    (!usage ||
+      (usageTotals!.todayTokens === usage.todayTokens &&
+        usageTotals!.monthTokens === usage.monthTokens))
+  ) {
+    return {
+      todayModels: usageTotals!.todayModels,
+      monthModels: usageTotals!.monthModels,
+    };
+  }
   if (usage && Array.isArray(usage.days) && typeof usage.today === 'string' && usage.today.length >= 7) {
+    const updatedAt = typeof usage.updatedAt === 'string' ? usage.updatedAt : '';
     const today = usage.today;
+    const daysLength = usage.days.length;
+    const viewScope = usage.viewScope ?? '';
+    const todayTokens = usage.todayTokens;
+    const monthTokens = usage.monthTokens;
+    if (
+      cachedPeriodModels &&
+      cachedPeriodModels.today === today &&
+      cachedPeriodModels.daysLength === daysLength &&
+      cachedPeriodModels.viewScope === viewScope &&
+      cachedPeriodModels.todayTokens === todayTokens &&
+      cachedPeriodModels.monthTokens === monthTokens &&
+      (updatedAt ? cachedPeriodModels.updatedAt === updatedAt : cachedPeriodModels.usageRef === usage)
+    ) {
+      return cachedPeriodModels.result;
+    }
     const monthPrefix = today.slice(0, 7);
     const todayModels: Record<string, UsageTotalsModelCounts> = {};
     const monthModels: Record<string, UsageTotalsModelCounts> = {};
@@ -199,7 +251,18 @@ function resolvePeriodModels(
         addUsageDayModels(monthModels, day.models);
       }
     }
-    return { todayModels, monthModels };
+    const result = { todayModels, monthModels };
+    cachedPeriodModels = {
+      usageRef: usage,
+      updatedAt,
+      today,
+      daysLength,
+      viewScope,
+      todayTokens,
+      monthTokens,
+      result,
+    };
+    return result;
   }
   return {
     todayModels: usageTotals?.todayModels,
@@ -298,46 +361,128 @@ export function renderWidgetTree(params: {
   return activeGroup;
 }
 
-const LAYOUT_RELEVANT_SELECTOR =
-  'button,[role="button"],a[href],input,select,[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[id="antigravity.agentSidePanelInputBox"],[data-testid="pane-titlebar-toolbar"],[data-testid="toggle-aux-sidebar"],[data-testid="sidecar-iframe-slot"],[data-testid="sidecar-iframe"],[data-testid="aux-pane-split"],[data-sidecar-id]';
+const SIDECAR_PANEL_SELECTOR =
+  '[data-testid="sidecar-iframe-slot"],[data-testid="sidecar-iframe"],[data-testid="aux-pane-split"],[data-sidecar-id]';
 
-function isLayoutRelevantNode(candidate: Node): boolean {
-  if (candidate.nodeType !== 1) return false;
-  const el = candidate as Element;
-  return el.matches(LAYOUT_RELEVANT_SELECTOR) || Boolean(el.querySelector(LAYOUT_RELEVANT_SELECTOR));
+const COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR =
+  '[contenteditable="true"],[data-cascade-id],[data-testid="model-selector-trigger"],[data-testid="agent-input-box"],[id="antigravity.agentSidePanelInputBox"],[aria-label="Message input"],[data-testid="pane-titlebar-toolbar"],[data-testid="toggle-aux-sidebar"]';
+
+const STRUCTURAL_HOST_SELECTOR = `${COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR},${SIDECAR_PANEL_SELECTOR}`;
+
+const GENERIC_INTERACTIVE_SELECTOR = 'button,[role="button"],a[href],input,select';
+
+const IMPACT_NONE = 0;
+const IMPACT_LAYOUT = 1;
+const IMPACT_COMPOSER = 2;
+const IMPACT_SIDEBAR = 4;
+const IMPACT_ALL = IMPACT_LAYOUT | IMPACT_COMPOSER | IMPACT_SIDEBAR;
+const EMPTY_SIDEBAR_TARGETS: readonly (Element | null)[] = [];
+
+function matchesOrContains(el: Element, selector: string): boolean {
+  return el.matches(selector) || (el.childElementCount !== 0 && Boolean(el.querySelector(selector)));
 }
 
-function isRelevantMutation(
+function isFloatingOverlayNode(el: Element, target: Node): boolean {
+  const isPortalRoot = target === document.body || target === document.documentElement;
+  const isInlineFixed = (el as HTMLElement).style?.position === 'fixed';
+  if (!isPortalRoot && !isInlineFixed) return false;
+  return matchesOrContains(el, GENERIC_INTERACTIVE_SELECTOR);
+}
+
+function classifyStructuralNodeList(nodes: NodeList, target: Node): number {
+  let impact = IMPACT_NONE;
+  for (const candidate of nodes) {
+    if (candidate.nodeType !== 1) continue;
+    const el = candidate as Element;
+    if (matchesOrContains(el, STRUCTURAL_HOST_SELECTOR)) {
+      if (matchesOrContains(el, COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR)) {
+        impact |= IMPACT_COMPOSER | IMPACT_LAYOUT;
+      }
+      if (matchesOrContains(el, SIDECAR_PANEL_SELECTOR)) {
+        impact |= IMPACT_SIDEBAR;
+      }
+    } else if (isFloatingOverlayNode(el, target)) {
+      impact |= IMPACT_LAYOUT;
+    }
+    if (impact === IMPACT_ALL) return IMPACT_ALL;
+  }
+  return impact;
+}
+
+function classifyRelevantMutation(
   record: MutationRecord,
   node: HTMLElement | null,
   headerNode: HTMLElement | null,
-): boolean {
+  composer: ComposerMatch | null,
+  sidebarTargets: readonly (Element | null)[],
+): number {
   const target = record.target;
-  if (target === node || node?.contains(target)) return false;
-  if (target === headerNode || headerNode?.contains(target)) return false;
-  if (!node?.isConnected && !headerNode?.isConnected) return true;
-  if (node && (target.contains(node) || node.parentElement?.contains(target))) return true;
-  if (headerNode && (target.contains(headerNode) || headerNode.parentElement?.contains(target))) return true;
+  if (target === node || node?.contains(target)) return IMPACT_NONE;
+  if (target === headerNode || headerNode?.contains(target)) return IMPACT_NONE;
+  if (!node?.isConnected && !headerNode?.isConnected) return IMPACT_ALL;
+  if ((node && !node.isConnected) || (headerNode && !headerNode.isConnected)) return IMPACT_ALL;
+
+  const composerRow = composer?.row ?? node?.parentElement ?? null;
+  const composerScope = composer?.box ?? composer?.row.parentElement ?? node?.parentElement ?? null;
+  const headerScope = headerNode?.parentElement ?? null;
+  const inComposerRow = Boolean(
+    (node && target === node.parentElement) ||
+      (composerRow && (target === composerRow || composerRow.contains(target))),
+  );
+  const inComposerScope =
+    inComposerRow || Boolean(composerScope && (target === composerScope || composerScope.contains(target)));
+  const inHeaderScope = Boolean(headerScope && (target === headerScope || headerScope.contains(target)));
+
   if (record.type === 'attributes') {
     const attr = record.attributeName;
-    if (
-      attr === 'data-cascade-id' ||
-      attr === 'data-testid' ||
-      attr === 'data-sidecar-id' ||
-      attr === 'hidden' ||
-      attr === 'inert' ||
-      attr === 'contenteditable'
-    ) {
-      return true;
+    const targetEl = target.nodeType === 1 ? (target as Element) : null;
+    if (attr === 'data-sidecar-id') return IMPACT_SIDEBAR;
+    if (attr === 'data-cascade-id' || attr === 'contenteditable') return IMPACT_COMPOSER | IMPACT_LAYOUT;
+    if (attr === 'data-testid') {
+      if (targetEl?.matches(SIDECAR_PANEL_SELECTOR)) return IMPACT_SIDEBAR;
+      return IMPACT_ALL;
     }
+
+    const hitsSidebarTarget = Boolean(
+      sidebarTargets.some((el) => el && (target === el || target.contains(el))),
+    );
+
+    if (attr === 'hidden' || attr === 'inert') {
+      if ((node && target.contains(node)) || (headerNode && target.contains(headerNode))) {
+        return IMPACT_ALL;
+      }
+      if (inComposerScope || inHeaderScope) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+      if (hitsSidebarTarget) return IMPACT_SIDEBAR;
+      if (targetEl) {
+        if (targetEl.matches(COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR)) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+        if (targetEl.matches(SIDECAR_PANEL_SELECTOR)) return IMPACT_SIDEBAR;
+      }
+      return IMPACT_NONE;
+    }
+
     if (attr === 'style' || attr === 'class') {
-      return target.nodeType === 1 && (target as Element).matches(LAYOUT_RELEVANT_SELECTOR);
+      if (targetEl) {
+        if (targetEl.matches(COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR)) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+        if (targetEl.matches(SIDECAR_PANEL_SELECTOR)) return IMPACT_SIDEBAR;
+      }
+      if (inComposerScope) return IMPACT_LAYOUT;
+      if (inHeaderScope) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+      if (hitsSidebarTarget) return IMPACT_SIDEBAR;
+      return IMPACT_NONE;
     }
-    return isLayoutRelevantNode(target);
+
+    // Remaining observed attributes: data-tooltip-id, aria-label, role
+    if (targetEl) {
+      if (targetEl.matches(COMPOSER_AND_HEADER_STRUCTURAL_SELECTOR)) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+      if (targetEl.matches(SIDECAR_PANEL_SELECTOR)) return IMPACT_SIDEBAR;
+      if ((inComposerScope || inHeaderScope) && targetEl.matches(GENERIC_INTERACTIVE_SELECTOR)) {
+        return IMPACT_COMPOSER | IMPACT_LAYOUT;
+      }
+    }
+    return IMPACT_NONE;
   }
-  for (const added of record.addedNodes) {
-    if (isLayoutRelevantNode(added)) return true;
-  }
+
+  // childList mutation
   for (const removed of record.removedNodes) {
     if (
       removed === node ||
@@ -346,11 +491,45 @@ function isRelevantMutation(
         ((node && (removed as Element).contains(node)) ||
           (headerNode && (removed as Element).contains(headerNode))))
     ) {
-      return true;
+      return IMPACT_ALL;
     }
-    if (isLayoutRelevantNode(removed)) return true;
   }
-  return false;
+
+  const editor = composer?.editor ?? null;
+  const insideEditor = Boolean(editor && (target === editor || editor.contains(target)));
+  if (!insideEditor && (inComposerScope || inHeaderScope)) {
+    for (const added of record.addedNodes) {
+      if (added.nodeType === 1) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+    }
+    for (const removed of record.removedNodes) {
+      if (removed.nodeType === 1) return IMPACT_COMPOSER | IMPACT_LAYOUT;
+    }
+    if (inComposerRow) return IMPACT_LAYOUT;
+    return IMPACT_NONE;
+  }
+
+  let impact = IMPACT_NONE;
+  if (sidebarTargets.some((el) => el && target === el)) {
+    for (const added of record.addedNodes) {
+      if (added.nodeType === 1) {
+        impact |= IMPACT_SIDEBAR;
+        break;
+      }
+    }
+    if (!(impact & IMPACT_SIDEBAR)) {
+      for (const removed of record.removedNodes) {
+        if (removed.nodeType === 1) {
+          impact |= IMPACT_SIDEBAR;
+          break;
+        }
+      }
+    }
+  }
+
+  impact |= classifyStructuralNodeList(record.addedNodes, target);
+  if (impact === IMPACT_ALL) return IMPACT_ALL;
+  impact |= classifyStructuralNodeList(record.removedNodes, target);
+  return impact;
 }
 
 const DISCOVERY_OBSERVE_OPTS: MutationObserverInit = {
@@ -397,12 +576,25 @@ export type HostLifecycleUnbind = (() => void) & {
 export function bindHostLifecycleListeners(params: {
   getNode: () => HTMLElement | null;
   getHeaderNode?: () => HTMLElement | null;
+  getComposer?: () => ComposerMatch | null;
+  getSidebarTargets?: () => readonly (Element | null)[];
   expectsHeader?: boolean;
   shouldTrackScroll?: () => boolean;
-  scheduleLayout: () => void;
+  scheduleLayout: (dirtyComposer?: boolean, forceFit?: boolean) => void;
+  onSidebarMutation?: () => void;
   hideCards: () => void;
 }): HostLifecycleUnbind {
-  const { getNode, getHeaderNode, expectsHeader = false, shouldTrackScroll, scheduleLayout, hideCards } = params;
+  const {
+    getNode,
+    getHeaderNode,
+    getComposer,
+    getSidebarTargets,
+    expectsHeader = false,
+    shouldTrackScroll,
+    scheduleLayout,
+    onSidebarMutation,
+    hideCards,
+  } = params;
   let observerMode: 'discovery' | 'mounted' | null = null;
   let disposed = false;
 
@@ -414,11 +606,34 @@ export function bindHostLifecycleListeners(params: {
     const headerNode = getHeaderNode?.() ?? null;
     syncObserverMode();
     if (!node?.isConnected && !headerNode?.isConnected) {
-      if (records.length > 0) scheduleLayout();
+      if (records.length > 0) {
+        onSidebarMutation?.();
+        scheduleLayout(true, true);
+      }
       return;
     }
-    if (records.some((record) => isRelevantMutation(record, node, headerNode))) {
-      scheduleLayout();
+    if ((node && !node.isConnected) || (headerNode && !headerNode.isConnected)) {
+      onSidebarMutation?.();
+      scheduleLayout(true, true);
+      return;
+    }
+    const composer = getComposer?.() ?? null;
+    const sidebarTargets = getSidebarTargets?.() ?? EMPTY_SIDEBAR_TARGETS;
+    let impact = IMPACT_NONE;
+    for (const record of records) {
+      impact |= classifyRelevantMutation(record, node, headerNode, composer, sidebarTargets);
+      if (impact === IMPACT_ALL) break;
+    }
+    if (impact === IMPACT_NONE) return;
+    if (impact & IMPACT_SIDEBAR) {
+      onSidebarMutation?.();
+    }
+    if (impact & IMPACT_COMPOSER) {
+      scheduleLayout(true, true);
+    } else if (impact & IMPACT_LAYOUT) {
+      scheduleLayout(false, true);
+    } else if (impact & IMPACT_SIDEBAR) {
+      scheduleLayout(false, false);
     }
   });
 
@@ -442,15 +657,20 @@ export function bindHostLifecycleListeners(params: {
     const node = getNode();
     if (node && !e.composedPath().includes(node)) hideCards();
   };
+  const onResize = (): void => {
+    scheduleLayout(false, false);
+  };
   const onScroll = (): void => {
     const node = getNode();
-    if (!node?.isConnected || shouldTrackScroll?.()) {
-      scheduleLayout();
+    if (!node?.isConnected) {
+      scheduleLayout(true, true);
+    } else if (shouldTrackScroll?.()) {
+      scheduleLayout(false, false);
     }
   };
   document.addEventListener('keydown', onKey);
   document.addEventListener('pointerdown', onPointer);
-  window.addEventListener('resize', scheduleLayout, { passive: true });
+  window.addEventListener('resize', onResize, { passive: true });
   document.addEventListener('scroll', onScroll, { capture: true, passive: true });
 
   const unbind = (): void => {
@@ -459,7 +679,7 @@ export function bindHostLifecycleListeners(params: {
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('pointerdown', onPointer);
     document.removeEventListener('scroll', onScroll, true);
-    window.removeEventListener('resize', scheduleLayout);
+    window.removeEventListener('resize', onResize);
   };
   return Object.assign(unbind, { syncObserverMode });
 }

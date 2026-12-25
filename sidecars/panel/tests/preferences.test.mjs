@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {mkdtemp,readFile,writeFile,mkdir,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {createRequire} from 'node:module';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {PreferencesStore} from '../../../compat/preferences.mjs';
+const REPO=resolve(dirname(fileURLToPath(import.meta.url)),'..','..','..');
 const create=createRequire(import.meta.url)('../../../compat/i18n.cjs');
 async function fixture(t) {
   const directory=await mkdtemp(join(tmpdir(),'pulse-preferences-'));t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -345,4 +348,40 @@ test('themeStyle defaults to spectrum, migrates legacy files, toggles cleanly, a
     await assert.rejects(store.set({themeStyle:bad}),{message:'Invalid theme style preference'});
   }
   assert.equal((await store.get()).themeStyle,'spectrum');
+});
+
+test('validatePreferencesUpdateInput and inlineCardsSignature unify contract and runtime-ui validation including themeStyle',async t=>{
+  const prefsContract=join(REPO,'src','contracts','preferences.ts');
+  const dispatchSrc=join(REPO,'src','ui','runtime-ui','binding-dispatch.ts');
+  if(!existsSync(prefsContract)||!existsSync(dispatchSrc)){
+    t.skip('src/ is absent in this environment');
+    return;
+  }
+  const {validatePreferencesUpdateInput,inlineCardsSignature}=await import(pathToFileURL(prefsContract).href);
+  const {dispatchBindingCall}=await import(pathToFileURL(dispatchSrc).href);
+
+  assert.equal(inlineCardsSignature({inlineShowSpeed:true,inlineShowCache:false,inlineShowContext:true}),'101');
+  assert.equal(inlineCardsSignature({inlineShowSpeed:false,inlineShowCache:false,inlineShowContext:false}),'000');
+
+  assert.throws(()=>validatePreferencesUpdateInput({}),{message:'Invalid preferences request'});
+  assert.deepEqual(validatePreferencesUpdateInput({},{allowEmpty:true}),{});
+  assert.throws(()=>validatePreferencesUpdateInput({themeStyle:'invalid'}),{message:'Invalid theme style preference'});
+  assert.deepEqual(validatePreferencesUpdateInput({themeStyle:'native'}),{themeStyle:'native'});
+
+  let setCalls=0;
+  const host={
+    enabled:()=>true,
+    preferences:{
+      get:async()=>({language:'en',revision:1}),
+      set:async(val)=>{setCalls++;return val;},
+    },
+  };
+  await assert.rejects(
+    dispatchBindingCall(host,{mounted:false},{id:1,type:'preferences',input:{themeStyle:'bogus'}}),
+    {message:'Invalid theme style preference'},
+  );
+  assert.equal(setCalls,0,'binding-dispatch must reject invalid themeStyle before invoking preferences.set');
+  const readRes=await dispatchBindingCall(host,{mounted:false},{id:2,type:'preferences',input:{}});
+  assert.equal(readRes.handled,true);
+  assert.deepEqual(readRes.result,{language:'en',revision:1});
 });

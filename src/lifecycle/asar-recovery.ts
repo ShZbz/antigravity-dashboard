@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -10,9 +9,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../shared/runtime-utils.ts';
 import { readJsonObjectSync } from './fs-helpers.ts';
 
-export const LEGACY_ADAPTER_MARKER = '// AG_PULSE_INLINE_V1';
+const LEGACY_ADAPTER_MARKER = '// AG_PULSE_INLINE_V1';
 
 const MAX_ASAR_HEADER_BYTES = 16 * 1024 * 1024;
 const SMALL_NON_ASAR_SCAN_CAP = 1024 * 1024;
@@ -29,14 +29,10 @@ interface BackupPatchNote {
   originalSha256?: string;
 }
 
-function sha256Hex(data: Uint8Array): string {
-  return createHash('sha256').update(data).digest('hex');
-}
-
 /**
  * Parses an Electron ASAR archive buffer and returns its JSON header and payload base offset.
  */
-export function parseAsarArchive(data: Buffer): { header: AsarFileEntry; baseOffset: number } {
+function parseAsarArchive(data: Buffer): { header: AsarFileEntry; baseOffset: number } {
   if (data.length < 16) {
     throw new Error('Invalid ASAR archive: header too short');
   }
@@ -62,7 +58,7 @@ function lookupAsarEntry(header: AsarFileEntry, segments: readonly string[]): As
  * Reads a single bounded file entry directly from an `app.asar` on disk without loading
  * the entire archive into memory.
  */
-export function readAsarEntryFromFile(
+function readAsarEntryFromFile(
   appAsarPath: string,
   entrySegments: readonly string[],
   maxEntryBytes = 2 * 1024 * 1024,
@@ -130,7 +126,7 @@ export function hasLegacyPreloadMarkerFromFile(appAsarPath: string): boolean {
 /**
  * Locates a verified unpatched `app.asar` backup matching the current patched archive hash.
  */
-export function findOriginalBackupForCurrent(current: Buffer, backupsDir: string): Buffer | null {
+function findOriginalBackupForCurrent(current: Buffer, backupsDir: string): Buffer | null {
   if (!existsSync(backupsDir)) return null;
   const digest = sha256Hex(current);
   const entries = readdirSync(backupsDir, { withFileTypes: true })
@@ -157,7 +153,7 @@ export function findOriginalBackupForCurrent(current: Buffer, backupsDir: string
 /**
  * Checks whether a patched ASAR archive still carries the legacy preload marker.
  */
-export function hasLegacyPreloadMarker(current: Buffer): boolean {
+function hasLegacyPreloadMarker(current: Buffer): boolean {
   try {
     const { header, baseOffset } = parseAsarArchive(current);
     const preload = header.files?.dist?.files?.['preload.js'];

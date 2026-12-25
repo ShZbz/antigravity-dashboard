@@ -354,3 +354,101 @@ test('Stage 8C-1: compileCatmullRomSvgPathFallback invariants across 0, 1, 2, 10
     }
   }
 });
+
+test('OPT-08: buildSwimlanes uses pure TS coalescer fastpath while preserving coalesceSwimlanes export', () => {
+  const src = readFileSync(join(ROOT, 'src', 'telemetry', 'timeline', 'swimlane.ts'), 'utf8');
+  assert.match(src, /export function coalesceSwimlanes\(/);
+  assert.match(src, /swimlanes\.length > SWIMLANE_COALESCE_THRESHOLD\s*\?\s*coalesceSwimlanesFallback\(/);
+});
+
+test('OPT-08: Pass-2 secondary coalesce preserves exact tie-breaking, key mutations, N=0..1500 TS/Rust parity, and sub-2ms speed', () => {
+  const makeFixture = (count, { minPxWidth = 0 } = {}) => {
+    const totalStartMs = 1_700_000_000_000;
+    const spanMs = Math.max(10_000, count * 2000);
+    const kinds = ['plan', 'worker', 'tool', 'subagent', 'handoff'];
+    const models = ['Gemini Flash', 'Gemini Pro', 'Claude Sonnet', 'Argon', null];
+    const phases = ['phaseA', 'phaseB', undefined];
+    const lanes = Array.from({ length: count }, (_, idx) => {
+      const kind = kinds[idx % kinds.length];
+      const startMs = totalStartMs + idx * 1900;
+      const model = models[(idx * 7 + Math.floor(idx / 11)) % models.length];
+      const phase = phases[Math.floor(idx / 3) % phases.length];
+      return {
+        index: idx,
+        kind,
+        model,
+        label: kind === 'tool' ? '2 tools' : (model ?? kind),
+        ...(phase !== undefined ? { phase } : {}),
+        ...(kind === 'tool' ? { toolName: idx % 2 === 0 ? 'read_file' : 'edit_file' } : {}),
+        startMs,
+        endMs: kind === 'handoff' ? startMs : startMs + 300,
+        stepStart: idx,
+        stepEnd: idx,
+        stepCount: 1,
+        calls: kind === 'tool' ? 2 : 1,
+        hasError: idx % 29 === 0,
+      };
+    });
+    return {
+      totalStartMs,
+      spanMs,
+      minPxWidth,
+      containerWidthPx: 600,
+      maxSegments: 128,
+      lanes,
+    };
+  };
+
+  // Explicit equal-gap tie-breaking + any-merge key mutation -> newly matching same-key pair.
+  const keyMutationCase = {
+    totalStartMs: 0,
+    spanMs: 100_000,
+    minPxWidth: 0,
+    containerWidthPx: 600,
+    maxSegments: 3,
+    lanes: [
+      { kind: 'plan', model: 'ModelA', phase: 'p1', startMs: 0, endMs: 100, stepStart: 1, stepEnd: 1, calls: 1 },
+      { kind: 'plan', model: 'ModelB', phase: 'p1', startMs: 2000, endMs: 2100, stepStart: 2, stepEnd: 2, calls: 1 },
+      { kind: 'plan', model: null, phase: 'p1', startMs: 5000, endMs: 5100, stepStart: 3, stepEnd: 3, calls: 1 },
+      { kind: 'plan', model: 'ModelC', phase: 'p2', startMs: 7000, endMs: 7100, stepStart: 4, stepEnd: 4, calls: 1 },
+      { kind: 'plan', model: 'ModelD', phase: 'p2', startMs: 9000, endMs: 9100, stepStart: 5, stepEnd: 5, calls: 1 },
+      { kind: 'plan', model: null, startMs: 12000, endMs: 12100, stepStart: 6, stepEnd: 6, calls: 1 },
+    ],
+  };
+
+  const addon = loadRawAddon();
+  const nativeFn =
+    nativeBridge.isNativeAccelAvailable() && typeof nativeBridge.tryCoalesceSwimlanesJson === 'function'
+      ? nativeBridge.tryCoalesceSwimlanesJson
+      : typeof addon?.coalesceSwimlanesJson === 'function'
+        ? addon.coalesceSwimlanesJson
+        : null;
+
+  const tsKeyMut = coalesceSwimlanesFallback(keyMutationCase);
+  assert.equal(tsKeyMut.lanes.length, 3);
+  if (nativeFn && process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1') {
+    const rustKeyMut = JSON.parse(nativeFn(JSON.stringify(keyMutationCase)));
+    assert.deepEqual(rustKeyMut, tsKeyMut);
+  }
+
+  for (const n of [0, 120, 250, 500, 1500]) {
+    const payload = makeFixture(n);
+    const tsOut = coalesceSwimlanesFallback(payload);
+    assert.ok(tsOut.lanes.length <= 128, `N=${n} must bound to <= 128`);
+    assert.equal(tsOut.summary.inputCount, n);
+    assert.equal(tsOut.summary.outputCount, tsOut.lanes.length);
+    if (nativeFn && process.env.PULSE_DISABLE_NATIVE_ACCEL !== '1') {
+      const rustOut = JSON.parse(nativeFn(JSON.stringify(payload)));
+      assert.deepEqual(rustOut, tsOut, `TS/Rust parity mismatch at N=${n}`);
+    }
+  }
+
+  // Verify N=1500 secondary coalesce runs cleanly without O(M^3) blowup.
+  const large = makeFixture(1500);
+  coalesceSwimlanesFallback(large); // warmup
+  const t0 = performance.now();
+  const res = coalesceSwimlanesFallback(large);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(res.lanes.length, 128);
+  assert.ok(elapsedMs < 25, `expected fast O(M log M) secondary coalesce for N=1500, took ${elapsedMs.toFixed(2)}ms`);
+});

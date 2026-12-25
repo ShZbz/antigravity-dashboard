@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-pulse",
   "displayName": "Antigrative Dashboard",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Token throughput, cache hit, context window, quotas, and full-page Token Usage dashboard on Windows, Linux and macOS. English / Chinese switching.",
   "logo": "assets/logo.svg",
   "author": {

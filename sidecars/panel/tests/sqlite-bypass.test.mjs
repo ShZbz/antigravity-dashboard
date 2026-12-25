@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,7 +11,9 @@ import {
   isNativeAccelAvailable,
   readSqliteConversationMeta,
   readSqliteTrajectory,
+  readSqliteTrajectoryWithBytes,
 } from '../../../src/platform/native-bridge.ts';
+import { readTrajectoryFromSqliteWithBytes } from '../../../src/telemetry/reader/sqlite-trajectory-adapter.ts';
 import { DesktopUsage, UsageLedger, usageRecords } from '../usage.mjs';
 import { trajectoryMetrics } from '../metrics.mjs';
 import { buildModelTimeline } from '../timeline.mjs';
@@ -699,4 +701,185 @@ test('commercial Vertex provider=3 in SQLite produces partial:false usage record
   const summary = await ledger.summary(ACCOUNT);
   assert.equal(summary.partialRequests, 0);
   assert.equal(summary.totalTokens, 4102826);
+});
+
+test('OPT-02: TrajectoryReader idle SQLite stamp guard avoids rev bump/re-decode past idleRecheckMs and re-decodes on DB/WAL change', async (t) => {
+  if (!requireNative(t)) return;
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sqlite-stamp-guard-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const settledDb = join(dir, `${CID_ROOT}.db`);
+  const unlistedDb = join(dir, `${CID_SUB}.db`);
+  populateRichFixture(settledDb);
+  populateRichFixture(unlistedDb, { asSubagent: true });
+
+  let now = 1_000;
+  let rpcStepCalls = 0;
+  const client = {
+    now: () => now,
+    discover: async () => ({ pid: 1, port: 2, csrf: 'x' }),
+    call: async (method, body) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return { trajectorySummaries: {} };
+      }
+      if (method === 'GetCascadeTrajectorySteps') {
+        rpcStepCalls++;
+        const offset = Number(body?.stepOffset || 0);
+        return {
+          steps: Array.from({ length: Math.max(0, 12 - offset) }, () => ({
+            type: 'CORTEX_STEP_TYPE_VIEW_FILE',
+          })),
+        };
+      }
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+        return { generatorMetadata: [] };
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    },
+  };
+
+  const reader = new TrajectoryReader(client, {
+    conversationsDir: dir,
+    idleRecheckMs: 5_000,
+    modelTimelineEnabled: true,
+  });
+  const summary = {
+    stepCount: 11,
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    lastModifiedTime: '2026-04-17T12:31:00Z',
+  };
+
+  // 1. Initial settled read records sqliteStamp and N-API byte length.
+  const r1 = await reader.read(CID_ROOT, { summary });
+  const entry1 = reader.entries.get(CID_ROOT);
+  assert.ok(entry1);
+  assert.equal(entry1.rev, 1);
+  assert.ok(typeof entry1.sqliteStamp === 'string' && entry1.sqliteStamp.length > 0);
+  const expectedBytes = readSqliteTrajectoryWithBytes(settledDb, CID_ROOT, {
+    modelTimelineEnabled: true,
+  })?.bytes;
+  assert.equal(entry1.bytes, expectedBytes);
+  assert.equal(r1.trajectoryMetadata.stepCount, 11);
+  assert.equal(r1.trajectoryMetadata.maxStepIdx, 10);
+
+  // 2. Past idleRecheckMs with unchanged DB/WAL stamp: returns cached object, refreshes verifiedAt, does NOT bump rev.
+  now += 20_000;
+  const r2 = await reader.read(CID_ROOT, { summary });
+  assert.equal(r2, r1, 'unchanged SQLite stamp must return cached TrajectoryResult without re-decoding');
+  assert.equal(reader.entries.get(CID_ROOT)?.rev, 1, 'rev must not increment on unchanged stamp');
+  assert.equal(reader.entries.get(CID_ROOT)?.verifiedAt, now);
+
+  // 3. Changing DB mtime invalidates sqliteStamp and immediately re-decodes & bumps rev.
+  const stBefore = await stat(settledDb);
+  const nextMtime = new Date(stBefore.mtimeMs + 5_000);
+  await utimes(settledDb, nextMtime, nextMtime);
+  now += 20_000;
+  const r3 = await reader.read(CID_ROOT, { summary });
+  assert.notEqual(r3, r1, 'DB mtime change must trigger immediate re-decode');
+  assert.equal(reader.entries.get(CID_ROOT)?.rev, 2);
+
+  // 4. Adding/modifying companion -wal file immediately invalidates stamp and re-decodes.
+  const walPath = `${settledDb}-wal`;
+  writeFileSync(walPath, Buffer.alloc(0));
+  const walMtime = new Date(Date.now() + 10_000);
+  await utimes(walPath, walMtime, walMtime);
+  now += 20_000;
+  const r4 = await reader.read(CID_ROOT, { summary });
+  assert.notEqual(r4, r3, 'WAL stamp change must trigger immediate re-decode');
+  assert.equal(reader.entries.get(CID_ROOT)?.rev, 3);
+
+  // 5. force:true bypasses stamp guard and re-decodes even when DB/WAL stamp is unchanged.
+  const r5 = await reader.read(CID_ROOT, { summary, force: true });
+  assert.notEqual(r5, r4);
+  assert.equal(reader.entries.get(CID_ROOT)?.rev, 4);
+
+  // 6. Unlisted catch-fallback path also guards by sqliteStamp past idleRecheckMs.
+  const u1 = await reader.read(CID_SUB);
+  assert.equal(reader.entries.get(CID_SUB)?.rev, 1);
+  assert.ok(reader.entries.get(CID_SUB)?.sqliteStamp);
+  now += 20_000;
+  const u2 = await reader.read(CID_SUB);
+  assert.equal(u2, u1, 'unlisted DB with unchanged stamp past idleRecheckMs must not re-decode');
+  assert.equal(reader.entries.get(CID_SUB)?.rev, 1);
+  const uSt = await stat(unlistedDb);
+  const uNext = new Date(uSt.mtimeMs + 5_000);
+  await utimes(unlistedDb, uNext, uNext);
+  now += 20_000;
+  const u3 = await reader.read(CID_SUB);
+  assert.notEqual(u3, u1, 'unlisted DB mtime change must immediately re-decode');
+  assert.equal(reader.entries.get(CID_SUB)?.rev, 2);
+
+  // 7. Switching to non-SQLite RPC path explicitly resets entry.sqliteStamp to null.
+  now += 20_000;
+  const rRpc = await reader.read(CID_ROOT, {
+    summary: { ...summary, stepCount: 12 },
+  });
+  assert.equal(rpcStepCalls, 1);
+  assert.equal(rRpc.numTotalSteps, 12);
+  assert.equal(reader.entries.get(CID_ROOT)?.sqliteStamp, null);
+});
+
+test('OPT-02: sqlite-trajectory-adapter skips second DB open when projected metadata is present and falls back only when omitted', async (t) => {
+  if (!requireNative(t)) return;
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sqlite-single-open-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const subDb = join(dir, `${CID_SUB}.db`);
+  populateRichFixture(subDb, { asSubagent: true });
+
+  // 1. Real native payload carries trajectory.metadata + maxStepIdx -> 0 readConversationMeta calls.
+  let metaCalls = 0;
+  const res = readTrajectoryFromSqliteWithBytes(
+    CID_SUB,
+    subDb,
+    { stepCount: 11, status: 'CASCADE_RUN_STATUS_IDLE' },
+    true,
+    8 * 1024 * 1024,
+    false,
+    {
+      readConversationMeta: (...args) => {
+        metaCalls++;
+        return readSqliteConversationMeta(...args);
+      },
+    },
+  );
+  assert.ok(res);
+  assert.equal(metaCalls, 0, 'must not invoke readSqliteConversationMeta when projected metadata is present');
+  assert.ok(res.estimatedBytes > 0);
+  const directMeta = readSqliteConversationMeta(subDb, CID_SUB);
+  assert.deepEqual(res.value.trajectoryMetadata, directMeta);
+
+  // 2. Older .node payload omitting trajectory.metadata -> falls back to readConversationMeta once.
+  let fallbackMetaCalls = 0;
+  const legacyRes = readTrajectoryFromSqliteWithBytes(
+    CID_SUB,
+    subDb,
+    { stepCount: 1, status: 'CASCADE_RUN_STATUS_IDLE' },
+    false,
+    8 * 1024 * 1024,
+    false,
+    {
+      readTrajectoryWithBytes: () => ({
+        value: {
+          trajectory: {
+            cascadeId: CID_SUB,
+            steps: [{ type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: {} }],
+            generatorMetadata: [],
+          },
+          numTotalSteps: 1,
+          numTotalGeneratorMetadata: 0,
+          status: 'CASCADE_RUN_STATUS_IDLE',
+        },
+        bytes: 256,
+      }),
+      readConversationMeta: (...args) => {
+        fallbackMetaCalls++;
+        return readSqliteConversationMeta(...args);
+      },
+    },
+  );
+  assert.ok(legacyRes);
+  assert.equal(fallbackMetaCalls, 1, 'must fall back to readSqliteConversationMeta when projected metadata is omitted');
+  assert.equal(legacyRes.estimatedBytes, 256);
+  assert.deepEqual(legacyRes.value.trajectoryMetadata, directMeta);
 });

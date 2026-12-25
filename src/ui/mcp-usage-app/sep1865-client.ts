@@ -16,7 +16,6 @@ export const TOOL_CANCELLED_METHOD = 'ui/notifications/tool-cancelled';
 export const HOST_CONTEXT_CHANGED_METHOD = 'ui/notifications/host-context-changed';
 export const SIZE_CHANGED_METHOD = 'ui/notifications/size-changed';
 export const RESOURCE_TEARDOWN_METHOD = 'ui/resource-teardown';
-export const REQUEST_TEARDOWN_METHOD = 'ui/notifications/request-teardown';
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export type McpUiTheme = 'light' | 'dark';

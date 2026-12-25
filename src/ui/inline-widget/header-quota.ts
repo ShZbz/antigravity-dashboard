@@ -10,12 +10,77 @@ export const HEADER_QUOTA_CONTAINER_ID = 'ag-pulse-header-quota';
 
 const OWN_SIDECAR_ID = 'antigravity-pulse/panel';
 const OWN_PANEL_TITLE = 'Antigrative Dashboard';
+const OWN_SIDECAR_SLOT_SELECTOR = `[data-testid="sidecar-iframe-slot"][data-sidecar-id="${OWN_SIDECAR_ID}"],[data-testid="sidecar-iframe-slot"][data-sidecar-id$="/${OWN_SIDECAR_ID}"]`;
+const SIDECAR_IFRAME_SELECTOR = 'iframe[data-testid="sidecar-iframe"]';
+const SLIDE_TRANSITION_PROPERTIES = new Set([
+  'width',
+  'max-width',
+  'flex-basis',
+  'transform',
+  'margin',
+  'margin-left',
+  'margin-right',
+  'inset',
+  'left',
+  'right',
+]);
 
 export interface HeaderQuotaAnchor {
   container: HTMLElement;
   before: Element | null;
   gapPx: number;
   kind: 'toolbar' | 'aux';
+}
+
+export interface OwnSidebarVisibilityCache {
+  slotEl: HTMLElement | null;
+  iframeEl: HTMLIFrameElement | null;
+  multiple: boolean;
+  scanned: boolean;
+  dirty: boolean;
+}
+
+function createOwnSidebarCache(): OwnSidebarVisibilityCache {
+  return {
+    slotEl: null,
+    iframeEl: null,
+    multiple: false,
+    scanned: false,
+    dirty: true,
+  };
+}
+
+function matchesOwnSidecarId(id: string | null | undefined): boolean {
+  return Boolean(id && (id === OWN_SIDECAR_ID || id.endsWith(`/${OWN_SIDECAR_ID}`)));
+}
+
+function matchesOwnIframe(frame: HTMLIFrameElement): boolean {
+  const closestId = frame.closest('[data-sidecar-id]')?.getAttribute('data-sidecar-id') || '';
+  const src = frame.getAttribute('src') || '';
+  return (
+    matchesOwnSidecarId(closestId) ||
+    frame.title === OWN_PANEL_TITLE ||
+    /^plugin:\/\/antigravity-pulse--panel\b/i.test(src)
+  );
+}
+
+function isCachedOwnSlotValid(slotEl: HTMLElement | null): slotEl is HTMLElement {
+  return Boolean(
+    slotEl?.isConnected &&
+      slotEl.getAttribute('data-testid') === 'sidecar-iframe-slot' &&
+      matchesOwnSidecarId(slotEl.getAttribute('data-sidecar-id')),
+  );
+}
+
+function isCachedOwnIframeValid(
+  iframeEl: HTMLIFrameElement | null,
+  slotEl: HTMLElement | null,
+): iframeEl is HTMLIFrameElement {
+  if (!iframeEl?.isConnected) return false;
+  if (slotEl) {
+    return isCachedOwnSlotValid(slotEl) && slotEl.contains(iframeEl);
+  }
+  return matchesOwnIframe(iframeEl);
 }
 
 function isVisiblyInViewport(el: Element, win: Window = window): boolean {
@@ -52,32 +117,103 @@ function isVisiblyInViewport(el: Element, win: Window = window): boolean {
  * Returns true ONLY when the right auxiliary side panel is currently open
  * and visibly displaying THIS plugin's sidecar panel (`antigravity-pulse/panel`).
  * Returns false when the side panel is closed or showing any other tab/plugin.
+ *
+ * When `cache` is provided, performs an O(1) check on cached connected elements
+ * first and only falls back to `document.querySelectorAll` when invalidated or
+ * disconnected.
  */
-export function isOwnSidebarPanelVisible(doc: Document = document, win: Window = window): boolean {
-  const slots = doc.querySelectorAll<HTMLElement>(
-    `[data-testid="sidecar-iframe-slot"][data-sidecar-id="${OWN_SIDECAR_ID}"],[data-testid="sidecar-iframe-slot"][data-sidecar-id$="/${OWN_SIDECAR_ID}"]`,
-  );
+export function isOwnSidebarPanelVisible(
+  doc: Document = document,
+  win: Window = window,
+  cache?: OwnSidebarVisibilityCache,
+): boolean {
+  if (cache && !cache.dirty && cache.scanned && !cache.multiple) {
+    if (cache.iframeEl) {
+      if (isCachedOwnIframeValid(cache.iframeEl, cache.slotEl)) {
+        return isVisiblyInViewport(cache.iframeEl, win);
+      }
+    } else if (cache.slotEl) {
+      if (isCachedOwnSlotValid(cache.slotEl)) {
+        const childIframe =
+          cache.slotEl.childElementCount !== 0
+            ? cache.slotEl.querySelector<HTMLIFrameElement>('iframe[data-testid="sidecar-iframe"], iframe')
+            : null;
+        if (childIframe) {
+          cache.iframeEl = childIframe;
+          return isVisiblyInViewport(childIframe, win);
+        }
+        return isVisiblyInViewport(cache.slotEl, win);
+      }
+    } else {
+      return false;
+    }
+  }
+
+  let firstSlot: HTMLElement | null = null;
+  let firstIframe: HTMLIFrameElement | null = null;
+  let matchCount = 0;
+
+  const slots = doc.querySelectorAll<HTMLElement>(OWN_SIDECAR_SLOT_SELECTOR);
   for (const slot of slots) {
+    matchCount++;
     const iframe = slot.querySelector<HTMLIFrameElement>('iframe[data-testid="sidecar-iframe"], iframe');
+    if (!firstSlot && !firstIframe) {
+      firstSlot = slot;
+      firstIframe = iframe;
+    }
     if (iframe) {
-      if (isVisiblyInViewport(iframe, win)) return true;
+      if (isVisiblyInViewport(iframe, win)) {
+        if (cache) {
+          cache.slotEl = slot;
+          cache.iframeEl = iframe;
+          cache.multiple = slots.length > 1;
+          cache.scanned = true;
+          cache.dirty = false;
+        }
+        return true;
+      }
     } else if (isVisiblyInViewport(slot, win)) {
+      if (cache) {
+        cache.slotEl = slot;
+        cache.iframeEl = null;
+        cache.multiple = slots.length > 1;
+        cache.scanned = true;
+        cache.dirty = false;
+      }
       return true;
     }
   }
 
-  const iframes = doc.querySelectorAll<HTMLIFrameElement>('iframe[data-testid="sidecar-iframe"]');
+  const iframes = doc.querySelectorAll<HTMLIFrameElement>(SIDECAR_IFRAME_SELECTOR);
   for (const frame of iframes) {
-    const closestId = frame.closest('[data-sidecar-id]')?.getAttribute('data-sidecar-id') || '';
-    const src = frame.getAttribute('src') || '';
-    const matchesOwn =
-      closestId === OWN_SIDECAR_ID ||
-      closestId.endsWith(`/${OWN_SIDECAR_ID}`) ||
-      frame.title === OWN_PANEL_TITLE ||
-      /^plugin:\/\/antigravity-pulse--panel\b/i.test(src);
-    if (matchesOwn && isVisiblyInViewport(frame, win)) {
+    if (!matchesOwnIframe(frame)) continue;
+    const owningSlot = frame.closest<HTMLElement>('[data-testid="sidecar-iframe-slot"]');
+    if (owningSlot && owningSlot === firstSlot && frame === firstIframe) {
+      continue;
+    }
+    matchCount++;
+    if (!firstSlot && !firstIframe) {
+      firstSlot = owningSlot;
+      firstIframe = frame;
+    }
+    if (isVisiblyInViewport(frame, win)) {
+      if (cache) {
+        cache.slotEl = owningSlot;
+        cache.iframeEl = frame;
+        cache.multiple = matchCount > 1;
+        cache.scanned = true;
+        cache.dirty = false;
+      }
       return true;
     }
+  }
+
+  if (cache) {
+    cache.slotEl = firstSlot;
+    cache.iframeEl = firstIframe;
+    cache.multiple = matchCount > 1;
+    cache.scanned = true;
+    cache.dirty = false;
   }
   return false;
 }
@@ -155,6 +291,10 @@ export class HeaderQuotaController {
   private rings: QuotaRingsController | null = null;
   private auxResizeObserver: ResizeObserver | null = null;
   private observedAuxTarget: Element | null = null;
+  private observedOwnSlotTarget: Element | null = null;
+  private auxTargetDirty = true;
+  private readonly ownSidebarCache: OwnSidebarVisibilityCache = createOwnSidebarCache();
+  private readonly sidebarTargets: [Element | null, Element | null] = [null, null];
   private slideCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private transitionListenersBound = false;
 
@@ -187,6 +327,24 @@ export class HeaderQuotaController {
 
   get isHidden(): boolean {
     return this.hidden;
+  }
+
+  getSidebarTargets(): readonly (Element | null)[] {
+    this.sidebarTargets[0] = this.observedAuxTarget;
+    this.sidebarTargets[1] = this.ownSidebarCache.slotEl;
+    return this.sidebarTargets;
+  }
+
+  invalidateSidebarCache(): void {
+    this.ownSidebarCache.dirty = true;
+    this.auxTargetDirty = true;
+  }
+
+  private hasConnectedOwnTarget(): boolean {
+    return (
+      isCachedOwnIframeValid(this.ownSidebarCache.iframeEl, this.ownSidebarCache.slotEl) ||
+      isCachedOwnSlotValid(this.ownSidebarCache.slotEl)
+    );
   }
 
   private ensureDom(): void {
@@ -237,20 +395,43 @@ export class HeaderQuotaController {
 
   private readonly onSlideTransition = (event: TransitionEvent): void => {
     if (this.disposed || !this.host?.isConnected) return;
+    if (!SLIDE_TRANSITION_PROPERTIES.has(event.propertyName)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-    if (
-      target.closest('[data-testid="aux-pane-split"],[data-testid="sidecar-iframe-slot"]') ||
-      target.querySelector('[data-testid="sidecar-iframe-slot"]')
-    ) {
-      this.syncVisibility();
-      if (event.type === 'transitionrun') {
-        if (this.slideCheckTimer) clearTimeout(this.slideCheckTimer);
-        this.slideCheckTimer = setTimeout(() => {
-          this.slideCheckTimer = null;
-          if (!this.disposed) this.syncVisibility();
-        }, 120);
-      }
+
+    const aux = this.observedAuxTarget?.isConnected ? this.observedAuxTarget : null;
+    const slot = this.ownSidebarCache.slotEl?.isConnected ? this.ownSidebarCache.slotEl : null;
+
+    let isSidebarSlide = false;
+    if (aux && (target === aux || aux.contains(target) || target.contains(aux))) {
+      isSidebarSlide = true;
+    } else if (slot && (target === slot || slot.contains(target) || target.contains(slot))) {
+      isSidebarSlide = true;
+    } else if (!aux && !slot) {
+      isSidebarSlide = Boolean(
+        target.closest('[data-testid="aux-pane-split"],[data-testid="sidecar-iframe-slot"]') ||
+          target.querySelector('[data-testid="sidecar-iframe-slot"]'),
+      );
+    } else {
+      return;
+    }
+
+    if (!isSidebarSlide) return;
+    if (!this.hasConnectedOwnTarget()) {
+      this.ownSidebarCache.dirty = true;
+    }
+    this.syncVisibility();
+    if (event.type === 'transitionrun') {
+      if (this.slideCheckTimer) clearTimeout(this.slideCheckTimer);
+      this.slideCheckTimer = setTimeout(() => {
+        this.slideCheckTimer = null;
+        if (!this.disposed) {
+          if (!this.hasConnectedOwnTarget()) {
+            this.ownSidebarCache.dirty = true;
+          }
+          this.syncVisibility();
+        }
+      }, 120);
     }
   };
 
@@ -272,19 +453,49 @@ export class HeaderQuotaController {
     }
   }
 
-  private observeAuxSplit(): void {
-    if (typeof ResizeObserver !== 'function') return;
-    const target = document.querySelector('[data-testid="aux-pane-split"]');
-    if (target === this.observedAuxTarget) return;
-    this.auxResizeObserver?.disconnect();
-    this.observedAuxTarget = target;
-    if (!target) return;
+  private ensureAuxResizeObserver(): ResizeObserver | null {
+    if (typeof ResizeObserver !== 'function') return null;
     if (!this.auxResizeObserver) {
-      this.auxResizeObserver = new ResizeObserver(() => {
-        if (!this.disposed) this.syncVisibility();
+      this.auxResizeObserver = new ResizeObserver((entries) => {
+        if (this.disposed) return;
+        const hitAux = entries.some((entry) => entry.target === this.observedAuxTarget);
+        if (hitAux && !this.hasConnectedOwnTarget()) {
+          this.ownSidebarCache.dirty = true;
+        }
+        this.syncVisibility();
       });
     }
-    this.auxResizeObserver.observe(target);
+    return this.auxResizeObserver;
+  }
+
+  private syncOwnSlotObserver(): void {
+    const observer = this.ensureAuxResizeObserver();
+    if (!observer) return;
+    const slot = this.ownSidebarCache.slotEl;
+    const next = slot?.isConnected && slot !== this.observedAuxTarget ? slot : null;
+    if (next === this.observedOwnSlotTarget) return;
+    if (this.observedOwnSlotTarget) observer.unobserve(this.observedOwnSlotTarget);
+    this.observedOwnSlotTarget = next;
+    if (next) observer.observe(next);
+  }
+
+  private observeAuxSplit(allowFastPath = false): void {
+    const observer = this.ensureAuxResizeObserver();
+    if (!observer) return;
+    if (
+      allowFastPath &&
+      !this.auxTargetDirty &&
+      (this.observedAuxTarget === null || this.observedAuxTarget.isConnected)
+    ) {
+      return;
+    }
+    const target = document.querySelector('[data-testid="aux-pane-split"]');
+    this.auxTargetDirty = false;
+    if (target === this.observedAuxTarget) return;
+    if (this.observedAuxTarget) observer.unobserve(this.observedAuxTarget);
+    this.observedAuxTarget = target;
+    if (target) observer.observe(target);
+    this.syncOwnSlotObserver();
   }
 
   private isAnchorStillValid(): boolean {
@@ -305,10 +516,10 @@ export class HeaderQuotaController {
     return false;
   }
 
-  mount(): boolean {
+  mount(allowFastPath = false): boolean {
     if (this.disposed) return false;
     if (this.isAnchorStillValid()) {
-      this.observeAuxSplit();
+      this.observeAuxSplit(allowFastPath);
       this.bindTransitionListeners();
       this.syncVisibility();
       return true;
@@ -348,7 +559,7 @@ export class HeaderQuotaController {
     this.anchorBefore = anchor.before;
     this.anchorKind = anchor.kind;
 
-    this.observeAuxSplit();
+    this.observeAuxSplit(false);
     this.bindTransitionListeners();
     this.syncVisibility();
     if (!alreadyPlaced && this.lastData) {
@@ -360,6 +571,15 @@ export class HeaderQuotaController {
   private unmount(): void {
     this.auxResizeObserver?.disconnect();
     this.observedAuxTarget = null;
+    this.observedOwnSlotTarget = null;
+    this.auxTargetDirty = true;
+    this.ownSidebarCache.slotEl = null;
+    this.ownSidebarCache.iframeEl = null;
+    this.ownSidebarCache.multiple = false;
+    this.ownSidebarCache.scanned = false;
+    this.ownSidebarCache.dirty = true;
+    this.sidebarTargets[0] = null;
+    this.sidebarTargets[1] = null;
     this.anchorContainer = null;
     this.anchorBefore = null;
     this.anchorKind = null;
@@ -380,7 +600,8 @@ export class HeaderQuotaController {
 
   syncVisibility(): void {
     if (!this.host || !this.innerEl) return;
-    const ownSidebarOpen = isOwnSidebarPanelVisible(document, window);
+    const ownSidebarOpen = isOwnSidebarPanelVisible(document, window, this.ownSidebarCache);
+    this.syncOwnSlotObserver();
     const shouldHide = !this.enabledByPreference || !this.enabledGlobally || ownSidebarOpen;
     const reason = !this.enabledByPreference
       ? 'preference'

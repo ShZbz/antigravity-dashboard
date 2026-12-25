@@ -11,6 +11,11 @@ import type {
 } from './usage.ts';
 
 /**
+ * Shared authentication header name for loopback Pulse sidecar HTTP IPC.
+ */
+export const PULSE_IPC_TOKEN_HEADER = 'x-pulse-token';
+
+/**
  * Host application theme preference mode.
  */
 export type HostThemeMode = 'dark' | 'light' | 'system';

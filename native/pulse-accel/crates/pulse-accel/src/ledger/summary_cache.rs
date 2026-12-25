@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -9,7 +10,6 @@ use pulse_core::common::bin_codec::{
     append_checksum_tail, verify_checksum_tail, write_str, BinCursor,
 };
 
-use crate::ledger::summary_query::UsageSummarySnapshotOut;
 use crate::ledger::types::{
     validate_cached_sentinel_i64, CachedFileEntry, ManualEntryMeta, PackedUsageRecord, RecordId,
     StringPoolBuilder, REC_FLAG_LEGACY, REC_FLAG_PARTIAL,
@@ -19,6 +19,7 @@ pub(crate) const LEDGER_CACHE_FILE: &str = "ledger-compact-v1.bin";
 pub(crate) const LEDGER_CACHE_MAGIC: &[u8; 8] = b"AGPLDG01";
 pub(crate) const LEDGER_CACHE_VERSION: u32 = 1;
 pub(crate) const ASYNC_PERSIST_MIN_ENTRIES: usize = 32;
+pub(crate) const MAX_DIR_SLOTS: usize = 4;
 
 pub(crate) type SummaryEntriesMap = HashMap<u16, HashMap<Box<str>, Arc<CachedFileEntry>>>;
 
@@ -27,7 +28,8 @@ pub(crate) struct CachedSummarySnapshot {
     pub accounts_stamp: (Option<i128>, Option<u64>),
     pub ownership_stamp: (Option<i128>, Option<u64>),
     pub all_scopes: Vec<String>,
-    pub snapshot: UsageSummarySnapshotOut,
+    pub output_json: String,
+    pub updated_at_range: Range<usize>,
 }
 
 #[derive(Default)]
@@ -45,7 +47,19 @@ pub(crate) struct InMemLedgerCache {
     pub persist_pending: bool,
 }
 
-pub(crate) static LEDGER_MEM_CACHE: Mutex<Option<InMemLedgerCache>> = Mutex::new(None);
+pub(crate) static LEDGER_MEM_CACHE: Mutex<Vec<InMemLedgerCache>> = Mutex::new(Vec::new());
+
+pub(crate) fn upsert_ledger_mem_slot(slots: &mut Vec<InMemLedgerCache>, item: InMemLedgerCache) {
+    slots.retain(|c| c.directory != item.directory);
+    if slots.len() >= MAX_DIR_SLOTS {
+        slots.remove(0);
+    }
+    slots.push(item);
+}
+
+pub(crate) fn remove_ledger_mem_slot(slots: &mut Vec<InMemLedgerCache>, directory: &str) {
+    slots.retain(|c| c.directory != directory);
+}
 
 struct PendingPersistJob {
     gen: u64,
@@ -58,14 +72,14 @@ struct PendingPersistJob {
 struct PersistWorkerState {
     next_gen: u64,
     running: bool,
-    pending_job: Option<PendingPersistJob>,
+    pending_jobs: Vec<PendingPersistJob>,
     active_handle: Option<JoinHandle<()>>,
 }
 
 static PERSIST_WORKER: Mutex<PersistWorkerState> = Mutex::new(PersistWorkerState {
     next_gen: 0,
     running: false,
-    pending_job: None,
+    pending_jobs: Vec::new(),
     active_handle: None,
 });
 
@@ -79,13 +93,11 @@ fn run_persist_worker_loop() {
     loop {
         let job = {
             let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
-            match state.pending_job.take() {
-                Some(job) => job,
-                None => {
-                    state.running = false;
-                    return;
-                }
+            if state.pending_jobs.is_empty() {
+                state.running = false;
+                return;
             }
+            state.pending_jobs.remove(0)
         };
 
         let dir = Path::new(&job.directory);
@@ -95,15 +107,17 @@ fn run_persist_worker_loop() {
         let ok = persisted && (new_size.is_none() || new_mtime_ns.is_some());
 
         let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_mut() {
-            if c.directory == job.directory && c.persist_gen == job.gen {
+        if let Some(idx) = guard
+            .iter()
+            .position(|c| c.directory == job.directory && c.persist_gen == job.gen)
+        {
+            if ok {
+                let c = &mut guard[idx];
                 c.persist_pending = false;
-                if ok {
-                    c.bin_mtime_ns = new_mtime_ns;
-                    c.bin_size = new_size;
-                } else {
-                    *guard = None;
-                }
+                c.bin_mtime_ns = new_mtime_ns;
+                c.bin_size = new_size;
+            } else {
+                guard.remove(idx);
             }
         }
     }
@@ -118,13 +132,22 @@ pub(crate) fn enqueue_background_binary_persist(
 ) {
     let finished_handle = {
         let mut state = PERSIST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
-        state.pending_job = Some(PendingPersistJob {
+        let new_job = PendingPersistJob {
             gen,
             directory,
             entries,
             model_pool,
             scope_pool,
-        });
+        };
+        if let Some(existing) = state
+            .pending_jobs
+            .iter_mut()
+            .find(|j| j.directory == new_job.directory)
+        {
+            *existing = new_job;
+        } else {
+            state.pending_jobs.push(new_job);
+        }
         if state.running {
             return;
         }
@@ -174,44 +197,50 @@ pub fn release_ledger_mem_cache(mode: &str) -> bool {
             // and prevent races with temp-dir teardown or shutdown.
             join_background_persist();
             let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            guard.take().is_some()
+            let had_any = !guard.is_empty();
+            guard.clear();
+            guard.shrink_to_fit();
+            had_any
         }
         "soft" => {
             let mut guard = LEDGER_MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(cache) = guard.as_mut() else {
-                return false;
-            };
-            let had_raw = !cache.entries.is_empty()
-                || !cache.model_pool.is_empty()
-                || !cache.scope_pool.is_empty();
-            if !cache.soft_released {
-                let mut stamps: HashMap<String, HashMap<Box<str>, (i128, u64)>> =
-                    HashMap::with_capacity(cache.entries.len());
-                for (&scope_idx, files) in cache.entries.iter() {
-                    let Some(scope_name) = cache.scope_pool.get(scope_idx as usize) else {
-                        continue;
-                    };
-                    if files.is_empty() {
-                        continue;
+            let mut released_any = false;
+            for cache in guard.iter_mut() {
+                let had_raw = !cache.entries.is_empty()
+                    || !cache.model_pool.is_empty()
+                    || !cache.scope_pool.is_empty();
+                if !cache.soft_released {
+                    let mut stamps: HashMap<String, HashMap<Box<str>, (i128, u64)>> =
+                        HashMap::with_capacity(cache.entries.len());
+                    for (&scope_idx, files) in cache.entries.iter() {
+                        let Some(scope_name) = cache.scope_pool.get(scope_idx as usize) else {
+                            continue;
+                        };
+                        if files.is_empty() {
+                            continue;
+                        }
+                        let mut inner: HashMap<Box<str>, (i128, u64)> =
+                            HashMap::with_capacity(files.len());
+                        for (fname, entry) in files.iter() {
+                            inner.insert(fname.clone(), (entry.mtime_ns, entry.file_size));
+                        }
+                        inner.shrink_to_fit();
+                        stamps.insert(scope_name.clone(), inner);
                     }
-                    let mut inner: HashMap<Box<str>, (i128, u64)> =
-                        HashMap::with_capacity(files.len());
-                    for (fname, entry) in files.iter() {
-                        inner.insert(fname.clone(), (entry.mtime_ns, entry.file_size));
-                    }
-                    inner.shrink_to_fit();
-                    stamps.insert(scope_name.clone(), inner);
+                    stamps.shrink_to_fit();
+                    cache.file_stamps = stamps;
+                    cache.soft_released = true;
                 }
-                stamps.shrink_to_fit();
-                cache.file_stamps = stamps;
-                cache.soft_released = true;
+                cache.entries = Arc::new(HashMap::new());
+                cache.model_pool.clear();
+                cache.model_pool.shrink_to_fit();
+                cache.scope_pool.clear();
+                cache.scope_pool.shrink_to_fit();
+                if had_raw {
+                    released_any = true;
+                }
             }
-            cache.entries = Arc::new(HashMap::new());
-            cache.model_pool.clear();
-            cache.model_pool.shrink_to_fit();
-            cache.scope_pool.clear();
-            cache.scope_pool.shrink_to_fit();
-            had_raw
+            released_any
         }
         _ => false,
     }

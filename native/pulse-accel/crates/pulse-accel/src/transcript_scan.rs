@@ -23,6 +23,8 @@ pub struct ScanTranscriptInput {
     pub max_rows: Option<usize>,
     pub include_all_rows: Option<bool>,
     pub known_indices: Option<Vec<u64>>,
+    #[serde(default)]
+    pub known_ranges: Option<Vec<[u64; 2]>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -820,6 +822,84 @@ fn approx_row_json_bytes(row: &ScannedTranscriptRow) -> usize {
         + row.tool_names.iter().map(|s| s.len() + 3).sum::<usize>()
 }
 
+struct KnownIndexSet {
+    ranges: Vec<[u64; 2]>,
+    base_count: usize,
+    extra: HashSet<u64>,
+}
+
+impl KnownIndexSet {
+    fn new(known_ranges: Option<&[[u64; 2]]>, known_indices: Option<&[u64]>) -> Self {
+        let mut ranges: Vec<[u64; 2]> = Vec::new();
+        if let Some(raw) = known_ranges {
+            if !raw.is_empty() {
+                let mut valid: Vec<[u64; 2]> = raw
+                    .iter()
+                    .copied()
+                    .filter(|&[s, e]| s <= e)
+                    .collect();
+                valid.sort_unstable_by_key(|&[s, e]| (s, e));
+                for [s, e] in valid {
+                    if let Some(last) = ranges.last_mut() {
+                        if s <= last[1].saturating_add(1) {
+                            if e > last[1] {
+                                last[1] = e;
+                            }
+                            continue;
+                        }
+                    }
+                    ranges.push([s, e]);
+                }
+            }
+        }
+        let mut base_count: usize = 0;
+        for &[s, e] in &ranges {
+            let span = e.saturating_sub(s).saturating_add(1);
+            base_count = base_count.saturating_add(usize::try_from(span).unwrap_or(usize::MAX));
+        }
+        let mut set = Self {
+            ranges,
+            base_count,
+            extra: HashSet::new(),
+        };
+        if let Some(indices) = known_indices {
+            if set.ranges.is_empty() {
+                set.extra.reserve(indices.len());
+            }
+            for &idx in indices {
+                set.insert(idx);
+            }
+        }
+        set
+    }
+
+    #[inline]
+    fn ranges_contain(&self, idx: u64) -> bool {
+        if self.ranges.is_empty() {
+            return false;
+        }
+        let pos = self.ranges.partition_point(|&[_, e]| e < idx);
+        pos < self.ranges.len() && self.ranges[pos][0] <= idx
+    }
+
+    #[inline]
+    fn contains(&self, idx: u64) -> bool {
+        self.ranges_contain(idx) || self.extra.contains(&idx)
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.base_count.saturating_add(self.extra.len())
+    }
+
+    #[inline]
+    fn insert(&mut self, idx: u64) {
+        if !self.ranges_contain(idx) {
+            self.extra.insert(idx);
+        }
+    }
+}
+
 pub fn scan_transcript_file(input: &ScanTranscriptInput) -> Result<ScanTranscriptOutput, String> {
     let file = File::open(&input.file_path)
         .map_err(|e| format!("failed to open transcript {}: {e}", input.file_path))?;
@@ -839,11 +919,14 @@ pub fn scan_transcript_file(input: &ScanTranscriptInput) -> Result<ScanTranscrip
     let tail_max_lines = input.max_lines.unwrap_or(DEFAULT_MAX_LINES);
     let tail_max_bytes = input.tail_bytes.unwrap_or(DEFAULT_TAIL_BYTES);
 
-    let mut seen_indices: HashSet<u64> = input
-        .known_indices
-        .as_ref()
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default();
+    let mut seen_indices = if max_rows_limit.is_some() {
+        KnownIndexSet::new(
+            input.known_ranges.as_deref(),
+            input.known_indices.as_deref(),
+        )
+    } else {
+        KnownIndexSet::new(None, None)
+    };
 
     let mut reader = ChunkReader::new(file, start_offset, end_limit)
         .map_err(|e| format!("failed to seek transcript: {e}"))?;
@@ -977,7 +1060,7 @@ pub fn scan_transcript_file(input: &ScanTranscriptInput) -> Result<ScanTranscrip
         };
 
         if let Some(max_r) = max_rows_limit {
-            if !seen_indices.contains(&row.index) && seen_indices.len() >= max_r {
+            if !seen_indices.contains(row.index) && seen_indices.len() >= max_r {
                 limit = true;
                 committed_offset = line_start_offset;
                 eof = false;
@@ -1225,6 +1308,74 @@ mod tests {
         assert_eq!(val["needsChunkedFallback"], true);
         assert_eq!(val["nextOffset"], 0);
         assert_eq!(val["eof"], false);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn known_ranges_matches_known_indices_and_normalizes_overlaps() {
+        // Direct KnownIndexSet normalization & binary search checks.
+        let mut set = KnownIndexSet::new(
+            Some(&[[10, 12], [5, 2], [0, 3], [2, 5], [6, 7]]),
+            Some(&[4, 7, 20]),
+        );
+        // Normalized ranges: [[0, 7], [10, 12]] -> 8 + 3 = 11; extra: {20} (4 and 7 already in [0, 7]).
+        assert_eq!(set.ranges, vec![[0, 7], [10, 12]]);
+        assert_eq!(set.len(), 12);
+        assert!(set.contains(0));
+        assert!(set.contains(7));
+        assert!(!set.contains(8));
+        assert!(set.contains(11));
+        assert!(set.contains(20));
+        set.insert(3); // already in range
+        assert_eq!(set.len(), 12);
+        set.insert(8);
+        assert_eq!(set.len(), 13);
+        assert!(set.contains(8));
+
+        // End-to-end scan parity between knownRanges and legacy knownIndices.
+        let path = temp_path("known_ranges");
+        {
+            let mut f = File::create(&path).unwrap();
+            writeln!(f, r#"{{"step_index":2,"type":"USER_INPUT","content":"updated"}}"#).unwrap();
+            writeln!(f, r#"{{"step_index":5,"type":"PLANNER_RESPONSE","content":"new-ok"}}"#).unwrap();
+            writeln!(f, r#"{{"step_index":6,"type":"GENERIC","content":"overflow"}}"#).unwrap();
+        }
+
+        let res_ranges: serde_json::Value = serde_json::from_str(
+            &scan_transcript_file_json(
+                &serde_json::json!({
+                    "filePath": path.to_string_lossy(),
+                    "maxRows": 6,
+                    "includeAllRows": true,
+                    "knownRanges": [[0, 4]]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let res_indices: serde_json::Value = serde_json::from_str(
+            &scan_transcript_file_json(
+                &serde_json::json!({
+                    "filePath": path.to_string_lossy(),
+                    "maxRows": 6,
+                    "includeAllRows": true,
+                    "knownIndices": [0, 1, 2, 3, 4]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(res_ranges, res_indices);
+        assert_eq!(res_ranges["limit"], true);
+        assert_eq!(res_ranges["eof"], false);
+        let rows = res_ranges["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["index"], 2);
+        assert_eq!(rows[1]["index"], 5);
         let _ = std::fs::remove_file(&path);
     }
 }

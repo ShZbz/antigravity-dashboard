@@ -4,11 +4,13 @@ import type {
   InlineCardKey,
   InlineCardVisibility,
   PreferencesSnapshot,
+  PreferencesState,
   QuotaGroup,
 } from '../../contracts/index.ts';
 import {
   DEFAULT_COST_CURRENCY,
   DEFAULT_COST_EXCHANGE_RATE,
+  inlineCardsSignature,
   resolveCostCurrency,
   resolveCostExchangeRate,
   resolveCustomModelPrices,
@@ -17,6 +19,7 @@ import {
   resolveInlineCardVisibility,
 } from '../../contracts/preferences.ts';
 import { setMarkup as sharedSetMarkup } from '../../shared/dom.ts';
+import { customModelPricesSignature } from '../../shared/pricing.ts';
 import { CardInteractionController } from './card-interactions.ts';
 import {
   localizeWidgetTree,
@@ -43,7 +46,7 @@ import {
 } from './language-guide.ts';
 import { bindHostLifecycleListeners, mountWidgetShadowDom, renderWidgetTree } from './mount-dom.ts';
 import { WidgetPollingState } from './polling-state.ts';
-import { createDefaultCostPreferences, customModelPricesSignature } from './speed-card.ts';
+import { createDefaultCostPreferences } from './speed-card.ts';
 import type {
   ComposerMatch,
   UpdateMenuHandle,
@@ -54,6 +57,48 @@ import type {
 } from './types.ts';
 
 declare const __agPulseSelf: (() => void) | undefined;
+
+interface RevisionedPrefSlot<T> {
+  get: () => T;
+  apply: (prefs: PreferencesSnapshot | null | undefined) => {
+    accepted: boolean;
+    changed: boolean;
+    value: T;
+  };
+}
+
+function createRevisionedPrefSlot<T>(spec: {
+  storageKey: string;
+  parse: (raw: string | null) => T;
+  serialize: (value: T) => string;
+  signature: (value: T) => string;
+  hasKeys: (prefs: PreferencesState) => boolean;
+  extract: (prefs: PreferencesState, current: T) => T;
+}): RevisionedPrefSlot<T> {
+  let value = spec.parse(localGet(spec.storageKey));
+  let sig = spec.signature(value);
+  let lastRevision = -1;
+  return {
+    get: () => value,
+    apply: (prefs) => {
+      if (!prefs || typeof prefs !== 'object' || 'error' in prefs || !spec.hasKeys(prefs)) {
+        return { accepted: false, changed: false, value };
+      }
+      const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
+      if (rev !== null && rev < lastRevision) {
+        return { accepted: false, changed: false, value };
+      }
+      if (rev !== null) lastRevision = rev;
+      const next = spec.extract(prefs, value);
+      const nextSig = spec.signature(next);
+      const changed = nextSig !== sig;
+      value = next;
+      sig = nextSig;
+      localSet(spec.storageKey, spec.serialize(value));
+      return { accepted: true, changed, value };
+    },
+  };
+}
 
 export default function installAgPulseInlineWidget(): void {
   const win = window as WidgetWindow;
@@ -84,6 +129,9 @@ export default function installAgPulseInlineWidget(): void {
   let group: QuotaGroup | undefined;
   let composer: ComposerMatch | null = null;
   let composerDirty = true;
+  let pendingDirtyComposer = false;
+  let pendingForceFit = false;
+  let pendingRenderForceFit = false;
   let layoutFrame: number | null = null;
   let usageDashboard: UsageDashboardHandle | null = null;
   let updateMenu: UpdateMenuHandle | null = null;
@@ -92,129 +140,106 @@ export default function installAgPulseInlineWidget(): void {
   let latestPreferences: PreferencesSnapshot | null = null;
   let latestPrivacy: HostPrivacyConfig | null = null;
   let inlineFontScale = resolveFontScale(localGet('ag-pulse-inline-font-scale'));
-  const applyInlineFontScale = (scale: unknown): void => {
-    inlineFontScale = resolveFontScale(scale);
+  const applyInlineFontScale = (scale: unknown): boolean => {
+    const next = resolveFontScale(scale);
+    const changed = next !== inlineFontScale;
+    inlineFontScale = next;
     localSet('ag-pulse-inline-font-scale', String(inlineFontScale));
     node?.style.setProperty('--pulse-inline-font-scale', String(inlineFontScale));
-  };
-  const parseCachedCardVisibility = (): InlineCardVisibility => {
-    const raw = localGet('ag-pulse-inline-cards');
-    if (!raw) return resolveInlineCardVisibility(null);
-    try {
-      return resolveInlineCardVisibility(JSON.parse(raw) as Partial<Record<InlineCardKey, unknown>>);
-    } catch {
-      return resolveInlineCardVisibility(null);
-    }
-  };
-  let cardVisibility: InlineCardVisibility = parseCachedCardVisibility();
-  let lastCardPrefsRevision = -1;
-  const parseCachedHeaderQuota = (): boolean => {
-    const raw = localGet('ag-pulse-header-quota');
-    return raw === 'false' ? false : true;
-  };
-  let headerQuotaVisible: boolean = parseCachedHeaderQuota();
-  let lastHeaderQuotaRevision = -1;
-  const parseCachedCostPreferences = (): CostPreferences => {
-    const raw = localGet('ag-pulse-cost-prefs');
-    if (!raw) return createDefaultCostPreferences();
-    try {
-      const parsed = JSON.parse(raw) as Partial<CostPreferences>;
-      return {
-        costCurrency: resolveCostCurrency(parsed?.costCurrency, DEFAULT_COST_CURRENCY),
-        costExchangeRate: resolveCostExchangeRate(parsed?.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE),
-        customModelPrices: resolveCustomModelPrices(parsed?.customModelPrices),
-      };
-    } catch {
-      return createDefaultCostPreferences();
-    }
-  };
-  let costPreferences: CostPreferences = parseCachedCostPreferences();
-  let costPricesSig = customModelPricesSignature(costPreferences.customModelPrices);
-  let lastCostPrefsRevision = -1;
-  const applyCostPreferences = (prefs: PreferencesSnapshot | null | undefined): boolean => {
-    if (!prefs || typeof prefs !== 'object' || 'error' in prefs) return false;
-    const hasAny =
-      'costCurrency' in prefs ||
-      'costExchangeRate' in prefs ||
-      'customModelPrices' in prefs;
-    if (!hasAny) return false;
-    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
-    if (rev !== null && rev < lastCostPrefsRevision) return false;
-    if (rev !== null) lastCostPrefsRevision = rev;
-    const nextCurrency =
-      'costCurrency' in prefs
-        ? resolveCostCurrency(prefs.costCurrency, DEFAULT_COST_CURRENCY)
-        : costPreferences.costCurrency;
-    const nextRate =
-      'costExchangeRate' in prefs
-        ? resolveCostExchangeRate(prefs.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE)
-        : costPreferences.costExchangeRate;
-    const nextPrices =
-      'customModelPrices' in prefs
-        ? resolveCustomModelPrices(prefs.customModelPrices)
-        : costPreferences.customModelPrices;
-    const nextSig = customModelPricesSignature(nextPrices);
-    const changed =
-      nextCurrency !== costPreferences.costCurrency ||
-      nextRate !== costPreferences.costExchangeRate ||
-      nextSig !== costPricesSig;
-    costPreferences = {
-      costCurrency: nextCurrency,
-      costExchangeRate: nextRate,
-      customModelPrices: nextPrices,
-    };
-    costPricesSig = nextSig;
-    localSet('ag-pulse-cost-prefs', JSON.stringify(costPreferences));
+    if (changed) pendingRenderForceFit = true;
     return changed;
   };
+  const cardVisibilitySlot = createRevisionedPrefSlot<InlineCardVisibility>({
+    storageKey: 'ag-pulse-inline-cards',
+    parse: (raw) => {
+      if (!raw) return resolveInlineCardVisibility(null);
+      try {
+        return resolveInlineCardVisibility(JSON.parse(raw) as Partial<Record<InlineCardKey, unknown>>);
+      } catch {
+        return resolveInlineCardVisibility(null);
+      }
+    },
+    serialize: (value) => JSON.stringify(value),
+    signature: inlineCardsSignature,
+    hasKeys: (prefs) =>
+      'inlineShowSpeed' in prefs || 'inlineShowCache' in prefs || 'inlineShowContext' in prefs,
+    extract: (prefs) => resolveInlineCardVisibility(prefs),
+  });
+  const headerQuotaSlot = createRevisionedPrefSlot<boolean>({
+    storageKey: 'ag-pulse-header-quota',
+    parse: (raw) => (raw === 'false' ? false : true),
+    serialize: (value) => String(value),
+    signature: (value) => String(value),
+    hasKeys: (prefs) => 'inlineShowHeaderQuota' in prefs,
+    extract: (prefs) => resolveHeaderQuotaVisible(prefs.inlineShowHeaderQuota, true),
+  });
+  const costPrefsSlot = createRevisionedPrefSlot<CostPreferences>({
+    storageKey: 'ag-pulse-cost-prefs',
+    parse: (raw) => {
+      if (!raw) return createDefaultCostPreferences();
+      try {
+        const parsed = JSON.parse(raw) as Partial<CostPreferences>;
+        return {
+          costCurrency: resolveCostCurrency(parsed?.costCurrency, DEFAULT_COST_CURRENCY),
+          costExchangeRate: resolveCostExchangeRate(parsed?.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE),
+          customModelPrices: resolveCustomModelPrices(parsed?.customModelPrices),
+        };
+      } catch {
+        return createDefaultCostPreferences();
+      }
+    },
+    serialize: (value) => JSON.stringify(value),
+    signature: (value) =>
+      `${value.costCurrency}|${value.costExchangeRate}|${customModelPricesSignature(value.customModelPrices)}`,
+    hasKeys: (prefs) =>
+      'costCurrency' in prefs || 'costExchangeRate' in prefs || 'customModelPrices' in prefs,
+    extract: (prefs, current) => ({
+      costCurrency:
+        'costCurrency' in prefs
+          ? resolveCostCurrency(prefs.costCurrency, DEFAULT_COST_CURRENCY)
+          : current.costCurrency,
+      costExchangeRate:
+        'costExchangeRate' in prefs
+          ? resolveCostExchangeRate(prefs.costExchangeRate, DEFAULT_COST_EXCHANGE_RATE)
+          : current.costExchangeRate,
+      customModelPrices:
+        'customModelPrices' in prefs
+          ? resolveCustomModelPrices(prefs.customModelPrices)
+          : current.customModelPrices,
+    }),
+  });
+  const applyCostPreferences = (prefs: PreferencesSnapshot | null | undefined): boolean =>
+    costPrefsSlot.apply(prefs).changed;
   const headerQuota: HeaderQuotaController | null = surface
     ? null
     : new HeaderQuotaController({
         theme,
         language,
-        initialEnabled: headerQuotaVisible,
+        initialEnabled: headerQuotaSlot.get(),
         onExpiredRefresh: () => {
           void polling.refresh(true);
         },
       });
   const applyHeaderQuotaVisibility = (prefs: PreferencesSnapshot | null | undefined): void => {
-    if (!prefs || typeof prefs !== 'object' || 'error' in prefs || !('inlineShowHeaderQuota' in prefs)) return;
-    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
-    if (rev !== null && rev < lastHeaderQuotaRevision) return;
-    if (rev !== null) lastHeaderQuotaRevision = rev;
-    const next = resolveHeaderQuotaVisible(prefs.inlineShowHeaderQuota, true);
-    headerQuotaVisible = next;
-    localSet('ag-pulse-header-quota', String(next));
-    headerQuota?.setPreferenceEnabled(next);
+    const { accepted, value } = headerQuotaSlot.apply(prefs);
+    if (accepted) headerQuota?.setPreferenceEnabled(value);
   };
-  const allCardsDisabled = (): boolean =>
-    !cardVisibility.inlineShowSpeed && !cardVisibility.inlineShowCache && !cardVisibility.inlineShowContext;
+  const allCardsDisabled = (): boolean => {
+    const vis = cardVisibilitySlot.get();
+    return !vis.inlineShowSpeed && !vis.inlineShowCache && !vis.inlineShowContext;
+  };
   const applyCardVisibility = (prefs: PreferencesSnapshot | null | undefined): boolean => {
-    if (!prefs || typeof prefs !== 'object' || 'error' in prefs) return false;
-    const hasAny =
-      'inlineShowSpeed' in prefs ||
-      'inlineShowCache' in prefs ||
-      'inlineShowContext' in prefs;
-    if (!hasAny) return false;
-    const rev = typeof prefs.revision === 'number' ? prefs.revision : null;
-    if (rev !== null && rev < lastCardPrefsRevision) return false;
-    if (rev !== null) lastCardPrefsRevision = rev;
-    const next = resolveInlineCardVisibility(prefs);
-    const changed =
-      next.inlineShowSpeed !== cardVisibility.inlineShowSpeed ||
-      next.inlineShowCache !== cardVisibility.inlineShowCache ||
-      next.inlineShowContext !== cardVisibility.inlineShowContext;
-    cardVisibility = next;
-    localSet('ag-pulse-inline-cards', JSON.stringify(cardVisibility));
+    const { changed, value } = cardVisibilitySlot.apply(prefs);
     if (!changed) return false;
     if (
-      (cards.cardName === 'speed' && !cardVisibility.inlineShowSpeed) ||
-      (cards.cardName === 'cache' && !cardVisibility.inlineShowCache) ||
-      (cards.cardName === 'context' && !cardVisibility.inlineShowContext)
+      (cards.cardName === 'speed' && !value.inlineShowSpeed) ||
+      (cards.cardName === 'cache' && !value.inlineShowCache) ||
+      (cards.cardName === 'context' && !value.inlineShowContext)
     ) {
       cards.hide();
     }
     density.reset(node);
+    pendingRenderForceFit = true;
     if (node) {
       if (allCardsDisabled()) node.classList.add('cards-all-hidden');
       else if (!polling.data) node.classList.remove('cards-all-hidden');
@@ -230,17 +255,19 @@ export default function installAgPulseInlineWidget(): void {
     guide.sync(prefs);
     preferences.sync(prefs);
     guide.guideReady = !preferences.error;
-    if (!('error' in prefs) && 'inlineFontScale' in prefs) {
-      applyInlineFontScale(prefs.inlineFontScale);
-    }
+    const fontScaleChanged =
+      !('error' in prefs) && 'inlineFontScale' in prefs
+        ? applyInlineFontScale(prefs.inlineFontScale)
+        : false;
     const cardsChanged = applyCardVisibility(prefs);
     const costChanged = applyCostPreferences(prefs);
     applyHeaderQuotaVisibility(prefs);
     usageDashboard?.syncPreferences?.(prefs);
-    if (renderIfChanged && (cardsChanged || costChanged) && root) {
-      if (polling.data) render();
+    if (renderIfChanged && (cardsChanged || costChanged || fontScaleChanged) && root) {
+      if (polling.data && (cardsChanged || costChanged)) render(cardsChanged || fontScaleChanged);
       else {
-        fit();
+        pendingRenderForceFit = false;
+        fit(true);
         guide.update();
       }
     }
@@ -302,16 +329,18 @@ export default function installAgPulseInlineWidget(): void {
     getPreferences: () => polling.getPreferences(),
     setPreferences: (input) => polling.setPreferences(input),
     onPreferences: (value) => {
-      if (value && !('error' in value) && 'inlineFontScale' in value) {
-        applyInlineFontScale(value.inlineFontScale);
-      }
+      const fontScaleChanged =
+        value && !('error' in value) && 'inlineFontScale' in value
+          ? applyInlineFontScale(value.inlineFontScale)
+          : false;
       applyHeaderQuotaVisibility(value);
       const costChanged = applyCostPreferences(value);
       const cardsChanged = applyCardVisibility(value);
-      if ((cardsChanged || costChanged) && root) {
-        if (polling.data) render();
+      if ((cardsChanged || costChanged || fontScaleChanged) && root) {
+        if (polling.data && (cardsChanged || costChanged)) render(cardsChanged || fontScaleChanged);
         else {
-          fit();
+          pendingRenderForceFit = false;
+          fit(true);
           guide.update();
         }
       }
@@ -320,12 +349,15 @@ export default function installAgPulseInlineWidget(): void {
       headerQuota?.localize();
       if (root) {
         localize();
-        render();
+        render(true);
         polling.tick(group);
         cards.position();
       }
     },
-    onReady: () => scheduleLayout(),
+    onReady: () => {
+      guide.update();
+      scheduleLayout(false, false);
+    },
   });
 
   function localize(): void {
@@ -333,7 +365,7 @@ export default function installAgPulseInlineWidget(): void {
     if (root && node) localizeWidgetTree(root, node, language, preferences, updateMenu, () => guide.update());
   }
 
-  function fit(force = true): void {
+  function fit(force = false): void {
     if (!node || !root || !composer) return;
     const activeNode = node;
     const activeComposer = composer;
@@ -353,25 +385,42 @@ export default function installAgPulseInlineWidget(): void {
     });
   }
 
-  function scheduleLayout(): void {
-    composerDirty = true;
+  function scheduleLayout(dirtyComposer = true, forceFit = false): void {
+    if (dirtyComposer) {
+      composerDirty = true;
+      pendingDirtyComposer = true;
+    }
+    if (forceFit) {
+      pendingForceFit = true;
+    }
     if (layoutFrame !== null) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = null;
-      mount(false);
-      fit();
+      const dirty = pendingDirtyComposer;
+      const force = pendingForceFit;
+      pendingDirtyComposer = false;
+      pendingForceFit = false;
+      mount(!dirty);
+      fit(force);
       cards.position();
     });
   }
 
+  const onComposerResize = (): void => {
+    scheduleLayout(false, true);
+  };
+
   function observeComposer(): void {
-    resizeObserver = observeComposerElements(resizeObserver, scheduleLayout, node, composer);
+    resizeObserver = observeComposerElements(resizeObserver, onComposerResize, node, composer);
   }
 
   function unmountWidget(): void {
     density.reset(node);
     composer = null;
     composerDirty = true;
+    pendingDirtyComposer = false;
+    pendingForceFit = false;
+    pendingRenderForceFit = false;
     resizeObserver?.disconnect();
     pendingUsageOpen = null;
     if (!node) return;
@@ -404,11 +453,16 @@ export default function installAgPulseInlineWidget(): void {
       initialPrivacy: latestPrivacy ?? polling.data?.privacy ?? null,
       onPreferencesSaved: (prefs) => {
         latestPreferences = prefs;
-        if ('inlineFontScale' in prefs) applyInlineFontScale(prefs.inlineFontScale);
+        const fontScaleChanged =
+          'inlineFontScale' in prefs ? applyInlineFontScale(prefs.inlineFontScale) : false;
         const costChanged = applyCostPreferences(prefs);
         guide.sync(prefs);
         preferences.sync(prefs);
-        if (costChanged && root && polling.data) render();
+        if (costChanged && root && polling.data) render(fontScaleChanged);
+        else if (fontScaleChanged && root) {
+          pendingRenderForceFit = false;
+          fit(true);
+        }
       },
       onDismissGuide: async () => {
         const saved = await polling.setPreferences({ usageGuideDismissed: true });
@@ -494,7 +548,7 @@ export default function installAgPulseInlineWidget(): void {
 
   function mount(allowFastPath = false): void {
     const hadHeader = Boolean(headerQuota?.isConnected);
-    const hasHeader = Boolean(headerQuota?.mount());
+    const hasHeader = Boolean(headerQuota?.mount(allowFastPath));
     if (hasHeader && !hadHeader && !polling.data) {
       void polling.refresh();
     }
@@ -509,7 +563,7 @@ export default function installAgPulseInlineWidget(): void {
     composer = prepareComposerMatch(
       found, composer, (f) => captureNative(f, surface), surface ? (f) => surface.nativeReserve(f) : undefined,
     );
-    if (polling.syncConversation()) render();
+    if (polling.syncConversation()) render(true);
 
     const { row, branch } = found;
     if (node) node.dataset.scope = found.kind;
@@ -518,7 +572,7 @@ export default function installAgPulseInlineWidget(): void {
       themeController = reattachWidgetNode({
         node, found, theme, themeController, hostTheme: polling.data?.theme,
         resetDensity: () => density.reset(node), hideCards: () => cards.hide(),
-        observeComposer, fit, position: () => cards.position(),
+        observeComposer, fit: () => fit(true), position: () => cards.position(),
       });
       return;
     }
@@ -534,14 +588,15 @@ export default function installAgPulseInlineWidget(): void {
     applyInlineFontScale(inlineFontScale);
     if (allCardsDisabled()) node.classList.add('cards-all-hidden');
     localize();
-    render();
-    if (allCardsDisabled()) fit();
+    render(true);
+    if (allCardsDisabled()) fit(true);
     void polling.refresh();
   }
 
-  function render(): void {
+  function render(forceFit = false): void {
     headerQuota?.render(polling.data);
     if (!root) return;
+    const shouldForceFit = forceFit || pendingRenderForceFit;
     const nextGroup = renderWidgetTree({
       node,
       root,
@@ -552,16 +607,21 @@ export default function installAgPulseInlineWidget(): void {
       composer,
       surface,
       language,
-      cardVisibility,
-      costPreferences,
+      cardVisibility: cardVisibilitySlot.get(),
+      costPreferences: costPrefsSlot.get(),
       onSelectGroup: (groupId, trigger) => {
         chosen = groupId;
         localSet('ag-pulse-group', chosen);
         cards.closeGroup();
-        render();
+        render(false);
         trigger?.focus({ preventScroll: true });
       },
-      onAfterRender: (activeGroup) => { polling.tick(activeGroup); fit(); cards.position(); },
+      onAfterRender: (activeGroup) => {
+        polling.tick(activeGroup);
+        pendingRenderForceFit = false;
+        fit(shouldForceFit);
+        cards.position();
+      },
     });
     if (nextGroup !== undefined) group = nextGroup;
   }
@@ -570,12 +630,16 @@ export default function installAgPulseInlineWidget(): void {
     const tip = root?.getElementById('language-guide') as HTMLElement | null;
     return Boolean(tip && !tip.hidden);
   };
+  const EMPTY_SIDEBAR_TARGETS: readonly (Element | null)[] = [];
   const unbindHost = bindHostLifecycleListeners({
     getNode: () => node,
     getHeaderNode: () => headerQuota?.node ?? null,
+    getComposer: () => composer,
+    getSidebarTargets: () => headerQuota?.getSidebarTargets() ?? EMPTY_SIDEBAR_TARGETS,
     expectsHeader: Boolean(headerQuota),
     shouldTrackScroll: () => cards.cardName !== null || isGuideVisible(),
     scheduleLayout,
+    onSidebarMutation: () => headerQuota?.invalidateSidebarCache(),
     hideCards: () => cards.hide(),
   });
   const runHeartbeat = (): void => {

@@ -123,6 +123,7 @@ export interface TrajectoryCacheEntry {
   pending?: Promise<TrajectoryResult> | null;
   summary?: TrajectorySummaryLike;
   mark?: string;
+  sqliteStamp?: string | null;
   rev?: number;
   verifiedAt?: number;
   pendingBackfillOffset?: number;
